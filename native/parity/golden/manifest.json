@@ -1,0 +1,160 @@
+{
+  "createdAt": "2026-12-18T06:17:20.255Z",
+  "origin": "http://127.0.0.1:47821",
+  "upstreamCommit": "480e91ff24a8f3e486c0571395b17969807c389d",
+  "viewport": {
+    "innerWidth": 1427,
+    "innerHeight": 869,
+    "dpr": 1.75,
+    "title": "RB谱面编辑器",
+    "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0",
+    "screenW": 2195,
+    "screenH": 1235
+  },
+  "states": [
+    {
+      "id": "01-main-default",
+      "query": "",
+      "setup": "",
+      "png": "01-main-default.png",
+      "layout": "01-main-default.layout.json",
+      "elements": 247
+    },
+    {
+      "id": "02-menu-file",
+      "query": "",
+      "setup": "__parity.clickText(\".menu__btn\", \"文件\")",
+      "png": "02-menu-file.png",
+      "layout": "02-menu-file.layout.json",
+      "elements": 284
+    },
+    {
+      "id": "03-menu-edit",
+      "query": "",
+      "setup": "__parity.clickText(\".menu__btn\", \"编辑\")",
+      "png": "03-menu-edit.png",
+      "layout": "03-menu-edit.layout.json",
+      "elements": 290
+    },
+    {
+      "id": "04-dialog-song",
+      "query": "?dialog=song",
+      "setup": "",
+      "png": "04-dialog-song.png",
+      "layout": "04-dialog-song.layout.json",
+      "elements": 294
+    },
+    {
+      "id": "05-dialog-cover",
+      "query": "?dialog=cover",
+      "setup": "",
+      "png": "05-dialog-cover.png",
+      "layout": "05-dialog-cover.layout.json",
+      "elements": 262
+    },
+    {
+      "id": "06-dialog-export",
+      "query": "?dialog=export",
+      "setup": "",
+      "png": "06-dialog-export.png",
+      "layout": "06-dialog-export.layout.json",
+      "elements": 269
+    },
+    {
+      "id": "07-tool-select",
+      "query": "",
+      "setup": "__parity.clickText(\".seg__btn\", \"选择\")",
+      "png": "07-tool-select.png",
+      "layout": "07-tool-select.layout.json",
+      "elements": 247
+    },
+    {
+      "id": "08-tool-slide",
+      "query": "",
+      "setup": "__parity.clickText(\".seg__btn\", \"Slide\")",
+      "png": "08-tool-slide.png",
+      "layout": "08-tool-slide.layout.json",
+      "elements": 247
+    },
+    {
+      "id": "09-tool-bpm",
+      "query": "",
+      "setup": "__parity.clickText(\".seg__btn\", \"BPM 变化\")",
+      "png": "09-tool-bpm.png",
+      "layout": "09-tool-bpm.layout.json",
+      "elements": 247
+    },
+    {
+      "id": "10-tool-reflect",
+      "query": "",
+      "setup": "__parity.clickText(\".seg__btn\", \"反射目标\")",
+      "png": "10-tool-reflect.png",
+      "layout": "10-tool-reflect.layout.json",
+      "elements": 250
+    },
+    {
+      "id": "11-tool-chain",
+      "query": "",
+      "setup": "__parity.clickText(\".seg__btn\", \"Chain\")",
+      "png": "11-tool-chain.png",
+      "layout": "11-tool-chain.layout.json",
+      "elements": 247
+    },
+    {
+      "id": "12-tool-speed",
+      "query": "",
+      "setup": "__parity.clickText(\".seg__btn\", \"下落速度\")",
+      "png": "12-tool-speed.png",
+      "layout": "12-tool-speed.layout.json",
+      "elements": 247
+    },
+    {
+      "id": "13-quant-8",
+      "query": "",
+      "setup": "__parity.clickText(\".quant__btn\", \"1/8\")",
+      "png": "13-quant-8.png",
+      "layout": "13-quant-8.layout.json",
+      "elements": 242
+    },
+    {
+      "id": "14-display-split-top",
+      "query": "",
+      "setup": "__parity.clickCheck(\"TOP 0123 TOP 456 TOP\")",
+      "png": "14-display-split-top.png",
+      "layout": "14-display-split-top.layout.json",
+      "elements": 251
+    },
+    {
+      "id": "15-display-nogrid",
+      "query": "",
+      "setup": "__parity.clickCheck(\"小节线 / 量化线\")",
+      "png": "15-display-nogrid.png",
+      "layout": "15-display-nogrid.layout.json",
+      "elements": 236
+    },
+    {
+      "id": "16-diff-medium",
+      "query": "",
+      "setup": "__parity.clickText(\".diffs__tab\", \"Medium\")",
+      "png": "16-diff-medium.png",
+      "layout": "16-diff-medium.layout.json",
+      "elements": 251
+    },
+    {
+      "id": "17-rate-0.5x",
+      "query": "",
+      "setup": "document.querySelector(\".transport__btn--small\").click()",
+      "png": "17-rate-0.5x.png",
+      "layout": "17-rate-0.5x.layout.json",
+      "elements": 251
+    },
+    {
+      "id": "18-panel-mute-blue",
+      "query": "",
+      "setup": "document.querySelector(\".side--blue .side__mute\").click()",
+      "png": "18-panel-mute-blue.png",
+      "layout": "18-panel-mute-blue.layout.json",
+      "elements": 251
+    }
+  ]
+}

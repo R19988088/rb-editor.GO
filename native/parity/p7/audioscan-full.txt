@@ -1,0 +1,6 @@
+OK  Brand New World (DiGiTAL LiVE Ver.).rb   48000 Hz 2 ch 120.79s (319ms)
+OK  Chu☆Chu☆Tonight (DiGiTAL LiVE Ver.).rb   48000 Hz 2 ch 129.56s (353ms)
+OK  Far Away (DiGiTAL LiVE Ver.).rb          48000 Hz 2 ch 103.55s (267ms)
+OK  LOVE CHECK(Hidden Ver.).rb               48000 Hz 2 ch 104.41s (297ms)
+OK  Official Package 1.rb                    44100 Hz 2 ch 122.49s (472ms)
+抽样 1592 个：解码成功 1592，失败 0，跳过 380

@@ -1,0 +1,689 @@
+package ui
+
+import (
+	"math"
+	"strconv"
+
+	"rbeditor/internal/chart"
+	"rbeditor/internal/rb"
+	"rbeditor/internal/render"
+)
+
+// P5 画布音符层：音符 / 长按 / Slide / Chain / 反射连线 / 随机环 / 球速标签 /
+// 选中框 / 悬停提示 / 框选矩形。
+
+type noteView struct {
+	g          stageGeom
+	now        float64
+	px         float64
+	layout     chart.LaneLayout
+	notes      []chart.MNote
+	byID       map[string]*chart.MNote
+	selected   map[string]bool
+	linked     map[string]bool
+	targets    map[string]bool
+	speed      map[string]string
+	showRandom bool
+}
+
+func (a *App) zoomValue() float64 {
+	z := a.State.Zoom
+	if z <= 0 {
+		return 1
+	}
+	if z < 0.25 {
+		return 0.25
+	}
+	if z > 4 {
+		return 4
+	}
+	return z
+}
+
+func (a *App) pxPerMs() float64 {
+	chart.SetZoom(a.zoomValue())
+	return chart.PxPerMs()
+}
+
+func (c *canvas) pushRotate(ax, ay, deg float32) {
+	rad := float64(deg) * math.Pi / 180
+	cs, sn := float32(math.Cos(rad)), float32(math.Sin(rad))
+	c.r.SetTransform(cs, sn, -sn, cs, ax, ay)
+}
+
+func (c *canvas) resetTransform() { c.r.ResetTransform() }
+
+func (a *App) newNoteView(g stageGeom) *noteView {
+	now := a.State.Now
+	px := a.pxPerMs()
+	v := &noteView{
+		g:          g,
+		now:        now,
+		px:         px,
+		layout:     a.laneLayout(),
+		notes:      rb.MarkSim(a.State.Notes),
+		selected:   make(map[string]bool, len(a.State.Selected)),
+		linked:     make(map[string]bool),
+		targets:    make(map[string]bool),
+		showRandom: a.State.ShowRandom,
+	}
+	for _, id := range a.State.Selected {
+		v.selected[id] = true
+	}
+	for _, l := range a.State.Links {
+		v.linked[l.From] = true
+		v.linked[l.To] = true
+		v.targets[l.From] = true
+	}
+	v.byID = make(map[string]*chart.MNote, len(v.notes))
+	for i := range v.notes {
+		v.byID[v.notes[i].ID] = &v.notes[i]
+	}
+	if a.State.Tool == ToolSpeed {
+		den := a.State.Place.Den
+		fly := a.State.FlyTime
+		if fly <= 0 {
+			fly = 2400
+		}
+		v.speed = make(map[string]string, len(v.notes))
+		for i := range v.notes {
+			n := &v.notes[i]
+			sp := chart.SpeedOfNote(n.Time, n.Fly, a.State.BPMEvents, fly, &den)
+			v.speed[n.ID] = chart.SpeedLabel(sp.Num)
+		}
+	}
+	return v
+}
+
+// 场地区域内坐标（field 左上角为原点，CSS 逻辑像素）。
+func (v *noteView) xLane(side chart.Side, lane float64, top bool) float32 {
+	if top {
+		return float32(chart.TopLaneX(side, int(lane), v.layout))
+	}
+	return float32(chart.MainLaneX(side, int(lane), v.layout))
+}
+
+func (v *noteView) xNote(n *chart.MNote) float32 { return v.xLane(n.Side, n.Lane, n.IsTop()) }
+
+func (v *noteView) yTime(t float64) float32 {
+	return float32(float64(v.g.judgeY) - (t-v.now)*v.px)
+}
+
+// 屏幕绝对坐标。
+func (v *noteView) sxNote(n *chart.MNote) float32 { return v.g.fieldL + v.xNote(n) }
+func (v *noteView) sxLane(side chart.Side, lane float64, top bool) float32 {
+	return v.g.fieldL + v.xLane(side, lane, top)
+}
+func (v *noteView) syTime(t float64) float32 { return v.g.fieldT + v.yTime(t) }
+
+func (v *noteView) visibleRange() chart.TimeRange {
+	h := float64(v.g.bodyHState)
+	span := h / v.px
+	return chart.TimeRange{From: v.now - 0.9*span, To: v.now + 1.7*span}
+}
+
+// ── Chain 连线 ──────────────────────────────────────────────────────────
+
+func (a *App) drawChainLinks(c *canvas, v *noteView) {
+	if len(a.State.Chains) == 0 {
+		return
+	}
+	rng := v.visibleRange()
+	clip := c.snapRect(v.g.fieldL, v.g.bodyT, v.g.fieldW, v.g.bodyHState)
+	c.r.PushClip(clip)
+	for _, side := range []chart.Side{chart.SideRed, chart.SideBlue} {
+		byID := make(map[string]*chart.MNote)
+		for i := range v.notes {
+			n := &v.notes[i]
+			if n.Side == side && chart.NoteVisible(n, rng) {
+				byID[n.ID] = n
+			}
+		}
+		if len(byID) == 0 {
+			continue
+		}
+		for _, group := range a.State.Chains {
+			for idx := 0; idx+1 < len(group); idx++ {
+				na := byID[group[idx]]
+				nb := byID[group[idx+1]]
+				if na == nil || nb == nil {
+					continue
+				}
+				x1 := v.sxNote(na)
+				x2 := v.sxNote(nb)
+				y1 := v.syTime(na.Time)
+				y2 := v.syTime(nb.Time)
+				dx, dy := x2-x1, y2-y1
+				length := float32(math.Hypot(float64(dx), float64(dy)))
+				if length < 1 {
+					length = 1
+				}
+				angle := float32(math.Atan2(float64(dy), float64(dx)) * 180 / math.Pi)
+				midX, midY := (x1+x2)/2, (y1+y2)/2
+				col := rgba(255, 70, 110, 0.95)
+				glow := rgba(255, 60, 100, 0.18)
+				if side == chart.SideBlue {
+					col = rgba(80, 175, 255, 0.95)
+					glow = rgba(70, 160, 255, 0.18)
+				}
+				if na.IsTop() {
+					col = rgba(140, 230, 90, 0.92)
+					glow = rgba(120, 220, 80, 0.18)
+				}
+				c.pushRotate(midX, midY, angle)
+				c.r.FillRoundedRect(render.Rect{L: -length/2 - 2, T: -3.5, R: length/2 + 2, B: 3.5}, 3.5, 3.5, glow)
+				c.r.FillRoundedRect(render.Rect{L: -length / 2, T: -1.5, R: length / 2, B: 1.5}, 1.5, 1.5, col)
+				c.resetTransform()
+			}
+		}
+	}
+	c.r.PopClip()
+}
+
+// ── 音符 ────────────────────────────────────────────────────────────────
+
+func noteAsset(n *chart.MNote, isTarget bool) (name string, size float32) {
+	blue := n.Side == chart.SideBlue
+	if n.IsTop() {
+		if blue {
+			return "parts/top_blue", 34
+		}
+		return "parts/top_red", 34
+	}
+	if isTarget {
+		if n.IsVo() || n.IsRandom() || n.IsPlain() {
+			if blue {
+				return "parts/target_blue", 36
+			}
+			return "parts/target_red", 36
+		}
+		if blue {
+			return "parts/vo_gold_blue", 36
+		}
+		return "parts/vo_gold_red", 36
+	}
+	if n.IsVo() || n.IsRandom() || n.IsPlain() {
+		if blue {
+			return "parts/note_blue", 36
+		}
+		return "parts/note_red", 36
+	}
+	if blue {
+		return "parts/vo_blue", 36
+	}
+	return "parts/vo_red", 36
+}
+
+// drawRandomRing 画绿色虚线圆环（带内外淡黑描边）。
+func (c *canvas) drawRandomRing(cx, cy, radius float32) {
+	// border 2px 位于盒内；盒 46 → 半径 23，描边中心半径 22
+	c.r.StrokeEllipse(cx, cy, radius+1.5, radius+1.5, rgba(0, 0, 0, 0.32), 1, render.DashSolid)
+	c.r.StrokeEllipse(cx, cy, radius-1.5, radius-1.5, rgba(0, 0, 0, 0.32), 1, render.DashSolid)
+	c.r.StrokeEllipse(cx, cy, radius, radius, rgba(70, 255, 114, 0.42), 2, render.DashDash)
+}
+
+func (c *canvas) drawSimRing(cx, cy, size float32) {
+	c.r.DrawImage("parts/ring_gold", rect(cx-size/2, cy-size/2, size, size))
+}
+
+// drawSelectionOutline 复刻上游 .note--selected / .long.note--selected：
+// outline 2px solid rgba(120,210,255,.95)，outline-offset 1px（直角方框，非圆角），
+// 外加 filter: drop-shadow(0 0 6px rgba(90,190,255,.6))，这里用逐层方框环近似高斯辉光。
+func (c *canvas) drawSelectionOutline(l, t, rr, b float32) {
+	for i := 1; i <= 4; i++ {
+		p := float32(i) * 1.5
+		a := []float32{0.20, 0.15, 0.10, 0.06}[i-1]
+		c.r.FillRoundedRing(render.Rect{L: l - p, T: t - p, R: rr + p, B: b + p}, 0, 0, 1.5, rgba(90, 190, 255, a))
+	}
+	// 175% DPI 下 Chromium 把 2px outline 栅格成 3 物理像素（≈1.71 CSS），取 1.75 对齐。
+	c.r.FillRoundedRing(render.Rect{L: l, T: t, R: rr, B: b}, 0, 0, 1.75, rgba(120, 210, 255, 0.95))
+}
+
+// drawSpeedLabel 绘制球速绿字（黑描边 + 绿字，居中于 cx,cy）。
+func (a *App) drawSpeedLabel(c *canvas, text string, cx, cy float32) {
+	if text == "" {
+		return
+	}
+	st := c.textStyle(10.5, 800, render.Hex(0x55ff7d))
+	st.Tabular = true
+	st.Align = 1
+	st.VAlign = 1
+	w := a.measure(text, st) + 12
+	const lineH float32 = 10.5
+	box := render.Rect{L: cx - w/2, T: cy - lineH/2, R: cx + w/2, B: cy + lineH/2}
+	// 2.6px 黑色描边（paint-order: stroke fill）：用 8 向偏移近似描边层
+	outline := st
+	outline.Color = render.Color{R: 0, G: 0, B: 0, A: 1}
+	const r float32 = 1.3
+	offs := [][2]float32{{-r, 0}, {r, 0}, {0, -r}, {0, r}, {-r, -r}, {r, -r}, {-r, r}, {r, r}, {-0.65 * r, -r}, {0.65 * r, -r}, {-0.65 * r, r}, {0.65 * r, r}}
+	for _, o := range offs {
+		rr := render.Rect{L: box.L + o[0], T: box.T + o[1], R: box.R + o[0], B: box.B + o[1]}
+		c.r.Text(text, rr, outline)
+	}
+	c.r.Text(text, box, st)
+}
+
+// drawNoteGlyph 画普通音符 / 长按头 / slide 头共用的基础音符（贴图+光环+随机环+速度字+选中）。
+func (a *App) drawNoteGlyph(c *canvas, v *noteView, n *chart.MNote, cx, cy float32, size float32) {
+	isTarget := !n.IsTop() && v.targets[n.ID]
+	asset, sz := noteAsset(n, isTarget)
+	if size > 0 {
+		sz = size
+	}
+	if v.selected[n.ID] {
+		half := sz / 2
+		if n.IsTop() {
+			half = 17
+		}
+		c.drawSelectionOutline(cx-half-3, cy-half-3, cx+half+3, cy+half+3)
+	}
+	c.r.DrawImage(asset, rect(cx-sz/2, cy-sz/2, sz, sz))
+	if n.IsSim() {
+		c.drawSimRing(cx, cy, 62) // inset -13 → 36 + 26
+	}
+	if v.showRandom && n.IsRandom() {
+		c.drawRandomRing(cx, cy, 22) // 46px 盒 → 半径 23，边框中心 22
+	}
+	if v.speed != nil {
+		a.drawSpeedLabel(c, v.speed[n.ID], cx, cy)
+	}
+}
+
+func longColors(n *chart.MNote) (stops []render.Stop, inset, outer render.Color) {
+	if n.IsTop() {
+		return []render.Stop{
+				{Pos: 0, Color: rgba(150, 235, 90, 0.32)},
+				{Pos: 0.18, Color: rgba(110, 215, 50, 0.70)},
+				{Pos: 0.55, Color: rgba(150, 240, 100, 0.55)},
+				{Pos: 1, Color: rgba(110, 215, 50, 0.76)},
+			}, rgba(150, 240, 110, 0.32), rgba(100, 210, 60, 0.55)
+	}
+	if n.Side == chart.SideBlue {
+		return []render.Stop{
+				{Pos: 0, Color: rgba(110, 185, 255, 0.30)},
+				{Pos: 0.18, Color: rgba(80, 165, 255, 0.66)},
+				{Pos: 0.55, Color: rgba(130, 200, 255, 0.52)},
+				{Pos: 1, Color: rgba(80, 165, 255, 0.72)},
+			}, rgba(120, 190, 255, 0.30), rgba(80, 150, 255, 0.55)
+	}
+	return []render.Stop{
+			{Pos: 0, Color: rgba(255, 110, 155, 0.30)},
+			{Pos: 0.18, Color: rgba(255, 92, 142, 0.66)},
+			{Pos: 0.55, Color: rgba(255, 128, 170, 0.52)},
+			{Pos: 1, Color: rgba(255, 92, 142, 0.72)},
+		}, rgba(255, 130, 170, 0.30), rgba(255, 80, 130, 0.55)
+}
+
+func (a *App) drawLongNote(c *canvas, v *noteView, n *chart.MNote) {
+	cx := v.sxNote(n)
+	yHead := v.syTime(n.Time)
+	yTail := v.syTime(n.Time + n.GetLongTime())
+	h := yHead - yTail
+	if h < 14 {
+		h = 14
+	}
+	containerTop := yTail
+	sel := v.selected[n.ID]
+	if sel {
+		c.drawSelectionOutline(cx-18-3, containerTop-3, cx+18+3, containerTop+h+3)
+	}
+
+	stops, inset, outerGlow := longColors(n)
+	// body：top=-15, bottom=-12，宽 30，圆角 15
+	bodyTop := containerTop - 15
+	bodyH := h + 27
+	body := render.Rect{L: cx - 15, T: bodyTop, R: cx + 15, B: bodyTop + bodyH}
+	c.r.FillRoundedRect(render.Rect{L: body.L - 1, T: body.T - 1, R: body.R + 1, B: body.B + 1}, 16, 16, render.Color{R: outerGlow.R, G: outerGlow.G, B: outerGlow.B, A: outerGlow.A * 0.35})
+	c.r.FillRoundedGradient(body, 15, 15, cx, bodyTop, cx, bodyTop+bodyH, stops...)
+	// inset 高光近似：沿圆角边缘内描边
+	c.r.StrokeRoundedRect(render.Rect{L: body.L + 1.5, T: body.T + 1.5, R: body.R - 1.5, B: body.B - 1.5}, 13.5, 13.5, inset, 2.4)
+
+	// head 贴图：36×28，top = 100% - 10px，puck 圆心约在贴图 34% 高度
+	headTop := containerTop + h - 10
+	headAsset := "parts/red-hold-head"
+	if n.IsTop() && n.Side == chart.SideBlue {
+		headAsset = "parts/blue-top-hold-head"
+	} else if n.IsTop() {
+		headAsset = "parts/red-top-hold-head"
+	} else if n.Side == chart.SideBlue {
+		headAsset = "parts/blue-hold-head"
+	}
+	c.r.DrawImage(headAsset, rect(cx-18, headTop, 36, 28))
+	puckY := headTop + 0.34*28
+	if n.IsSim() {
+		c.drawSimRing(cx, puckY, 54)
+	}
+	if v.showRandom && n.IsRandom() {
+		c.drawRandomRing(cx, puckY, 21) // 44px 盒 → 半径 22，边框中心 21
+	}
+
+	// cap 尾盖：36×18，top = -18（底边对齐尾巴时间点）
+	capAsset := "parts/hold_cap_red"
+	if n.IsTop() && n.Side == chart.SideBlue {
+		capAsset = "parts/blue-top-hold-tail"
+	} else if n.IsTop() {
+		capAsset = "parts/red-top-hold-tail"
+	} else if n.Side == chart.SideBlue {
+		capAsset = "parts/hold_cap_blue"
+	}
+	c.r.DrawImage(capAsset, rect(cx-18, containerTop-18, 36, 18))
+
+	if v.speed != nil {
+		a.drawSpeedLabel(c, v.speed[n.ID], cx, containerTop+h+4)
+	}
+}
+
+// slideNodesFor 返回 slide 的节点（仅当有 >=2 个节点时，否则不按 slide 绘制）。
+func slideNodesFor(n *chart.MNote) []chart.SlidePoint {
+	if len(n.SlidePath) >= 2 {
+		return n.SlidePath
+	}
+	if n.SlideTo != nil {
+		return []chart.SlidePoint{{Lane: n.Lane, Time: n.Time}, {Lane: n.SlideTo.Lane, Time: n.SlideTo.Time}}
+	}
+	return nil
+}
+
+const slideBeamStops = 4
+
+func slideBeamGradient(alphaMul float32) []render.Stop {
+	return []render.Stop{
+		{Pos: 0, Color: rgba(255, 196, 81, 0.08*alphaMul)},
+		{Pos: 0.10, Color: rgba(255, 200, 90, 0.34*alphaMul)},
+		{Pos: 0.55, Color: rgba(255, 216, 130, 0.50*alphaMul)},
+		{Pos: 1, Color: rgba(255, 196, 81, 0.38*alphaMul)},
+	}
+}
+
+// drawSlideBeam 画一段金色光带：从 A 到 B（屏幕坐标），两端各延伸 R=15。
+func (c *canvas) drawSlideBeam(ax, ay, bx, by, alphaMul float32) {
+	dx, dy := bx-ax, by-ay
+	length := float32(math.Hypot(float64(dx), float64(dy)))
+	if length < 1 {
+		length = 1
+	}
+	ux, uy := dx/length, dy/length
+	const R float32 = 15
+	width := length + R*2
+	angle := float32(math.Atan2(float64(dy), float64(dx)) * 180 / math.Pi)
+	anchorX := ax - ux*R
+	anchorY := ay - uy*R
+	c.pushRotate(anchorX, anchorY, angle)
+	if alphaMul >= 0.999 {
+		// 外发光 + 内高光近似盒阴影
+		c.r.StrokeRoundedRect(render.Rect{L: -1, T: -16, R: width + 1, B: 16}, 16, 16, rgba(255, 196, 81, 0.16), 2)
+	}
+	rr := render.Rect{L: 0, T: -15, R: width, B: 15}
+	c.r.FillRoundedGradient(rr, 15, 15, 0, 0, width, 0, slideBeamGradient(alphaMul)...)
+	if alphaMul >= 0.999 {
+		c.r.StrokeRoundedRect(render.Rect{L: 1.2, T: -13.8, R: width - 1.2, B: 13.8}, 13.8, 13.8, rgba(255, 225, 160, 0.16), 2)
+	}
+	c.resetTransform()
+}
+
+func (a *App) drawSlideNote(c *canvas, v *noteView, n *chart.MNote, nodes []chart.SlidePoint) {
+	// 节点坐标（屏幕绝对）
+	pts := make([]pt, len(nodes))
+	for i, p := range nodes {
+		pts[i] = pt{x: v.sxLane(n.Side, p.Lane, false), y: v.syTime(p.Time)}
+	}
+	// 1. 光带
+	for i := 0; i+1 < len(pts); i++ {
+		c.drawSlideBeam(pts[i].x, pts[i].y, pts[i+1].x, pts[i+1].y, 1)
+	}
+	// 2. 拐点箭头（不含最后一个节点）
+	dirOf := func(i int) string {
+		for k := i; k < len(pts)-1; k++ {
+			dx := pts[k+1].x - pts[k].x
+			if math.Abs(float64(dx)) > 0.5 {
+				if dx > 0 {
+					return "right"
+				}
+				return "left"
+			}
+		}
+		for k := i - 1; k >= 0; k-- {
+			dx := pts[k+1].x - pts[k].x
+			if math.Abs(float64(dx)) > 0.5 {
+				if dx > 0 {
+					return "right"
+				}
+				return "left"
+			}
+		}
+		return "right"
+	}
+	for i := 0; i+1 < len(pts); i++ {
+		dir := dirOf(i)
+		asset := "parts/slide_" + dir + "_red"
+		if n.Side == chart.SideBlue {
+			asset = "parts/slide_" + dir + "_blue"
+		}
+		c.r.DrawImage(asset, rect(pts[i].x-18, pts[i].y-18, 36, 36))
+	}
+	// 3. 头（与普通音符一致，挂在 n.time/n.lane）
+	headX, headY := v.sxNote(n), v.syTime(n.Time)
+	a.drawNoteGlyph(c, v, n, headX, headY, 0)
+	// 4. 尾帽：沿末段外推 9px，旋转 bang+90
+	aLast, bLast := pts[len(pts)-2], pts[len(pts)-1]
+	dx, dy := bLast.x-aLast.x, bLast.y-aLast.y
+	length := float32(math.Hypot(float64(dx), float64(dy)))
+	if length < 1 {
+		length = 1
+	}
+	ux, uy := dx/length, dy/length
+	bang := float32(math.Atan2(float64(dy), float64(dx)) * 180 / math.Pi)
+	capCenterX := bLast.x + ux*9
+	capCenterY := bLast.y + uy*9
+	asset := "parts/arc_red"
+	if n.Side == chart.SideBlue {
+		asset = "parts/arc_blue"
+	}
+	c.pushRotate(capCenterX, capCenterY, bang+90)
+	c.r.DrawImage(asset, rect(-18, -9, 36, 18))
+	c.resetTransform()
+}
+
+func (a *App) drawNotes(c *canvas, v *noteView) {
+	clip := c.snapRect(v.g.fieldL, v.g.bodyT, v.g.fieldW, v.g.bodyHState)
+	c.r.PushClip(clip)
+	rng := v.visibleRange()
+	for _, side := range []chart.Side{chart.SideRed, chart.SideBlue} {
+		for i := range v.notes {
+			n := &v.notes[i]
+			if n.Side != side || !chart.NoteVisible(n, rng) {
+				continue
+			}
+			if n.Kind == chart.KindLong {
+				a.drawLongNote(c, v, n)
+				continue
+			}
+			if n.Kind == chart.KindSlide {
+				if nodes := slideNodesFor(n); len(nodes) >= 2 {
+					a.drawSlideNote(c, v, n, nodes)
+					continue
+				}
+			}
+			cx, cy := v.sxNote(n), v.syTime(n.Time)
+			a.drawNoteGlyph(c, v, n, cx, cy, 0)
+		}
+	}
+	c.r.PopClip()
+}
+
+// ── 反射连线 ────────────────────────────────────────────────────────────
+
+func quadCtrl(ax, ay, bx, by float32) (float32, float32) {
+	cx := (ax + bx) / 2
+	cy := (ay+by)/2 - float32(math.Min(46, math.Abs(float64(ax-bx))*0.12+18))
+	return cx, cy
+}
+
+func segDist(px, py, ax, ay, bx, by float64) float64 {
+	dx, dy := bx-ax, by-ay
+	l2 := dx*dx + dy*dy
+	t := 0.0
+	if l2 > 0 {
+		t = ((px-ax)*dx + (py-ay)*dy) / l2
+		if t < 0 {
+			t = 0
+		} else if t > 1 {
+			t = 1
+		}
+	}
+	return math.Hypot(px-(ax+dx*t), py-(ay+dy*t))
+}
+
+// linkPoint 返回音符在 field 内的滚动后坐标（屏幕绝对 + 静态 y 用于命中）。
+func (v *noteView) linkPoint(id string) (x, yScreen, yStatic float32) {
+	n := v.byID[id]
+	if n == nil {
+		return v.g.fieldL, v.g.fieldT, 0
+	}
+	x = v.sxNote(n)
+	yScreen = v.syTime(n.Time)
+	yStatic = v.yTime(n.Time) - float32(v.now*v.px)
+	return
+}
+
+func (a *App) drawArrowHead(c *canvas, ex, ey, tx, ty, size float32, col render.Color) {
+	l := float32(math.Hypot(float64(tx), float64(ty)))
+	if l < 1e-4 {
+		return
+	}
+	ux, uy := tx/l, ty/l
+	// SVG marker：viewBox 10×10, refX=9 refY=5, 宽高 5×strokeWidth
+	s := 0.5 * size
+	c.pushRotate(ex, ey, float32(math.Atan2(float64(uy), float64(ux))*180/math.Pi))
+	p := c.r.NewPath()
+	p.MoveTo(-9*s, -5*s)
+	p.LineTo(1*s, 0)
+	p.LineTo(-9*s, 5*s)
+	p.ClosePath()
+	p.Fill(col)
+	c.resetTransform()
+}
+
+func (a *App) drawLinks(c *canvas, v *noteView) {
+	if a.State.Tool != ToolReflect {
+		return
+	}
+	hover := make(map[string]bool, len(a.hoverLinks))
+	for _, k := range a.hoverLinks {
+		hover[k] = true
+	}
+	gold := rgba(255, 196, 81, 0.38)
+	goldSolid := render.Hex(0xffc451)
+	arrowCol := render.Hex(0xffc451)
+	// preview
+	if a.pendingSrc != "" && a.hasPending {
+		ax, ay, _ := v.linkPoint(a.pendingSrc)
+		bx := v.g.fieldL + a.pendingPos.x
+		by := v.g.fieldT + a.pendingPos.y + float32(v.now*v.px)
+		cx, cy := quadCtrl(ax, ay, bx, by)
+		p := c.r.NewPath()
+		p.MoveTo(ax, ay)
+		p.QuadTo(cx, cy, bx, by)
+		p.StrokeDashed(render.Hex(0xffd27a), 1.4, render.CapFlat, render.JoinRound, []float32{3, 4})
+		a.drawArrowHead(c, bx, by, bx-cx, by-cy, 1.4, arrowCol)
+	}
+	for _, l := range a.State.Links {
+		na, nb := v.byID[l.From], v.byID[l.To]
+		if na == nil || nb == nil {
+			continue
+		}
+		ax, ay, _ := v.linkPoint(l.From)
+		bx, by, _ := v.linkPoint(l.To)
+		cx, cy := quadCtrl(ax, ay, bx, by)
+		key := l.From + "-" + l.To
+		p := c.r.NewPath()
+		p.MoveTo(ax, ay)
+		p.QuadTo(cx, cy, bx, by)
+		if hover[key] {
+			p.Stroke(goldSolid, 1.6, render.CapFlat, render.JoinRound, render.DashSolid)
+			a.drawArrowHead(c, bx, by, bx-cx, by-cy, 1.6, arrowCol)
+		} else {
+			p.StrokeDashed(gold, 1, render.CapFlat, render.JoinRound, []float32{4, 6})
+			a.drawArrowHead(c, bx, by, bx-cx, by-cy, 1, arrowCol)
+		}
+	}
+}
+
+// ── Slide 创建预览 / 框选矩形 / 悬停提示 ─────────────────────────────────
+
+func (a *App) drawSlidePreview(c *canvas, v *noteView) {
+	if a.State.Tool != ToolSlide || a.slideStart == nil || !a.hasSlidePos {
+		return
+	}
+	n := v.byID[a.slideStart.id]
+	if n == nil {
+		return
+	}
+	path := chart.SlideNodes(n)
+	last := path[len(path)-1]
+	x1 := v.sxLane(n.Side, last.Lane, false)
+	y1 := v.syTime(last.Time)
+	x2 := v.g.fieldL + a.slidePos.x
+	y2 := v.g.fieldT + a.slidePos.y + float32(v.now*v.px)
+	if math.Hypot(float64(x2-x1), float64(y2-y1)) < 1 {
+		return
+	}
+	c.drawSlideBeam(x1, y1, x2, y2, 0.55)
+}
+
+func (a *App) drawBand(c *canvas, g stageGeom) {
+	d := a.drag
+	if d == nil {
+		return
+	}
+	l := float32(math.Min(float64(d.x1), float64(d.x2))) + g.fieldL
+	t := float32(math.Min(float64(d.y1), float64(d.y2))) + g.fieldT
+	w := float32(math.Abs(float64(d.x2 - d.x1)))
+	h := float32(math.Abs(float64(d.y2 - d.y1)))
+	border := rgba(140, 230, 90, 0.85)
+	fill := rgba(140, 230, 90, 0.12)
+	if d.mode == "select" {
+		border = rgba(120, 180, 255, 0.90)
+		fill = rgba(70, 130, 240, 0.14)
+	}
+	c.roundBoxBorder(l, t, w, h, 4, fill, border, 1)
+}
+
+func (a *App) drawHoverTip(c *canvas, g stageGeom) {
+	if a.hoverTip == "" {
+		return
+	}
+	st := c.monoStyle(11, 400, render.Hex(0xcfe6ff))
+	tw := a.measure(a.hoverTip, st)
+	lineH := float32(14.6)
+	padX, padY := float32(7), float32(3)
+	boxW := tw + 2*padX + 2
+	boxH := lineH + 2*padY + 2
+	x := g.fieldL + a.hoverTipX + 14
+	y := g.fieldT + a.hoverTipY + 16
+	c.roundBoxBorder(x, y, boxW, boxH, 6, rgba(10, 16, 24, 0.92), rgba(120, 200, 255, 0.35), 1)
+	st.VAlign = 1
+	c.textLeft(a.hoverTip, x+1+padX, y+1+padY, lineH, st)
+}
+
+func noteTipText(n *chart.MNote) string {
+	side := "1P"
+	if n.Side == chart.SideBlue {
+		side = "2P"
+	}
+	lane := strconv.FormatFloat(n.Lane+1, 'f', -1, 64)
+	s := side + " 轨道 " + lane + " · " + formatTime(n.Time)
+	if n.Kind == chart.KindLong {
+		s += " · 长按 " + strconv.FormatInt(int64(math.Round(n.GetLongTime())), 10) + "ms"
+	}
+	if n.Kind == chart.KindSlide {
+		s += " · slide"
+	}
+	if n.IsTop() {
+		s += " · 上排"
+	}
+	if n.IsRandom() {
+		s += " · 随机"
+	}
+	return s
+}

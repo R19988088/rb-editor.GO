@@ -1,0 +1,803 @@
+// Package render 是基于 Direct2D 1.0 + DirectWrite 的原生 2D 渲染器（纯 Go，直接调用 COM vtable）。
+//
+// 坐标系：全部绘制 API 使用 CSS 逻辑像素（DIP），与网页版 styles.css 的 px 数值 1:1 对应。
+// 渲染目标按窗口 DPI 创建（dpi = 96 × 缩放），因此 1 DIP = 1 CSS px；物理像素 = DIP × 缩放。
+package render
+
+import (
+	"errors"
+	"fmt"
+	"math"
+	"runtime"
+	"syscall"
+	"unsafe"
+
+	"rbeditor/internal/win32"
+)
+
+var (
+	d2d1DLL   = syscall.NewLazyDLL("d2d1.dll")
+	dwriteDLL = syscall.NewLazyDLL("dwrite.dll")
+
+	procD2D1CreateFactory   = d2d1DLL.NewProc("D2D1CreateFactory")
+	procDWriteCreateFactory = dwriteDLL.NewProc("DWriteCreateFactory")
+)
+
+// IID_ID2D1Factory = {06152247-6f50-465a-9245-118bfd3b6007}
+var iidID2D1Factory = syscall.GUID{
+	Data1: 0x06152247, Data2: 0x6f50, Data3: 0x465a,
+	Data4: [8]byte{0x92, 0x45, 0x11, 0x8b, 0xfd, 0x3b, 0x60, 0x07},
+}
+
+// IID_IDWriteFactory = {b859ee5a-d838-4b5b-a2e8-1adc7d93db48}
+var iidDWriteFactory = syscall.GUID{
+	Data1: 0xb859ee5a, Data2: 0xd838, Data3: 0x4b5b,
+	Data4: [8]byte{0xa2, 0xe8, 0x1a, 0xdc, 0x7d, 0x93, 0xdb, 0x48},
+}
+
+// COM vtable 方法序号（从 Windows SDK 10.0.26100 的 d2d1.h / dwrite.h 逐行核对）。
+const (
+	// ID2D1RenderTarget（含 IUnknown 0-2 与 ID2D1Resource::GetFactory 3）
+	rtCreateBitmap                 = 4
+	rtCreateSolidColorBrush        = 8
+	rtCreateGradientStopCollection = 9
+	rtCreateLinearGradientBrush    = 10
+	rtCreateRadialGradientBrush    = 11
+	rtDrawLine                     = 15
+	rtDrawRectangle                = 16
+	rtFillRectangle                = 17
+	rtDrawRoundedRectangle         = 18
+	rtFillRoundedRectangle         = 19
+	rtDrawEllipse                  = 20
+	rtFillEllipse                  = 21
+	rtDrawGeometry                 = 22
+	rtFillGeometry                 = 23
+	rtDrawBitmap                   = 26
+	rtDrawText                     = 27
+	rtDrawTextLayout               = 28
+	rtSetTransform                 = 30
+	rtSetAntialiasMode             = 32
+	rtSetTextAntialiasMode         = 34
+	rtPushAxisAlignedClip          = 45
+	rtPopAxisAlignedClip           = 46
+	rtClear                        = 47
+	rtBeginDraw                    = 48
+	rtEndDraw                      = 49
+	rtSetDpi                       = 51
+	// ID2D1HwndRenderTarget
+	hwndRtResize = 58
+
+	// ID2D1SolidColorBrush（继承 ID2D1Brush）
+	brushSetOpacity = 4
+	brushSetColor   = 8
+
+	// ID2D1Factory
+	factoryCreatePathGeometry     = 10
+	factoryCreateStrokeStyle      = 11
+	factoryCreateHwndRenderTarget = 14
+
+	// ID2D1PathGeometry（ID2D1Geometry 共 17 个方法）
+	pathOpen = 17
+
+	// ID2D1SimplifiedGeometrySink
+	sinkSetFillMode = 3
+	sinkBeginFigure = 5
+	sinkAddLines    = 6
+	sinkAddBeziers  = 7
+	sinkEndFigure   = 8
+	sinkClose       = 9
+	// ID2D1GeometrySink
+	sinkAddLine   = 10
+	sinkAddBezier = 11
+
+	// IDWriteFactory
+	dwCreateTextFormat = 15
+	dwCreateTypography = 16
+	dwCreateTextLayout = 18
+
+	// IDWriteTextFormat
+	tfSetTextAlignment      = 3
+	tfSetParagraphAlignment = 4
+	tfSetWordWrapping       = 5
+	tfSetLineSpacing        = 10
+
+	// IDWriteTextLayout
+	tlSetTypography = 40
+	tlGetMetrics    = 60
+
+	// IDWriteTypography
+	typoAddFontFeature = 3
+
+	dxgiFormatBGRA8UNorm  = 87
+	d2dAlphaPremultiplied = 1
+	d2dAlphaIgnore        = 3
+
+	d2dErrRecreateTarget = 0x8899000C
+)
+
+var (
+	errNoFactory = errors.New("Direct2D 工厂尚未初始化")
+)
+
+// Rect 是 CSS 逻辑像素矩形，内存布局与 D2D1_RECT_F 相同。
+type Rect struct {
+	L, T, R, B float32
+}
+
+func (r Rect) W() float32  { return r.R - r.L }
+func (r Rect) H() float32  { return r.B - r.T }
+func (r Rect) Empty() bool { return r.R <= r.L || r.B <= r.T }
+
+// Point 是 CSS 逻辑像素坐标点。
+type Point struct {
+	X, Y float32
+}
+
+// Color 是直通（非预乘）RGBA 颜色，分量范围 0..1，与 CSS 颜色一致。
+type Color struct {
+	R, G, B, A float32
+}
+
+// Hex 由 0xRRGGBB 生成不透明颜色。
+func Hex(v uint32) Color {
+	return Color{
+		R: float32((v>>16)&0xFF) / 255,
+		G: float32((v>>8)&0xFF) / 255,
+		B: float32(v&0xFF) / 255,
+		A: 1,
+	}
+}
+
+// RGBA 由 0..255 整数分量生成颜色。
+func RGBA(r, g, b, a uint8) Color {
+	return Color{float32(r) / 255, float32(g) / 255, float32(b) / 255, float32(a) / 255}
+}
+
+// WithAlpha 返回替换透明度后的颜色。
+func (c Color) WithAlpha(a float32) Color {
+	c.A = a
+	return c
+}
+
+// Stop 是渐变停靠点。
+type Stop struct {
+	Pos   float32
+	Color Color
+}
+
+type d2dGradientStop struct {
+	Pos        float32
+	R, G, B, A float32
+}
+
+type rtProps struct {
+	Type       uint32
+	Format     uint32
+	AlphaMode  uint32
+	DpiX, DpiY float32
+	Usage      uint32
+	MinLevel   uint32
+}
+
+type hwndRTProps struct {
+	Hwnd           uintptr
+	PixelW, PixelH uint32
+	PresentOptions uint32
+}
+
+type bitmapProps struct {
+	Format     uint32
+	AlphaMode  uint32
+	DpiX, DpiY float32
+}
+
+type linearGradProps struct {
+	StartX, StartY, EndX, EndY float32
+}
+
+type radialGradProps struct {
+	CenterX, CenterY, OffsetX, OffsetY, RadiusX, RadiusY float32
+}
+
+type strokeStyleProps struct {
+	StartCap, EndCap, DashCap, LineJoin uint32
+	MiterLimit                          float32
+	DashStyle                           uint32
+	DashOffset                          float32
+}
+
+// 线帽 / 连接 / 虚线样式常量
+const (
+	CapFlat   = 0
+	CapSquare = 1
+	CapRound  = 2
+
+	JoinMiter = 0
+	JoinBevel = 1
+	JoinRound = 2
+
+	DashSolid = 0
+	DashDash  = 1
+	DashDot   = 2
+)
+
+type strokeKey struct {
+	cap   uint32
+	join  uint32
+	dash  uint32
+	width float32
+}
+
+// Renderer 持有 Direct2D / DirectWrite 工厂、窗口渲染目标与各类缓存资源。
+type Renderer struct {
+	hwnd    uintptr
+	factory uintptr
+	dwrite  uintptr
+	rt      uintptr
+
+	dpi           float32 // 当前窗口 DPI（96 × 缩放）
+	width, height float32 // 客户区 CSS 逻辑像素
+	pixelW        int
+	pixelH        int
+
+	solid   map[Color]uintptr
+	strokes map[strokeKey]uintptr
+	formats map[string]uintptr
+	bitmaps map[string]uintptr
+	images  map[string]*imageData
+
+	active bool
+}
+
+// New 创建渲染器（工厂在此时初始化；窗口渲染目标在第一次 Begin 时创建）。
+func New(hwnd uintptr) (*Renderer, error) {
+	if err := procD2D1CreateFactory.Find(); err != nil {
+		return nil, fmt.Errorf("无法加载 d2d1.dll: %w", err)
+	}
+	if err := procDWriteCreateFactory.Find(); err != nil {
+		return nil, fmt.Errorf("无法加载 dwrite.dll: %w", err)
+	}
+	r := &Renderer{
+		hwnd:    hwnd,
+		dpi:     float32(win32.WindowDPI(hwnd)),
+		solid:   make(map[Color]uintptr),
+		strokes: make(map[strokeKey]uintptr),
+		formats: make(map[string]uintptr),
+		bitmaps: make(map[string]uintptr),
+		images:  make(map[string]*imageData),
+	}
+	var f uintptr
+	iid := iidID2D1Factory
+	hr, _, _ := procD2D1CreateFactory.Call(
+		0, // D2D1_FACTORY_TYPE_SINGLE_THREADED
+		uintptr(unsafe.Pointer(&iid)),
+		0, // 默认选项
+		uintptr(unsafe.Pointer(&f)),
+	)
+	if win32.ComFailed(hr) || f == 0 {
+		return nil, fmt.Errorf("D2D1CreateFactory 失败: 0x%08X", uint32(hr))
+	}
+	r.factory = f
+
+	var dw uintptr
+	iid = iidDWriteFactory
+	hr, _, _ = procDWriteCreateFactory.Call(
+		0, // DWRITE_FACTORY_TYPE_SHARED
+		uintptr(unsafe.Pointer(&iid)),
+		uintptr(unsafe.Pointer(&dw)),
+	)
+	if win32.ComFailed(hr) || dw == 0 {
+		win32.ComRelease(&r.factory)
+		return nil, fmt.Errorf("DWriteCreateFactory 失败: 0x%08X", uint32(hr))
+	}
+	r.dwrite = dw
+	return r, nil
+}
+
+// Close 释放全部渲染资源。
+func (r *Renderer) Close() {
+	r.releaseTarget()
+	win32.ComRelease(&r.dwrite)
+	win32.ComRelease(&r.factory)
+}
+
+func (r *Renderer) releaseTarget() {
+	for _, b := range r.solid {
+		win32.ComRelease(&b)
+	}
+	r.solid = make(map[Color]uintptr)
+	for _, b := range r.bitmaps {
+		win32.ComRelease(&b)
+	}
+	r.bitmaps = make(map[string]uintptr)
+	for k, s := range r.strokes {
+		win32.ComRelease(&s)
+		delete(r.strokes, k)
+	}
+	win32.ComRelease(&r.rt)
+}
+
+// SetDPI 在窗口 DPI 变化时调用：丢弃旧渲染目标（连同设备相关资源），下一帧按新 DPI 重建。
+func (r *Renderer) SetDPI(dpi float32) {
+	if dpi <= 0 {
+		return
+	}
+	r.dpi = dpi
+	r.releaseTarget()
+}
+
+// DPI 返回当前 DPI。
+func (r *Renderer) DPI() float32 { return r.dpi }
+
+// Scale 返回 DPI ÷ 96。
+func (r *Renderer) Scale() float32 { return r.dpi / 96 }
+
+// Size 返回客户区 CSS 逻辑像素尺寸。
+func (r *Renderer) Size() (float32, float32) { return r.width, r.height }
+
+// PixelSize 返回客户区物理像素尺寸。
+func (r *Renderer) PixelSize() (int, int) { return r.pixelW, r.pixelH }
+
+// Resize 在窗口客户区尺寸变化时调用（物理像素）；只做带缓冲区的重设尺寸，不重建交换链。
+func (r *Renderer) Resize(pixelW, pixelH int) {
+	if pixelW < 0 {
+		pixelW = 0
+	}
+	if pixelH < 0 {
+		pixelH = 0
+	}
+	scale := r.dpi / 96
+	r.pixelW, r.pixelH = pixelW, pixelH
+	r.width = float32(pixelW) / scale
+	r.height = float32(pixelH) / scale
+	if r.rt != 0 && pixelW > 0 && pixelH > 0 {
+		size := [2]uint32{uint32(pixelW), uint32(pixelH)}
+		hr := win32.ComMethod(r.rt, hwndRtResize, uintptr(unsafe.Pointer(&size)))
+		if win32.ComFailed(hr) {
+			r.releaseTarget()
+		}
+	}
+}
+
+func (r *Renderer) ensureTarget() error {
+	if r.rt != 0 {
+		return nil
+	}
+	if r.factory == 0 {
+		return errNoFactory
+	}
+	rc := win32.ClientRect(r.hwnd)
+	pw, ph := rc.Width(), rc.Height()
+	if pw <= 0 || ph <= 0 {
+		return errors.New("客户区为空")
+	}
+	scale := r.dpi / 96
+	if scale <= 0 {
+		scale = 1
+	}
+	r.pixelW, r.pixelH = pw, ph
+	r.width = float32(pw) / scale
+	r.height = float32(ph) / scale
+
+	props := rtProps{
+		Type:      0, // DEFAULT
+		Format:    dxgiFormatBGRA8UNorm,
+		AlphaMode: d2dAlphaIgnore,
+		DpiX:      r.dpi,
+		DpiY:      r.dpi,
+	}
+	hp := hwndRTProps{Hwnd: r.hwnd, PixelW: uint32(pw), PixelH: uint32(ph)}
+	var rt uintptr
+	hr := win32.ComMethod(r.factory, factoryCreateHwndRenderTarget,
+		uintptr(unsafe.Pointer(&props)), uintptr(unsafe.Pointer(&hp)), uintptr(unsafe.Pointer(&rt)))
+	if win32.ComFailed(hr) || rt == 0 {
+		return fmt.Errorf("CreateHwndRenderTarget 失败: 0x%08X", uint32(hr))
+	}
+	r.rt = rt
+	// 灰度抗锯齿（2）：对齐 Chromium 在 Windows 上的文字渲染，避免 ClearType 彩色亚像素镶边。
+	win32.ComMethod(rt, rtSetTextAntialiasMode, 2)
+	return nil
+}
+
+// Begin 开始一帧：确保渲染目标存在，BeginDraw 并用 canvas 清屏。
+func (r *Renderer) Begin(canvas Color) bool {
+	if err := r.ensureTarget(); err != nil {
+		return false
+	}
+	win32.ComMethod(r.rt, rtBeginDraw)
+	r.active = true
+	b := r.solidBrush(canvas)
+	win32.ComMethod(r.rt, rtClear, uintptr(unsafe.Pointer(&canvas)))
+	_ = b
+	return true
+}
+
+// End 结束一帧并提交（Present）。若设备丢失会自动重建目标并在下一帧重绘。
+func (r *Renderer) End() {
+	if r.rt == 0 {
+		r.active = false
+		return
+	}
+	r.active = false
+	var tag1, tag2 uint32
+	hr := win32.ComMethod(r.rt, rtEndDraw, uintptr(unsafe.Pointer(&tag1)), uintptr(unsafe.Pointer(&tag2)))
+	if uint32(hr) == d2dErrRecreateTarget {
+		r.releaseTarget()
+		if r.hwnd != 0 {
+			win32.Invalidate(r.hwnd)
+		}
+	}
+}
+
+func f32(v float32) uintptr { return uintptr(math.Float32bits(v)) }
+
+func packPoint(x, y float32) uintptr {
+	return uintptr(uint64(math.Float32bits(x)) | uint64(math.Float32bits(y))<<32)
+}
+
+// ── 画刷 ──────────────────────────────────────────────────────────────
+
+func (r *Renderer) solidBrush(c Color) uintptr {
+	if b, ok := r.solid[c]; ok {
+		return b
+	}
+	var b uintptr
+	// CreateSolidColorBrush(color, brushProperties(可选，nil=不透明度 1、单位变换), **brush)
+	hr := win32.ComMethod(r.rt, rtCreateSolidColorBrush,
+		uintptr(unsafe.Pointer(&c)), 0, uintptr(unsafe.Pointer(&b)))
+	if win32.ComFailed(hr) {
+		return 0
+	}
+	r.solid[c] = b
+	return b
+}
+
+func (r *Renderer) strokeStyle(cap, join, dash uint32, width float32) uintptr {
+	key := strokeKey{cap: cap, join: join, dash: dash, width: width}
+	if s, ok := r.strokes[key]; ok {
+		return s
+	}
+	props := strokeStyleProps{
+		StartCap: cap, EndCap: cap, DashCap: cap,
+		LineJoin: join, MiterLimit: 4,
+		DashStyle: dash,
+	}
+	var style uintptr
+	hr := win32.ComMethod(r.factory, factoryCreateStrokeStyle,
+		uintptr(unsafe.Pointer(&props)), 0, 0, uintptr(unsafe.Pointer(&style)))
+	if win32.ComFailed(hr) {
+		return 0
+	}
+	r.strokes[key] = style
+	return style
+}
+
+// ── 基本图元 ──────────────────────────────────────────────────────────
+
+// FillRect 填充矩形。
+func (r *Renderer) FillRect(rect Rect, c Color) {
+	if r.rt == 0 || rect.Empty() {
+		return
+	}
+	b := r.solidBrush(c)
+	if b == 0 {
+		return
+	}
+	d := [4]float32{rect.L, rect.T, rect.R, rect.B}
+	win32.ComMethod(r.rt, rtFillRectangle, uintptr(unsafe.Pointer(&d)), b)
+}
+
+// FillRoundedRect 填充圆角矩形（半径超过半宽/半高时自动夹取，等价于 CSS 溢出夹取）。
+func (r *Renderer) FillRoundedRect(rect Rect, rx, ry float32, c Color) {
+	if r.rt == 0 || rect.Empty() {
+		return
+	}
+	if rx < 0 {
+		rx = 0
+	}
+	if ry < 0 {
+		ry = 0
+	}
+	if hw := rect.W() / 2; rx > hw {
+		rx = hw
+	}
+	if hh := rect.H() / 2; ry > hh {
+		ry = hh
+	}
+	b := r.solidBrush(c)
+	if b == 0 {
+		return
+	}
+	rr := roundedRect{rect: [4]float32{rect.L, rect.T, rect.R, rect.B}, rx: rx, ry: ry}
+	win32.ComMethod(r.rt, rtFillRoundedRectangle, uintptr(unsafe.Pointer(&rr)), b)
+}
+
+type roundedRect struct {
+	rect   [4]float32
+	rx, ry float32
+}
+
+type ellipse struct {
+	cx, cy float32
+	rx, ry float32
+}
+
+// StrokeRoundedRect 描边圆角矩形。
+func (r *Renderer) StrokeRoundedRect(rect Rect, rx, ry float32, c Color, width float32) {
+	if r.rt == 0 || rect.Empty() || width <= 0 {
+		return
+	}
+	if rx < 0 {
+		rx = 0
+	}
+	if ry < 0 {
+		ry = 0
+	}
+	if hw := rect.W() / 2; rx > hw {
+		rx = hw
+	}
+	if hh := rect.H() / 2; ry > hh {
+		ry = hh
+	}
+	b := r.solidBrush(c)
+	if b == 0 {
+		return
+	}
+	rr := roundedRect{rect: [4]float32{rect.L, rect.T, rect.R, rect.B}, rx: rx, ry: ry}
+	win32.ComMethod(r.rt, rtDrawRoundedRectangle, uintptr(unsafe.Pointer(&rr)), b, f32(width), 0)
+}
+
+// FillEllipse 填充椭圆。
+func (r *Renderer) FillEllipse(cx, cy, rx, ry float32, c Color) {
+	if r.rt == 0 || rx <= 0 || ry <= 0 {
+		return
+	}
+	b := r.solidBrush(c)
+	if b == 0 {
+		return
+	}
+	e := ellipse{cx: cx, cy: cy, rx: rx, ry: ry}
+	win32.ComMethod(r.rt, rtFillEllipse, uintptr(unsafe.Pointer(&e)), b)
+}
+
+// StrokeEllipse 描边椭圆。
+func (r *Renderer) StrokeEllipse(cx, cy, rx, ry float32, c Color, width float32, dash uint32) {
+	if r.rt == 0 || rx <= 0 || ry <= 0 || width <= 0 {
+		return
+	}
+	b := r.solidBrush(c)
+	if b == 0 {
+		return
+	}
+	style := r.strokeStyle(CapRound, JoinRound, dash, width)
+	e := ellipse{cx: cx, cy: cy, rx: rx, ry: ry}
+	win32.ComMethod(r.rt, rtDrawEllipse, uintptr(unsafe.Pointer(&e)), b, f32(width), style)
+}
+
+// DrawLine 画线段。cap/join 取 Cap*/Join* 常量，dash 取 Dash* 常量。
+func (r *Renderer) DrawLine(x1, y1, x2, y2 float32, c Color, width float32, capStyle, dash uint32) {
+	r.DrawLineEx(x1, y1, x2, y2, c, width, capStyle, JoinRound, dash)
+}
+
+// DrawLineEx 同 DrawLine，可指定连接样式。
+func (r *Renderer) DrawLineEx(x1, y1, x2, y2 float32, c Color, width float32, capStyle, join, dash uint32) {
+	if r.rt == 0 || width <= 0 {
+		return
+	}
+	b := r.solidBrush(c)
+	if b == 0 {
+		return
+	}
+	style := r.strokeStyle(capStyle, join, dash, width)
+	win32.ComMethod(r.rt, rtDrawLine, packPoint(x1, y1), packPoint(x2, y2), b, f32(width), style)
+}
+
+// FillLinearGradient 用线性渐变填充矩形。
+func (r *Renderer) FillLinearGradient(rect Rect, x1, y1, x2, y2 float32, stops ...Stop) {
+	if r.rt == 0 || rect.Empty() || len(stops) == 0 {
+		return
+	}
+	coll := r.createStops(stops)
+	if coll == 0 {
+		return
+	}
+	defer win32.ComRelease(&coll)
+	props := linearGradProps{StartX: x1, StartY: y1, EndX: x2, EndY: y2}
+	var brush uintptr
+	// CreateLinearGradientBrush(props, brushProperties(可选 nil), gradientStopCollection, **brush)
+	hr := win32.ComMethod(r.rt, rtCreateLinearGradientBrush,
+		uintptr(unsafe.Pointer(&props)), 0, coll, uintptr(unsafe.Pointer(&brush)))
+	if win32.ComFailed(hr) || brush == 0 {
+		return
+	}
+	defer win32.ComRelease(&brush)
+	d := [4]float32{rect.L, rect.T, rect.R, rect.B}
+	win32.ComMethod(r.rt, rtFillRectangle, uintptr(unsafe.Pointer(&d)), brush)
+}
+
+// FillRoundedGradient 用线性渐变填充圆角矩形（渐变坐标与 CSS linear-gradient 一致）。
+func (r *Renderer) FillRoundedGradient(rect Rect, rx, ry, x1, y1, x2, y2 float32, stops ...Stop) {
+	if r.rt == 0 || rect.Empty() || len(stops) == 0 {
+		return
+	}
+	if rx < 0 {
+		rx = 0
+	}
+	if ry < 0 {
+		ry = 0
+	}
+	if hw := rect.W() / 2; rx > hw {
+		rx = hw
+	}
+	if hh := rect.H() / 2; ry > hh {
+		ry = hh
+	}
+	coll := r.createStops(stops)
+	if coll == 0 {
+		return
+	}
+	defer win32.ComRelease(&coll)
+	props := linearGradProps{StartX: x1, StartY: y1, EndX: x2, EndY: y2}
+	var brush uintptr
+	hr := win32.ComMethod(r.rt, rtCreateLinearGradientBrush,
+		uintptr(unsafe.Pointer(&props)), 0, coll, uintptr(unsafe.Pointer(&brush)))
+	if win32.ComFailed(hr) || brush == 0 {
+		return
+	}
+	defer win32.ComRelease(&brush)
+	p := r.NewPath()
+	roundedRectPath(p, rect, rx, ry)
+	if !p.finish() {
+		p.release()
+		return
+	}
+	win32.ComMethod(r.rt, rtFillGeometry, p.geo, brush, 0)
+	p.release()
+}
+
+// FillRoundedRing 用奇偶填充绘制圆角矩形内描边环（外轮廓与内轮廓之间的区域）。
+func (r *Renderer) FillRoundedRing(rect Rect, rx, ry, width float32, col Color) {
+	if r.rt == 0 || rect.Empty() || width <= 0 || col.A <= 0 {
+		return
+	}
+	p := r.NewPath()
+	roundedRectPath(p, rect, rx, ry)
+	inner := Rect{L: rect.L + width, T: rect.T + width, R: rect.R - width, B: rect.B - width}
+	if inner.Empty() {
+		p.Fill(col)
+		return
+	}
+	irx, iry := rx-width, ry-width
+	if irx < 0 {
+		irx = 0
+	}
+	if iry < 0 {
+		iry = 0
+	}
+	roundedRectPath(p, inner, irx, iry)
+	p.Fill(col)
+}
+
+func roundedRectPath(p *Path, rc Rect, rx, ry float32) {
+	l, t, rr, b := rc.L, rc.T, rc.R, rc.B
+	kx, ky := rx*0.5522847, ry*0.5522847
+	p.MoveTo(l+rx, t)
+	p.LineTo(rr-rx, t)
+	p.CubicTo(rr-rx+kx, t, rr, t+ry-ky, rr, t+ry)
+	p.LineTo(rr, b-ry)
+	p.CubicTo(rr, b-ry+ky, rr-rx+kx, b, rr-rx, b)
+	p.LineTo(l+rx, b)
+	p.CubicTo(l+rx-kx, b, l, b-ry+ky, l, b-ry)
+	p.LineTo(l, t+ry)
+	p.CubicTo(l, t+ry-ky, l+rx-kx, t, l+rx, t)
+	p.ClosePath()
+}
+
+// FillRadialGradient 用径向渐变填充矩形。
+func (r *Renderer) FillRadialGradient(rect Rect, cx, cy, ox, oy, rx, ry float32, stops ...Stop) {
+	if r.rt == 0 || rect.Empty() || len(stops) == 0 {
+		return
+	}
+	coll := r.createStops(stops)
+	if coll == 0 {
+		return
+	}
+	defer win32.ComRelease(&coll)
+	// 注意：D2D 的 GradientOriginOffset 是相对圆心的偏移向量，而非绝对坐标。
+	props := radialGradProps{CenterX: cx, CenterY: cy, OffsetX: ox - cx, OffsetY: oy - cy, RadiusX: rx, RadiusY: ry}
+	var brush uintptr
+	// CreateRadialGradientBrush(props, brushProperties(可选 nil), gradientStopCollection, **brush)
+	hr := win32.ComMethod(r.rt, rtCreateRadialGradientBrush,
+		uintptr(unsafe.Pointer(&props)), 0, coll, uintptr(unsafe.Pointer(&brush)))
+	if win32.ComFailed(hr) || brush == 0 {
+		return
+	}
+	defer win32.ComRelease(&brush)
+	d := [4]float32{rect.L, rect.T, rect.R, rect.B}
+	win32.ComMethod(r.rt, rtFillRectangle, uintptr(unsafe.Pointer(&d)), brush)
+}
+
+// FillEllipseRadialGradient 用径向渐变填充椭圆（圆形按钮等）。
+func (r *Renderer) FillEllipseRadialGradient(cx, cy, rx, ry, ox, oy, gradR float32, stops ...Stop) {
+	if r.rt == 0 || rx <= 0 || ry <= 0 || len(stops) == 0 {
+		return
+	}
+	coll := r.createStops(stops)
+	if coll == 0 {
+		return
+	}
+	defer win32.ComRelease(&coll)
+	// CSS `radial-gradient(circle at X Y, ...)` 的渐变圆心与色标原点重合；形状裁剪由外接椭圆决定。
+	props := radialGradProps{CenterX: ox, CenterY: oy, OffsetX: 0, OffsetY: 0, RadiusX: gradR, RadiusY: gradR}
+	var brush uintptr
+	hr := win32.ComMethod(r.rt, rtCreateRadialGradientBrush,
+		uintptr(unsafe.Pointer(&props)), 0, coll, uintptr(unsafe.Pointer(&brush)))
+	if win32.ComFailed(hr) || brush == 0 {
+		return
+	}
+	defer win32.ComRelease(&brush)
+	p := r.NewPath()
+	ellipsePath(p, cx, cy, rx, ry)
+	if !p.finish() {
+		p.release()
+		return
+	}
+	win32.ComMethod(r.rt, rtFillGeometry, p.geo, brush, 0)
+	p.release()
+}
+
+func ellipsePath(p *Path, cx, cy, rx, ry float32) {
+	kx, ky := rx*0.5522847, ry*0.5522847
+	p.MoveTo(cx, cy-ry)
+	p.CubicTo(cx+kx, cy-ry, cx+rx, cy-ky, cx+rx, cy)
+	p.CubicTo(cx+rx, cy+ky, cx+kx, cy+ry, cx, cy+ry)
+	p.CubicTo(cx-kx, cy+ry, cx-rx, cy+ky, cx-rx, cy)
+	p.CubicTo(cx-rx, cy-ky, cx-kx, cy-ry, cx, cy-ry)
+	p.ClosePath()
+}
+
+func (r *Renderer) createStops(stops []Stop) uintptr {
+	arr := make([]d2dGradientStop, len(stops))
+	for i, s := range stops {
+		arr[i] = d2dGradientStop{Pos: s.Pos, R: s.Color.R, G: s.Color.G, B: s.Color.B, A: s.Color.A}
+	}
+	var coll uintptr
+	hr := win32.ComMethod(r.rt, rtCreateGradientStopCollection,
+		uintptr(unsafe.Pointer(&arr[0])), uintptr(len(arr)), 0 /*PREMULTIPLIED*/, 0 /*CLAMP*/, uintptr(unsafe.Pointer(&coll)))
+	runtime.KeepAlive(arr)
+	if win32.ComFailed(hr) {
+		return 0
+	}
+	return coll
+}
+
+// PushClip 压入轴对齐裁剪区。
+func (r *Renderer) PushClip(rect Rect) {
+	if r.rt == 0 {
+		return
+	}
+	d := [4]float32{rect.L, rect.T, rect.R, rect.B}
+	win32.ComMethod(r.rt, rtPushAxisAlignedClip, uintptr(unsafe.Pointer(&d)), 0 /*ALIASED*/)
+}
+
+// PopClip 弹出最近一次 PushClip。
+func (r *Renderer) PopClip() {
+	if r.rt == 0 {
+		return
+	}
+	win32.ComMethod(r.rt, rtPopAxisAlignedClip)
+}
+
+// SetTransform 设置 2×3 仿射变换矩阵（identity 为 (1,0,0,1,0,0)）。
+func (r *Renderer) SetTransform(m11, m12, m21, m22, dx, dy float32) {
+	if r.rt == 0 {
+		return
+	}
+	t := [6]float32{m11, m12, m21, m22, dx, dy}
+	win32.ComMethod(r.rt, rtSetTransform, uintptr(unsafe.Pointer(&t)))
+}
+
+// ResetTransform 恢复单位变换。
+func (r *Renderer) ResetTransform() {
+	r.SetTransform(1, 0, 0, 1, 0, 0)
+}

@@ -1,0 +1,353 @@
+package audio
+
+import (
+	"math"
+	"sync"
+	"time"
+
+	"rbeditor/internal/chart"
+)
+
+// ClientLeadMS 是上游的客户端提前量：音频前 1.5 秒只用于提前起播，不计入编辑器时长。
+const ClientLeadMS = 1500.0
+
+// LoadedAudio 是一次解码 + 波形 + 频谱分析的结果。
+type LoadedAudio struct {
+	Decoded    *DecodedAudio
+	DurationMS float64 // max(0, decoded.Duration()*1000 - ClientLeadMS)
+	Waveform   *Waveform
+	Spectrum   *BandAnalysis
+}
+
+// PrepareAudio 解码字节并生成波形与三频段频谱（等价 applyAudio 的解码 + worker 分析）。
+func PrepareAudio(data []byte) (*LoadedAudio, error) {
+	dec, err := DecodeAudio(data)
+	if err != nil {
+		return nil, err
+	}
+	return PrepareDecoded(dec), nil
+}
+
+// PrepareDecoded 用已解码 PCM 生成完整 LoadedAudio。
+func PrepareDecoded(dec *DecodedAudio) *LoadedAudio {
+	if dec == nil || dec.Frames == 0 || len(dec.Channels) == 0 {
+		return &LoadedAudio{}
+	}
+	dur := math.Max(0, dec.Duration()*1000-ClientLeadMS)
+	ch0 := dec.Channels[0]
+	return &LoadedAudio{
+		Decoded:    dec,
+		DurationMS: dur,
+		Waveform:   BuildWaveform(ch0, dec.SampleRate, 0),
+		Spectrum:   AnalyzeWorker(ch0, dec.SampleRate),
+	}
+}
+
+// EngineState 是引擎对外可读的状态快照。
+type EngineState struct {
+	Playing    bool
+	NowMS      float64
+	OffsetRef  float64
+	PlayStart  float64
+	DurationMS float64
+	Rate       float64
+	DelayMS    int
+	MusicVol   float64
+	HitVol     float64
+	HitSound   chart.SideSound
+	DeviceRate int
+	DeviceErr  error
+}
+
+type activeClick struct {
+	samples    []float32
+	startFrame int64
+}
+
+// Engine 是音频引擎：管理 PCM 数据、输出设备、传输状态机、打击音排程与平滑时钟。
+// 语义对应 web-src/src/App.tsx 的 ctxRef/bufferRef/scheduler/tick/play/pause/seek/nudge/resync。
+type Engine struct {
+	mu sync.Mutex
+
+	nowFn func() int64 // 纳秒时间源；测试可注入
+
+	loaded   *LoadedAudio
+	duration float64 // ms（= loaded.DurationMS）
+	notes    []chart.MNote
+
+	delayMs  int
+	rate     float64
+	musicVol float64
+	hitVol   float64
+	hitSound chart.SideSound
+
+	playing   bool
+	offsetRef float64
+	playStart float64
+	nowMS     float64
+
+	devRate     int
+	devChannels int
+	renderFrame int64 // 已提交给设备的输出帧总数（ctx.currentTime 的帧表示）
+	deviceErr   error
+	dev         *wasapiHandle
+
+	bgmActive      bool
+	bgmStartFrame  int64
+	bgmEndFrame    int64
+	bgmStartSrcPos float64
+	bgmRate        float64 // 起播时固化的倍速（改倍速后要等 resync 才作用到 BGM）
+
+	smPerf   int64
+	smPos    float64
+	lastSync int64
+
+	evActive     bool
+	evOffset     float64
+	evStartFrame int64
+	evOrder      []chart.SoundEvent
+	evNext       int
+	activeClicks []activeClick
+	clickOwn     []float32
+	clickSupp    []float32
+
+	musicGain float64
+	hitGain   float64
+
+	resyncTimer *time.Timer
+	resyncSeq   int
+
+	onPlaying func(bool)
+	onAudio   func(*LoadedAudio)
+
+	closed bool
+}
+
+// 设备不可用时（如单元测试）使用的默认输出参数。
+const defaultDevRate = 48000
+
+// newEngineCore 构造不启动 WASAPI 的引擎核心（headless / 测试用）。
+func newEngineCore(devRate int) *Engine {
+	if devRate <= 0 {
+		devRate = defaultDevRate
+	}
+	e := &Engine{
+		nowFn:       func() int64 { return time.Now().UnixNano() },
+		rate:        1,
+		musicVol:    1,
+		hitVol:      1,
+		hitSound:    chart.SideSound{Red: true, Blue: false},
+		devRate:     devRate,
+		devChannels: 2,
+		musicGain:   1,
+		hitGain:     1,
+	}
+	e.rebuildClicksLocked()
+	return e
+}
+
+func (e *Engine) rebuildClicksLocked() {
+	e.clickOwn = ClickBuffer(chart.SoundOwn, e.devRate)
+	e.clickSupp = ClickBuffer(chart.SoundSupplement, e.devRate)
+}
+
+// NewEngine 创建引擎并打开默认音频输出设备（WASAPI 共享模式，设备混音格式）。
+// 设备打开失败不会阻止引擎创建，错误可通过 State().DeviceErr 查询。
+func NewEngine() *Engine {
+	e := newEngineCore(defaultDevRate)
+	h, err := startWASAPI(
+		func(out []float32, frames int) { e.mixInto(out, frames) },
+		func(err error) { e.setDeviceErr(err) },
+	)
+	if err != nil {
+		e.mu.Lock()
+		e.deviceErr = err
+		e.mu.Unlock()
+		return e
+	}
+	e.mu.Lock()
+	e.dev = h
+	e.devRate = h.format.SampleRate
+	e.devChannels = h.format.Channels
+	e.renderFrame = 0
+	e.rebuildClicksLocked()
+	e.mu.Unlock()
+	close(h.startCh)
+	return e
+}
+
+// Close 停止输出设备并释放资源。
+func (e *Engine) Close() {
+	e.mu.Lock()
+	if e.closed {
+		e.mu.Unlock()
+		return
+	}
+	e.closed = true
+	if e.resyncTimer != nil {
+		e.resyncTimer.Stop()
+		e.resyncTimer = nil
+	}
+	h := e.dev
+	e.dev = nil
+	e.playing = false
+	e.bgmActive = false
+	e.evActive = false
+	e.mu.Unlock()
+	if h != nil {
+		h.stop()
+	}
+}
+
+func (e *Engine) setDeviceErr(err error) {
+	e.mu.Lock()
+	e.deviceErr = err
+	e.mu.Unlock()
+}
+
+// SetOnPlayingChanged 设置播放状态变化回调（在锁外调用）。
+func (e *Engine) SetOnPlayingChanged(fn func(bool)) {
+	e.mu.Lock()
+	e.onPlaying = fn
+	e.mu.Unlock()
+}
+
+// SetOnAudioChanged 设置音频加载/卸载回调（在锁外调用）。
+func (e *Engine) SetOnAudioChanged(fn func(*LoadedAudio)) {
+	e.mu.Lock()
+	e.onAudio = fn
+	e.mu.Unlock()
+}
+
+// State 返回当前状态快照。
+func (e *Engine) State() EngineState {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return EngineState{
+		Playing:    e.playing,
+		NowMS:      e.nowMS,
+		OffsetRef:  e.offsetRef,
+		PlayStart:  e.playStart,
+		DurationMS: e.duration,
+		Rate:       e.rate,
+		DelayMS:    e.delayMs,
+		MusicVol:   e.musicVol,
+		HitVol:     e.hitVol,
+		HitSound:   e.hitSound,
+		DeviceRate: e.devRate,
+		DeviceErr:  e.deviceErr,
+	}
+}
+
+// RenderedFrames 返回已混音/提交的输出帧总数（设备时钟 renderFrame）。
+func (e *Engine) RenderedFrames() int64 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.renderFrame
+}
+
+// Audio 返回当前已加载的音频（可能为 nil）。
+func (e *Engine) Audio() *LoadedAudio {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.loaded
+}
+
+// SetAudio 安装已解码分析好的音频；传 nil 等价 applyAudio(null)。
+func (e *Engine) SetAudio(loaded *LoadedAudio) {
+	e.mu.Lock()
+	if loaded == nil || loaded.Decoded == nil || loaded.Decoded.Frames == 0 {
+		e.loaded = nil
+		e.duration = 0
+	} else {
+		e.loaded = loaded
+		e.duration = loaded.DurationMS
+	}
+	fn := e.onAudio
+	e.mu.Unlock()
+	if fn != nil {
+		fn(loaded)
+	}
+}
+
+// SetNotes 更新当前难度谱面（供之后的排程使用；已排程的事件保持到下次 startScheduler）。
+func (e *Engine) SetNotes(notes []chart.MNote) {
+	e.mu.Lock()
+	e.notes = append(e.notes[:0:0], notes...)
+	e.mu.Unlock()
+}
+
+// SetVolumes 设置音乐 / 打击音音量（0–1），增益按 0.01s 时间常数平滑过渡。
+func (e *Engine) SetVolumes(music, hit float64) {
+	e.mu.Lock()
+	e.musicVol = clamp01(music)
+	e.hitVol = clamp01(hit)
+	e.mu.Unlock()
+}
+
+func clamp01(v float64) float64 {
+	if math.IsNaN(v) || v < 0 {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
+}
+
+// SetDelay 设置谱面延迟（-5000..5000ms 取整）；播放中会 160ms 防抖后 resync。
+func (e *Engine) SetDelay(ms int) {
+	if ms < -5000 {
+		ms = -5000
+	} else if ms > 5000 {
+		ms = 5000
+	}
+	e.mu.Lock()
+	e.delayMs = ms
+	if e.playing {
+		e.scheduleResyncLocked(160 * time.Millisecond)
+	}
+	e.mu.Unlock()
+}
+
+// SetRate 设置播放倍速（0.5 或 1）；播放中会 60ms 防抖后 resync。
+func (e *Engine) SetRate(rate float64) {
+	e.mu.Lock()
+	e.rate = rate
+	if e.playing {
+		e.scheduleResyncLocked(60 * time.Millisecond)
+	}
+	e.mu.Unlock()
+}
+
+// SetHitSound 直接设置 1P/2P 打击音开关（最多一侧开），等价 useEffect([hitSound])。
+func (e *Engine) SetHitSound(state chart.SideSound) {
+	e.mu.Lock()
+	e.hitSound = chart.SideSound{Red: state.Red && !state.Blue, Blue: state.Blue && !state.Red}
+	anyOn := e.hitSound.Red || e.hitSound.Blue
+	if !anyOn {
+		e.stopSchedulerLocked()
+	} else if e.playing {
+		start := e.renderFrame + int64(math.Round(0.02*float64(e.devRate)))
+		e.startSchedulerLocked(e.smPos, start)
+	}
+	e.mu.Unlock()
+}
+
+// ToggleHitSound 点一侧的静音按钮（等价 toggleSideSound + useEffect）。
+func (e *Engine) ToggleHitSound(side chart.Side) {
+	e.mu.Lock()
+	state := chart.ToggleSideSound(e.hitSound, side)
+	e.mu.Unlock()
+	e.SetHitSound(state)
+}
+
+func (e *Engine) hitSoundEnabledLocked() chart.Side {
+	if e.hitSound.Red {
+		return chart.SideRed
+	}
+	if e.hitSound.Blue {
+		return chart.SideBlue
+	}
+	return ""
+}

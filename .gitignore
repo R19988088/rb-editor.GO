@@ -1,0 +1,31 @@
+# 构建产物
+/native/build/
+/build/
+*.exe
+
+# 本地上游网页版源码检出（独立 git 仓库，不随本仓库提交）
+/web-src/
+
+# 交付压缩包与交付目录（二进制见 GitHub Releases）
+/*.zip
+/交付-原生版-*/
+/交付-*/
+
+# v1 WebView2 外壳旧版（已被 native/ 纯 Go 原生版取代，不随本仓库提交）
+/main.go
+/server.go
+/bridge.go
+/window_windows.go
+/savedialog_windows.go
+/go.mod
+/go.sum
+/build.ps1
+/rsrc_windows_amd64.syso
+/assets/
+/web/
+/third_party/
+/tools/
+
+# 临时文件
+*.tmp
+/.tmp/
