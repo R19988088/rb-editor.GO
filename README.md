@@ -18,7 +18,7 @@
 - **音频**：WASAPI 输出 + 波形/频谱；解码支持 M4A/AAC-LC、Ogg Vorbis（纯 Go）、WAV；外部载入的非游戏格式音频会自动转为游戏客户端要求的 M4A（AAC-LC 44.1 kHz 立体声约 128 kbps、`ftyp mp42`、无 `edts/sgpd/sbgp`、ASC `12 10`）再存入工程。
 - **产物**：`native/build/RBEditor.exe`（6,749,184 字节，SHA-256 `DA786C0597CEBAF6291946DACA79C7E725F73A6215A0A6E7FA437315D113BA84`）。
 
-下载：见 [Releases](https://github.com/R19988088/rb-editor.GO/releases)（`RBEditor-原生版-1.3.0-win64.zip`，内含 exe、README、验收报告）。
+下载：见 [Releases](https://github.com/R19988088/rb-editor.GO/releases)（`RBEditor-native-v1.3.0-win64.zip`，内含 exe、README、验收报告）。
 
 ## 构建与测试
 
