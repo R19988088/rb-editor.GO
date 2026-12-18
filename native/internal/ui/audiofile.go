@@ -14,7 +14,7 @@ type pendingAudioLoad struct {
 	data []byte
 }
 
-// sniffAudio 按文件头判断是否是可解码的音频（M4A/AAC 容器、Ogg 或 WAV）。
+// sniffAudio 按文件头判断是否是可解码的音频（M4A/AAC 容器、Ogg、FLAC、MP3 或 WAV）。
 func sniffAudio(data []byte) bool {
 	if len(data) < 12 {
 		return false
@@ -22,7 +22,11 @@ func sniffAudio(data []byte) bool {
 	if string(data[4:8]) == "ftyp" {
 		return true
 	}
-	if string(data[0:4]) == "OggS" {
+	if string(data[0:4]) == "OggS" || string(data[0:4]) == "fLaC" {
+		return true
+	}
+	// MP3：ID3v2 标签开头，或 MPEG 音频帧同步（layer 位非 00，区别于 ADTS AAC）
+	if string(data[0:3]) == "ID3" || (data[0] == 0xFF && data[1]&0xE0 == 0xE0 && data[1]&0x06 != 0) {
 		return true
 	}
 	return string(data[0:4]) == "RIFF" && string(data[8:12]) == "WAVE"
@@ -48,7 +52,7 @@ func (a *App) loadAudioFromPath(path string) bool {
 	if !sniffAudio(data) {
 		a.pendingAudio = nil
 		a.resetAudioInputText()
-		a.showToast("音频加载失败：不支持的音频格式（仅支持 M4A/AAC、Ogg Vorbis 与 WAV）", true)
+		a.showToast("音频加载失败：不支持的音频格式（支持 M4A/AAC、MP3、FLAC、Ogg Vorbis 与 WAV）", true)
 		return false
 	}
 	a.pendingAudio = &pendingAudioLoad{path: p, name: filepath.Base(p), data: data}

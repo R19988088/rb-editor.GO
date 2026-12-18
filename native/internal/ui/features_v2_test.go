@@ -404,11 +404,21 @@ func TestSniffAudio(t *testing.T) {
 	if !sniffAudio([]byte("OggS\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00")) {
 		t.Fatalf("ogg header should be accepted")
 	}
+	if !sniffAudio([]byte("fLaC\x00\x00\x00\x22\x10\x00\x10\x00")) {
+		t.Fatalf("flac header should be accepted")
+	}
+	if !sniffAudio([]byte("ID3\x04\x00\x00\x00\x00\x00\x00\xff\xfb")) {
+		t.Fatalf("mp3 ID3 header should be accepted")
+	}
+	if !sniffAudio([]byte{0xFF, 0xFB, 0x90, 0x00, 0, 0, 0, 0, 0, 0, 0, 0}) {
+		t.Fatalf("mp3 frame sync header should be accepted")
+	}
+	// ADTS AAC（0xFFF1…，layer=00）不是 MP3 帧同步，不应被当成 MP3 接受
+	if sniffAudio([]byte{0xFF, 0xF1, 0x50, 0x80, 0, 0, 0, 0, 0, 0, 0, 0}) {
+		t.Fatalf("adts aac should not be sniffed as mp3")
+	}
 	if !sniffAudio([]byte("RIFF\x24\x00\x00\x00WAVEfmt ")) {
 		t.Fatalf("wav header should be accepted")
-	}
-	if sniffAudio([]byte("ID3\x03\x00\x00\x00\x00\x00\x00mp3data")) {
-		t.Fatalf("mp3 header should be rejected")
 	}
 	if sniffAudio([]byte("short")) {
 		t.Fatalf("tiny data should be rejected")
@@ -490,5 +500,49 @@ func TestExportWarnsNonGameBgm(t *testing.T) {
 	a.project.audioBytes = enc
 	if hasWarn() {
 		t.Fatalf("game M4A audio should not warn")
+	}
+}
+
+// TestLoadCommonFormatsConvert 拖拽/路径载入常见音频（MP3、FLAC）：解码后自动转为游戏标准 M4A 存入工程。
+func TestLoadCommonFormatsConvert(t *testing.T) {
+	for _, name := range []string{"tone.mp3", "tone.flac"} {
+		fixture, err := filepath.Abs(filepath.Join("..", "audio", "testdata", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(fixture); err != nil {
+			t.Skipf("fixture missing: %v", err)
+		}
+		a := newFixTestApp(t)
+		if !a.loadAudioFromPath(fixture) {
+			t.Fatalf("%s: loadAudioFromPath should accept", name)
+		}
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			if a.Tick() && a.State.HasAudio {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if !a.State.HasAudio || a.State.Waveform == nil {
+			t.Fatalf("%s: audio not loaded (toast=%q)", name, a.toastText)
+		}
+		wantName := strings.TrimSuffix(name, filepath.Ext(name)) + ".m4a"
+		if a.project.audioName != wantName {
+			t.Fatalf("%s: audioName=%q want %q", name, a.project.audioName, wantName)
+		}
+		if issue := audio.GameAudioIssue(a.project.audioBytes); issue != "" {
+			t.Fatalf("%s: project audio not game M4A: %q", name, issue)
+		}
+		if !strings.Contains(a.toastText, "已转为游戏 M4A") {
+			t.Fatalf("%s: toast=%q want converted hint", name, a.toastText)
+		}
+		dec, err := audio.DecodeAudio(a.project.audioBytes)
+		if err != nil || dec.SampleRate != 44100 || len(dec.Channels) != 2 {
+			t.Fatalf("%s: transcoded m4a invalid: %v", name, err)
+		}
+		if d := a.State.Waveform.Duration; d < 0.4 || d > 0.8 {
+			t.Fatalf("%s: waveform duration=%.3f want ~0.5s", name, d)
+		}
 	}
 }

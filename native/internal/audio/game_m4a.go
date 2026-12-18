@@ -33,6 +33,12 @@ func GameAudioIssue(data []byte) string {
 	if len(data) >= 12 && string(data[0:4]) == "RIFF" && string(data[8:12]) == "WAVE" {
 		return "WAV 不是游戏支持的格式（bgm/pre 只支持 M4A AAC-LC）"
 	}
+	if len(data) >= 4 && string(data[0:4]) == "fLaC" {
+		return "FLAC 不是游戏支持的格式（bgm/pre 只支持 M4A AAC-LC）"
+	}
+	if len(data) >= 4 && isMP3Data(data) {
+		return "MP3 不是游戏支持的格式（bgm/pre 只支持 M4A AAC-LC）"
+	}
 	if len(data) < 16 || string(data[4:8]) != "ftyp" {
 		return "不是 M4A（MP4）容器，游戏只支持 M4A AAC-LC"
 	}

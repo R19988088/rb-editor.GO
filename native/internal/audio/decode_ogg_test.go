@@ -50,7 +50,8 @@ func TestDecodeOggOpusAndUnknown(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "Opus") {
 		t.Fatalf("opus error=%v want Opus hint", err)
 	}
-	if _, err := DecodeAudio([]byte("ID3\x03\x00\x00\x00\x00\x00\x00mp3data")); err == nil || !strings.Contains(err.Error(), "不支持") {
-		t.Fatalf("mp3 error=%v want unsupported", err)
+	midi := []byte("MThd\x00\x00\x00\x06\x00\x01\x00\x01\x01\xe0MTrk")
+	if _, err := DecodeAudio(midi); err == nil || !strings.Contains(err.Error(), "不支持") {
+		t.Fatalf("unknown error=%v want unsupported", err)
 	}
 }

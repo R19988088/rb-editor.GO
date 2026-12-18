@@ -1,4 +1,4 @@
-// Package audio 实现音频解码（M4A/AAC-LC、Ogg Vorbis、WAV）、WASAPI 输出、混音、打击音排程、波形包络与三频段频谱。
+// Package audio 实现音频解码（M4A/AAC-LC、MP3、FLAC、Ogg Vorbis、WAV）、WASAPI 输出、混音、打击音排程、波形包络与三频段频谱。
 package audio
 
 import (
@@ -29,7 +29,7 @@ func (d *DecodedAudio) Duration() float64 {
 }
 
 // DecodeAudio 把音频字节解码成 PCM。真实谱包（.rb）里的 bgm 全是 M4A（AAC-LC）；
-// 另支持 Ogg Vorbis（纯 Go 解码）与 WAV（PCM 8/16/24/32 与 float32/64），
+// 另支持 MP3、FLAC、Ogg Vorbis（纯 Go 解码）与 WAV（PCM 8/16/24/32 与 float32/64），
 // 覆盖上游 WebAudio decodeAudioData 的常用来源。
 func DecodeAudio(data []byte) (*DecodedAudio, error) {
 	if len(data) < 12 {
@@ -44,7 +44,22 @@ func DecodeAudio(data []byte) (*DecodedAudio, error) {
 	if string(data[0:4]) == "OggS" {
 		return decodeOgg(data)
 	}
-	return nil, errors.New("audio: 不支持的音频格式（仅支持 M4A/AAC、Ogg Vorbis 与 WAV）")
+	if string(data[0:4]) == "fLaC" {
+		return decodeFLAC(data)
+	}
+	if isMP3Data(data) {
+		return decodeMP3(data)
+	}
+	return nil, errors.New("audio: 不支持的音频格式（仅支持 M4A/AAC、MP3、FLAC、Ogg Vorbis 与 WAV）")
+}
+
+// isMP3Data 按魔数判断 MP3：ID3v2 标签开头，或 MPEG 音频帧同步
+// （0xFF Ex/Fx 且 layer 位不为 00，用于与 ADTS AAC 的 0xFF F1/F9 区分）。
+func isMP3Data(data []byte) bool {
+	if len(data) >= 3 && string(data[0:3]) == "ID3" {
+		return true
+	}
+	return len(data) >= 2 && data[0] == 0xFF && data[1]&0xE0 == 0xE0 && data[1]&0x06 != 0
 }
 
 // isOggOpus 判断 Ogg 容器里是否是 Opus 流（首包以 OpusHead 开头）。
@@ -60,7 +75,7 @@ func isOggOpus(data []byte) bool {
 // Ogg Opus / 其它 Ogg 编码给出明确提示。
 func decodeOgg(data []byte) (*DecodedAudio, error) {
 	if isOggOpus(data) {
-		return nil, errors.New("audio: Ogg Opus 暂不支持，请改用 Ogg Vorbis / M4A / WAV")
+		return nil, errors.New("audio: Ogg Opus 暂不支持，请改用 MP3 / FLAC / Ogg Vorbis / M4A / WAV")
 	}
 	samples, format, err := oggvorbis.ReadAll(bytes.NewReader(data))
 	if err != nil {

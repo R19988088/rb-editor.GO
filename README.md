@@ -9,16 +9,16 @@
 
 > 与上游的关系：界面布局、交互逻辑、谱面数据格式与 `.rb` / `.rbproj` 读写规则均以上游 `LingFeng-bbben/rb-editor` 为准，逐项移植并做双端对拍；窗口、控件、文本输入（IMM32）、渲染（Direct2D）、音频输出（WASAPI）全部用 Go 重新实现。本仓库不是上游的 GitHub Fork，上游以本 README 与 git remote `upstream` 标记。
 
-## 当前版本：v1.3.0（P0–P9）
+## 当前版本：v1.4.0（P0–P9）
 
 - **界面**：顶栏菜单 / 左侧工具栏 / 中央双人谱面舞台 / 底部播放条 / 右键菜单 / 三个对话框（歌曲信息、封面、导出）全部原生绘制；窗口可自由拉伸，布局按参照版自适应；PerMonitorV2 DPI。
 - **谱面编辑**：2 组 11 个菜单命令、3 个难度页签、11 档量化、7 种工具、全部快捷键与鼠标手势、框选/复制粘贴/撤销重做、拍号分段（默认 4/4，点击小节线在左侧改 5/4、1/6 等）、Ctrl+拖拽小节线拉伸并按比例重算 BPM。
-- **右侧信息栏**：歌曲 12 个字段实时写回工程、音频路径输入与拖拽载入、「偏移补偿」（默认 70 ms）。
+- **右侧信息栏**：歌曲 12 个字段实时写回工程、音频路径输入与拖拽载入（常见音频自动转标准 M4A）、「偏移补偿」（默认 70 ms）。
 - **数据与兼容**：`.rb` 明文包 + K1/K2 加密包 + 旧版 RBFF v6/v7；`.rbproj` 工程存读；谱包解密兼容见进度文档。
-- **音频**：WASAPI 输出 + 波形/频谱；解码支持 M4A/AAC-LC、Ogg Vorbis（纯 Go）、WAV；外部载入的非游戏格式音频会自动转为游戏客户端要求的 M4A（AAC-LC 44.1 kHz 立体声约 128 kbps、`ftyp mp42`、无 `edts/sgpd/sbgp`、ASC `12 10`）再存入工程。
-- **产物**：`native/build/RBEditor.exe`（6,749,184 字节，SHA-256 `DA786C0597CEBAF6291946DACA79C7E725F73A6215A0A6E7FA437315D113BA84`）。
+- **音频**：WASAPI 输出 + 波形/频谱；解码支持 M4A/AAC-LC、MP3、FLAC、Ogg Vorbis、WAV（全部纯 Go）；**拖入或输入路径载入常见音频（MP3 / FLAC / Ogg / WAV / 非 mp42 的 M4A）会自动转为游戏客户端要求的标准 M4A**（AAC-LC 44.1 kHz 立体声约 128 kbps、`ftyp mp42`、无 `edts/sgpd/sbgp`、ASC `12 10`）再存入工程，toast 提示「已转为游戏 M4A」。
+- **产物**：`native/build/RBEditor.exe`（7,122,432 字节，SHA-256 `EE355B3882DA0FA89258A254D38FED6A0639ACFB1094E4A8033158A5DC27C008`）。
 
-下载：见 [Releases](https://github.com/R19988088/rb-editor.GO/releases)（`RBEditor-native-v1.3.0-win64.zip`，内含 exe、README、验收报告）。
+下载：见 [Releases](https://github.com/R19988088/rb-editor.GO/releases)（`RBEditor-native-v1.4.0-win64.zip`，内含 exe、README、验收报告）。
 
 ## 构建与测试
 
