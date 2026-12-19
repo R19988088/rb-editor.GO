@@ -1768,14 +1768,30 @@ func (a *App) drawDemoCourt(c *canvas, L demoLayout, side chart.Side, withBg boo
 		label = "2P · 蓝"
 	}
 	box := render.Rect{L: v.boxL, T: v.boxT, R: v.boxR, B: v.boxB}
-	if withBg {
-		c.r.FillRoundedGradient(box, 14, 14, v.boxL, box.T, v.boxL, box.B,
-			render.Stop{Pos: 0, Color: render.Hex(0x0f1829)},
-			render.Stop{Pos: 1, Color: render.Hex(0x080c14)},
-		)
-		c.r.FillRoundedRing(box, 14, 14, c.bw, render.Hex(0x1d2c44))
-	}
 	c.r.PushClip(box)
+	if withBg {
+		// v2.0：场地底板使用 APK official_skin / 素材 00_Share 的 gm_bg_classic_default.png
+		// （shader_3：背景 720×1024 按 cover 铺满 innerRect，非 pastel 时亮度 ×0.65）。
+		if c.r != nil && c.r.HasImage("gm/gm_bg_classic_default") {
+			iw, ih := c.r.ImageSize("gm/gm_bg_classic_default")
+			bw, bh := box.R-box.L, box.B-box.T
+			if iw > 0 && ih > 0 && bw > 0 && bh > 0 {
+				sc := math.Max(float64(bw)/float64(iw), float64(bh)/float64(ih))
+				dw, dh := float32(float64(iw)*sc), float32(float64(ih)*sc)
+				c.r.DrawImage("gm/gm_bg_classic_default", render.Rect{
+					L: box.L + (bw-dw)/2, T: box.T + (bh-dh)/2,
+					R: box.L + (bw+dw)/2, B: box.T + (bh+dh)/2,
+				})
+				c.r.FillRect(box, rgba(0, 0, 0, 0.35))
+			}
+		} else {
+			c.r.FillRoundedGradient(box, 14, 14, v.boxL, box.T, v.boxL, box.B,
+				render.Stop{Pos: 0, Color: render.Hex(0x0f1829)},
+				render.Stop{Pos: 1, Color: render.Hex(0x080c14)},
+			)
+			c.r.FillRoundedRing(box, 14, 14, c.bw, render.Hex(0x1d2c44))
+		}
+	}
 
 	// 场地有效区：court.y ∈ [0,1] 的屏幕上下沿（镜像场里上下对调）
 	yA, yB := v.lineY(0), v.lineY(1)
@@ -1827,8 +1843,28 @@ func (a *App) drawDemoCourt(c *canvas, L demoLayout, side chart.Side, withBg boo
 		deg = 180
 	}
 	psz := float32(2 * demoPocketRadius * float64(v.runX()))
+	pocketDrawn := false
+	pocketImg := ""
+	if c.r != nil {
+		if sk := a.gmSkin(); sk != nil {
+			gpx := gmBakePx(c, psz)
+			if sp := sk.Pocket(side == chart.SideBlue, gpx); sp != nil {
+				pocketImg = "gmsp/pocket/" + strconv.Itoa(b2i(side == chart.SideBlue)) + "/" + strconv.Itoa(gpx)
+				if !c.r.HasImage(pocketImg) {
+					c.r.PutImage(pocketImg, sp.W, sp.H, sp.Pix)
+				}
+				pocketDrawn = true
+			}
+		}
+	}
 	for i := 0; i < len(demoTopX); i++ {
 		px, py := v.pt(demoTopX[i], demoYEndTop)
+		if pocketDrawn {
+			c.pushRotate(px, py, deg)
+			c.r.DrawImage(pocketImg, rect(-psz/2, -psz/2, psz, psz))
+			c.resetTransform()
+			continue
+		}
 		if c.r != nil && c.r.HasImage(pocket) {
 			c.pushRotate(px, py, deg)
 			c.r.DrawImage(pocket, rect(-psz/2, -psz/2, psz, psz))
@@ -1990,7 +2026,10 @@ func (a *App) drawDemoFly(c *canvas, L demoLayout, o *demoObj) {
 		render.Stop{Pos: 0, Color: rgba(r, g, b, 0.34)},
 		render.Stop{Pos: 0.55, Color: rgba(r, g, b, 0.14)},
 		render.Stop{Pos: 1, Color: rgba(r, g, b, 0)})
-	c.r.DrawImage(o.asset, rect(sx-sz/2, sy-sz/2, sz, sz))
+	// v2.0：优先用官方图集按 shader_2 烘焙的音符精灵（normalPuck/topPuck/slideHead*/长按帽）。
+	if !a.gmDrawNoteHead(c, o, sx, sy, sz, 1) {
+		c.r.DrawImage(o.asset, rect(sx-sz/2, sy-sz/2, sz, sz))
+	}
 	if o.sim {
 		c.drawSimRing(sx, sy, sz*1.72)
 	}
@@ -2008,7 +2047,9 @@ func (a *App) drawDemoHold(c *canvas, L demoLayout, o *demoObj) {
 	c.r.FillEllipseRadialGradient(sx, jy, hs*0.95, hs*0.95, sx, jy, hs*0.95,
 		render.Stop{Pos: 0, Color: rgba(r, g, b, 0.46)},
 		render.Stop{Pos: 1, Color: rgba(r, g, b, 0)})
-	c.r.DrawImage(o.asset, rect(sx-hs/2, jy-hs/2, hs, hs))
+	if !a.gmDrawNoteHead(c, o, sx, jy, hs, 1) {
+		c.r.DrawImage(o.asset, rect(sx-hs/2, jy-hs/2, hs, hs))
+	}
 	if o.sim {
 		c.drawSimRing(sx, jy, hs*1.72)
 	}
@@ -2100,16 +2141,39 @@ func (a *App) drawDemoFx(c *canvas, L demoLayout) {
 		r, g, b := demoRGB(f.side, f.gold)
 		fade := (1 - p) * (1 - p)
 
-		// 中心闪光
-		rad := base * (1.1 + 0.9*p)
-		c.r.FillEllipseRadialGradient(x, y, rad, rad, x, y, rad,
-			render.Stop{Pos: 0, Color: rgba(r, g, b, 0.14+0.50*fade)},
-			render.Stop{Pos: 0.5, Color: rgba(r, g, b, 0.25*fade)},
-			render.Stop{Pos: 1, Color: rgba(r, g, b, 0)})
-		// 扩散圆环
-		rr := base * (0.5 + 1.6*p)
-		c.r.StrokeEllipse(x, y, rr, rr, rgba(255, 245, 220, 0.85*fade), 2.4*(1-p)+0.6, render.DashSolid)
-		c.r.StrokeEllipse(x, y, rr*1.18, rr*1.18, rgba(r, g, b, 0.55*fade), 3.6*(1-p)+0.6, render.DashSolid)
+		// v2.0：命中爆炸优先用 gm_red_classic / gm_blue_classic 的 12×6 帧图
+		// （shader_2 explosion()：frame = clamp(int(glowStrength·24),0,23)）。
+		gmFx := false
+		if c.r != nil {
+			if sk := a.gmSkin(); sk != nil {
+				frame := int(p * 24)
+				if frame > 23 {
+					frame = 23
+				}
+				diam := base * 2.6
+				if f.small {
+					diam = base * 1.5
+				}
+				bpx := gmBakePx(c, diam)
+				blue := f.side == chart.SideBlue
+				sp := sk.Explosion(blue, 0, frame, bpx)
+				key := "expl/" + strconv.Itoa(b2i(blue)) + "/0/" + strconv.Itoa(frame) + "/" + strconv.Itoa(bpx)
+				gmFx = a.gmDraw(c, key, sp, rect(x-diam/2, y-diam/2, diam, diam), 1)
+			}
+		}
+
+		if !gmFx {
+			// 中心闪光
+			rad := base * (1.1 + 0.9*p)
+			c.r.FillEllipseRadialGradient(x, y, rad, rad, x, y, rad,
+				render.Stop{Pos: 0, Color: rgba(r, g, b, 0.14+0.50*fade)},
+				render.Stop{Pos: 0.5, Color: rgba(r, g, b, 0.25*fade)},
+				render.Stop{Pos: 1, Color: rgba(r, g, b, 0)})
+			// 扩散圆环
+			rr := base * (0.5 + 1.6*p)
+			c.r.StrokeEllipse(x, y, rr, rr, rgba(255, 245, 220, 0.85*fade), 2.4*(1-p)+0.6, render.DashSolid)
+			c.r.StrokeEllipse(x, y, rr*1.18, rr*1.18, rgba(r, g, b, 0.55*fade), 3.6*(1-p)+0.6, render.DashSolid)
+		}
 
 		// JUST 浮字（长按尾 / slide 中间节点不弹）
 		if !f.small && p < 0.85 {

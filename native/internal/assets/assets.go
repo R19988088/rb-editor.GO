@@ -6,7 +6,7 @@ import (
 	"io/fs"
 )
 
-//go:embed parts/*.png topslot.png cover.png colette/*.png
+//go:embed parts/*.png topslot.png cover.png colette/*.png gm/*.png
 var files embed.FS
 
 // Read 读取内嵌素材，name 形如 "parts/note_red.png" 或 "topslot.png"。

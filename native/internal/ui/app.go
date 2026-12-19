@@ -145,6 +145,9 @@ type App struct {
 	// 游戏演示模式（右下角悬浮按钮进入，自动演奏；demo.go）
 	demo         *demoState
 	demoBtnHover bool
+
+	// 游戏模式 classic 皮肤（v2.0，gameskin 懒加载；gm_demo.go）
+	gmRT *gmRuntime
 }
 
 // New 创建界面实例并登记内嵌素材。
