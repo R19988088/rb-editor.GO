@@ -13,16 +13,18 @@ import (
 
 // ── 右侧信息栏（原生版新增）──────────────────────────────────────────────
 //
-// 网页版没有这一列；用户要求单独在右侧放一列，用来直接编辑全部歌曲字段、音频路径与
-// 「偏移补偿」（原底部播放条的「延迟」移到这里并改名，默认 70 ms，给 App 用的补偿）。
+// 网页版没有这一列；用户要求单独在右侧放一列，用来直接编辑全部歌曲字段、谱面 BPM（当前难度
+// 时间 0 的初始 BPM）、音频路径与「偏移补偿」（原底部播放条的「延迟」移到这里并改名，
+// 默认 70 ms，给 App 用的补偿）。
 
 const rbW float32 = 250
 
 const (
 	rpInfoCount  = 12 // 歌曲信息字段数（与歌曲信息弹窗一致）
-	rpAudioIdx   = 12 // 音频路径输入框下标
-	rpOffsetIdx  = 13 // 偏移补偿输入框下标
-	rpInputCount = 14
+	rpBpmIdx     = 12 // 谱面 BPM 输入框下标（当前难度时间 0 的初始 BPM，可写，可撤销）
+	rpAudioIdx   = 13 // 音频路径输入框下标
+	rpOffsetIdx  = 14 // 偏移补偿输入框下标
+	rpInputCount = 15
 )
 
 type rpFieldDef struct {
@@ -52,23 +54,25 @@ var rpFieldDefs = []rpFieldDef{
 const (
 	rpHintAudio  = "拖入音频文件，或输入路径后回车"
 	rpHintOffset = "给 App 用的偏移补偿，默认 70 ms"
+	rpHintBpm    = "当前难度时间 0 的初始 BPM，可撤销"
 )
 
 // rpGeom 是右侧栏的布局（绘制与命中测试共用）。坐标为 CSS 逻辑像素。
 type rpGeom struct {
-	x, y, w, h                      float32
-	secX, secW                      float32
-	padTop, titleH, labelH, inputH  float32
-	rowStep                         float32
-	card1Y, card1H                  float32
-	card2Y, card2H                  float32
-	card3Y, card3H                  float32
-	boxes                           [rpInputCount]render.Rect
-	labelYs                         [rpInputCount]float32
-	hintAudioY, hintOffsetY         float32
-	contentBottom                   float32 // 未滚动时最后一张卡片底边 y
-	maxScroll                       float32
-	hasScroll                       bool
+	x, y, w, h                       float32
+	secX, secW                       float32
+	padTop, titleH, labelH, inputH   float32
+	rowStep                          float32
+	card1Y, card1H                   float32
+	cardBpmY, cardBpmH               float32
+	card2Y, card2H                   float32
+	card3Y, card3H                   float32
+	boxes                            [rpInputCount]render.Rect
+	labelYs                          [rpInputCount]float32
+	hintBpmY, hintAudioY, hintOffsetY float32
+	contentBottom                    float32 // 未滚动时最后一张卡片底边 y
+	maxScroll                        float32
+	hasScroll                        bool
 }
 
 func (a *App) rpLayout(c *canvas) rpGeom {
@@ -88,19 +92,23 @@ func (a *App) rpLayout(c *canvas) rpGeom {
 	// 先按「没有滚动条」估算高度（卡片高度与宽度无关）
 	c1Total := float32(rpInfoCount)*g.rowStep - 3
 	bodyCard := g.labelH + 2 + g.inputH + 3 + c.lhText("给 App 用的偏移补偿", 10, 400)
+	bodyBpm := g.labelH + 2 + g.inputH + 3 + c.lhText(rpHintBpm, 10, 400)
 	cardH1 := g.padTop + g.titleH + 8 + c1Total + g.padTop
+	cardHBpm := g.padTop + g.titleH + 8 + bodyBpm + g.padTop
 	cardH2 := g.padTop + g.titleH + 8 + bodyCard + g.padTop
 
 	g.hasScroll = false
 	clamp := func(has bool) {
 		g.card1Y = g.y + tbTopPad - a.rpScroll
 		g.card1H = cardH1
-		g.card2Y = g.card1Y + cardH1 + tbCardGap
+		g.cardBpmY = g.card1Y + cardH1 + tbCardGap
+		g.cardBpmH = cardHBpm
+		g.card2Y = g.cardBpmY + cardHBpm + tbCardGap
 		g.card2H = cardH2
 		g.card3Y = g.card2Y + cardH2 + tbCardGap
 		g.card3H = cardH2
 		g.contentBottom = g.card3Y + cardH2
-		total := tbTopPad + cardH1 + tbCardGap + cardH2 + tbCardGap + cardH2 + tbTopPad
+		total := tbTopPad + cardH1 + tbCardGap + cardHBpm + tbCardGap + cardH2 + tbCardGap + cardH2 + tbTopPad
 		if total > g.h {
 			g.maxScroll = total - g.h
 			g.hasScroll = true
@@ -136,6 +144,11 @@ func (a *App) rpLayout(c *canvas) rpGeom {
 		by := g.labelYs[i] + g.labelH + 2
 		g.boxes[i] = rect(bx, by, bw, g.inputH)
 	}
+	// 谱面 BPM
+	bodyBpm = g.cardBpmY + g.padTop + g.titleH + 8
+	g.labelYs[rpBpmIdx] = bodyBpm
+	g.boxes[rpBpmIdx] = rect(bx, bodyBpm+g.labelH+2, bw, g.inputH)
+	g.hintBpmY = bodyBpm + g.labelH + 2 + g.inputH + 3
 	// 音频
 	body2 := g.card2Y + g.padTop + g.titleH + 8
 	g.labelYs[rpAudioIdx] = body2
@@ -156,6 +169,8 @@ func (a *App) rpInitInputs() {
 		ins[i] = newInput("", rpFieldDefs[i].numeric)
 		ins[i].maxLen = 120
 	}
+	ins[rpBpmIdx] = newInput("", true)
+	ins[rpBpmIdx].maxLen = 12
 	ins[rpAudioIdx] = newInput("", false)
 	ins[rpAudioIdx].maxLen = 500
 	ins[rpAudioIdx].placeholder = "拖入音频，或点此输入路径"
@@ -227,6 +242,9 @@ func optStr(p *string) string {
 func (a *App) rpDesired(idx int) string {
 	info := &a.project.meta.Info
 	switch idx {
+	case rpBpmIdx:
+		// 与舞台 BPM 线标签同一套数字格式；取当前难度时间 0 生效的 BPM
+		return formatBpm(chart.BpmAt(a.State.BPMEvents, 0))
 	case rpAudioIdx:
 		return a.project.audioPath
 	case rpOffsetIdx:
@@ -323,7 +341,16 @@ func (a *App) drawRightPanel(c *canvas) {
 		}
 	})
 
-	// ── 2. 音频 ──
+	// ── 2. 谱面 BPM（当前难度时间 0 的初始 BPM，失焦/回车提交，可撤销）──
+	a.tbSection(c, m, g.secX, g.cardBpmY, g.cardBpmH, "谱面 BPM", g.padTop, g.titleH, func(bx, by, bw float32) {
+		box := g.boxes[rpBpmIdx]
+		c.drawTracked("初始 BPM", box.L, g.labelYs[rpBpmIdx], g.labelH, labelSt, 0.4, 0)
+		a.drawInputEx(c, a.rpInputs[rpBpmIdx], box, a.rpFocus == rpBpmIdx, render.Color{}, render.Color{})
+		lh := c.lhText(rpHintBpm, 10, 400)
+		c.textLeft(rpHintBpm, box.L, g.hintBpmY, lh, hintSt)
+	})
+
+	// ── 3. 音频 ──
 	a.tbSection(c, m, g.secX, g.card2Y, g.card2H, "音频", g.padTop, g.titleH, func(bx, by, bw float32) {
 		box := g.boxes[rpAudioIdx]
 		c.drawTracked("音频路径", box.L, g.labelYs[rpAudioIdx], g.labelH, labelSt, 0.4, 0)
@@ -332,7 +359,7 @@ func (a *App) drawRightPanel(c *canvas) {
 		c.textLeft(rpHintAudio, box.L, g.hintAudioY, lh, hintSt)
 	})
 
-	// ── 3. 偏移补偿 ──
+	// ── 4. 偏移补偿 ──
 	a.tbSection(c, m, g.secX, g.card3Y, g.card3H, "偏移补偿", g.padTop, g.titleH, func(bx, by, bw float32) {
 		box := g.boxes[rpOffsetIdx]
 		c.drawTracked("偏移补偿", box.L, g.labelYs[rpOffsetIdx], g.labelH, labelSt, 0.4, 0)
@@ -371,7 +398,7 @@ func rpEditable(idx int) bool {
 	return true
 }
 
-// rpCommitFocus 让当前聚焦的输入框失焦：偏移补偿/音频路径在这里才真正生效。
+// rpCommitFocus 让当前聚焦的输入框失焦：偏移补偿/谱面 BPM/音频路径在这里才真正生效。
 func (a *App) rpCommitFocus() {
 	idx := a.rpFocus
 	if idx < 0 || idx >= len(a.rpInputs) {
@@ -382,6 +409,15 @@ func (a *App) rpCommitFocus() {
 	a.rpFocus = -1
 	in.selDrag = false
 	switch idx {
+	case rpBpmIdx:
+		text := strings.TrimSpace(in.String())
+		if v, ok := parseJSNumber(text); ok && v > 0 && !math.IsInf(v, 0) {
+			// 与 UpsertBpm 的 round3 对齐后再判一次，避免四舍五入成 0 的 BPM
+			if rv := math.Round(v*1000) / 1000; rv > 0 {
+				a.setInitialBpm(rv)
+			}
+		}
+		in.SetText(a.rpDesired(idx))
 	case rpOffsetIdx:
 		text := strings.TrimSpace(in.String())
 		if text == "" {
@@ -403,6 +439,20 @@ func (a *App) rpCommitFocus() {
 		// 数值字段非法中间态（如仅输入 "-"）→ 还原为当前工程值
 		in.SetText(a.rpDesired(idx))
 	}
+}
+
+// setInitialBpm 把当前难度时间 0 的 BPM 设为 bpm（一次可撤销的编辑，Undo 可回退）。
+// 与 BPM 变化工具改 BPM 数值一致：只改 BPM 事件表，不移动音符。
+func (a *App) setInitialBpm(bpm float64) {
+	if !(bpm > 0) || math.IsNaN(bpm) || math.IsInf(bpm, 0) {
+		return
+	}
+	if cur := chart.BpmAt(a.State.BPMEvents, 0); math.Abs(cur-bpm) < 1e-9 {
+		return
+	}
+	a.touch("rpbpm:0", true)
+	a.State.BPMEvents = chart.UpsertBpm(a.State.BPMEvents, 0, bpm)
+	a.State.Dirty = true
 }
 
 // rpAfterChange 输入内容变化后实时写回工程数据（文本/数值字段即时生效）。

@@ -46,8 +46,11 @@ func TestP7TransportClicks(t *testing.T) {
 	}
 
 	// 偏移补偿输入框（右侧栏）：点击聚焦 → 全选输入“123”→ Enter 提交
+	// （右侧栏新增「谱面 BPM」卡片后内容变高，先滚到底部让偏移补偿输入框露出来）
 	a.Render()
-	pane := a.rpLayout(newCanvas(a, a.r))
+	c = newCanvas(a, a.r)
+	a.rpWheel(-1200, c.w-10, menuBarH+200)
+	pane := a.rpLayout(c)
 	off := pane.boxes[rpOffsetIdx]
 	// 点标签触发聚焦并全选（与 HTML label 行为一致）
 	ox, oy := off.L+10, pane.labelYs[rpOffsetIdx]+4

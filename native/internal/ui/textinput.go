@@ -119,7 +119,13 @@ func (in *textInput) insertText(s string) bool {
 			add = append(add, r)
 			continue
 		}
-		if r >= '0' && r <= '9' || (r == '-' && in.caret == 0 && !strings.ContainsRune(string(in.text), '-')) {
+		switch {
+		case r >= '0' && r <= '9':
+			add = append(add, r)
+		case r == '-' && in.caret == 0 && !strings.ContainsRune(string(in.text), '-'):
+			add = append(add, r)
+		case r == '.' && !strings.ContainsRune(string(in.text), '.') && !strings.ContainsRune(string(add), '.'):
+			// accepts() 放行小数点，这里也要保留（BPM 等数值字段允许小数）
 			add = append(add, r)
 		}
 	}
