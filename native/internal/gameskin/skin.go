@@ -568,6 +568,132 @@ func (s *Skin) Explosion(blue bool, variant uint32, frame, d int) *Sprite {
 	})
 }
 
+// ribbonRects 对应 shader_2 ribbon() 的素材分支：
+//   - chainBeam(6)：gmParts1 队伍色 28×32 条带，无端帽；
+//   - slideRibbon(28)：gmParts1 金色 160×36 条带；spriteVariant==1 时在 extents 端追加 116×54 dome；
+//   - switchLongOn/Off(30/31)：reflesia(gm_eff) 48×312 条带，无端帽；
+//   - longHoldBeam(7) / verticalLongBeam(33)：variant&1=topLong（金色），variant&2=omitHeadDome
+//     （仅省略 extents 端端帽）；其余为队伍色 160×36 条带 + 116×54 端帽。
+//
+// body 为横向宽度规范矩形（采样时 x 跨光带宽度、y 跨长度，由调用方按实际段长拉伸）。
+func (s *Skin) ribbonRects(el Element, blue bool, variant uint32) (sheet *tex, body, dome [4]float64, hasBody, hasDome bool) {
+	switch el {
+	case ChainBeam:
+		return s.parts1, teamRect(blue, [4]float64{1312, 168, 1340, 200}, [4]float64{1344, 168, 1372, 200}), dome, true, false
+	case SlideRibbon:
+		if variant == 1 {
+			return s.parts1, [4]float64{1068, 246, 1228, 282}, [4]float64{1068, 184, 1184, 238}, true, true
+		}
+		return s.parts1, [4]float64{1068, 246, 1228, 282}, dome, true, false
+	case SwitchLongOn:
+		return s.eff, [4]float64{0, 160, 48, 472}, dome, true, false
+	case SwitchLongOff:
+		return s.eff, [4]float64{64, 160, 112, 472}, dome, true, false
+	case LongHoldBeam, VerticalLongBeam:
+		if variant&1 != 0 {
+			return s.parts1, [4]float64{452, 134, 612, 170}, [4]float64{4, 124, 120, 178}, true, true
+		}
+		return s.parts1,
+			teamRect(blue, [4]float64{124, 134, 284, 170}, [4]float64{288, 134, 448, 170}),
+			teamRect(blue, [4]float64{4, 4, 120, 58}, [4]float64{4, 64, 120, 118}),
+			true, true
+	}
+	return nil, body, dome, false, false
+}
+
+// ribbonBodyH 是条带本体烘焙的规范长度像素（绘制时沿段长拉伸，uv 归一化映射与 shader 一致）。
+const ribbonBodyH = 32
+
+// RibbonBody 烘焙 shader_2 ribbon() 的条带本体（不含端帽 dome）。
+// el ∈ ChainBeam / SlideRibbon / SwitchLongOn/Off / LongHoldBeam / VerticalLongBeam；
+// blue/variant 同 shader 的 blue/spriteVariant；widthPx 是光带直径（diameter=2r）对应的物理像素。
+// 返回精灵 widthPx×32：横向跨满条带宽度（图集 rect.x 方向），纵向跨满条带长度。
+//
+// 注意 gmParts1 条带/端帽的透明区保留非 0 RGB（A=0），GL 上传时按预乘 alpha 处理；
+// 因此采样值先乘 alpha 再进 addRGB（explosion/gm_eff 黑底图 alpha=255 不受影响）。
+func (s *Skin) RibbonBody(el Element, blue bool, variant uint32, widthPx int) *Sprite {
+	if widthPx < 1 {
+		widthPx = 1
+	}
+	sheet, body, _, ok, _ := s.ribbonRects(el, blue, variant)
+	if !ok || sheet == nil {
+		return nil
+	}
+	vkey := variant
+	switch el {
+	case SlideRibbon:
+		vkey = variant & 1
+	case LongHoldBeam, VerticalLongBeam:
+		vkey = variant & 3
+	default:
+		vkey = 0
+	}
+	return s.cached(fmt.Sprintf("rb/body/%d/%d/%d/%d", el, b2i(blue), vkey, widthPx), func() *Sprite {
+		sp := newSprite(widthPx, ribbonBodyH)
+		w, h := float64(widthPx), float64(ribbonBodyH)
+		for y := 0; y < ribbonBodyH; y++ {
+			for x := 0; x < widthPx; x++ {
+				px := float64(x) + 0.5 - w/2
+				py := float64(y) + 0.5 - h/2
+				r, g, b, al := sheet.sample(body, px, py, w, h)
+				var a acc
+				a.addRGB(r*al, g*al, b*al, 1)
+				a.finish(sp, x, y)
+			}
+		}
+		return sp
+	})
+}
+
+// RibbonDome 烘焙 ribbon() 的 116×54 端帽 dome（实际尺寸 = width·116/160 × width·54/160）：
+//   - LongHoldBeam / VerticalLongBeam：tail/head 两端共用同一 dome 贴图（topLong 金色或队伍色）；
+//   - SlideRibbon：仅 spriteVariant==1 有（金色），按 shader 放在 extents 端（slide 段尾）；
+//   - ChainBeam / SwitchLong*：无 dome，返回 nil。
+//
+// 端帽贴图也是 A=0 处保留非 0 RGB，采样时同样先乘 alpha。
+func (s *Skin) RibbonDome(el Element, blue bool, variant uint32, widthPx int) *Sprite {
+	if widthPx < 1 {
+		widthPx = 1
+	}
+	sheet, _, dome, _, ok := s.ribbonRects(el, blue, variant)
+	if !ok || sheet == nil {
+		return nil
+	}
+	vkey := variant
+	switch el {
+	case SlideRibbon:
+		vkey = variant & 1
+	case LongHoldBeam, VerticalLongBeam:
+		vkey = variant & 3
+	default:
+		vkey = 0
+	}
+	u := float64(widthPx) / 160.0
+	dw := int(math.Round(116 * u))
+	dh := int(math.Round(54 * u))
+	if dw < 1 {
+		dw = 1
+	}
+	if dh < 1 {
+		dh = 1
+	}
+	return s.cached(fmt.Sprintf("rb/dome/%d/%d/%d/%d", el, b2i(blue), vkey, widthPx), func() *Sprite {
+		sp := newSprite(dw, dh)
+		w, h := float64(dw), float64(dh)
+		for y := 0; y < dh; y++ {
+			for x := 0; x < dw; x++ {
+				px := float64(x) + 0.5 - w/2
+				py := float64(y) + 0.5 - h/2
+				r, g, b, al := sheet.sample(dome, px, py, w, h)
+				var a acc
+				a.addRGB(r*al, g*al, b*al, 1)
+				a.finish(sp, x, y)
+			}
+		}
+		return sp
+	})
+}
+
 func b2i(v bool) int {
 	if v {
 		return 1

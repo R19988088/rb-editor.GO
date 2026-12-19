@@ -125,3 +125,89 @@ func TestEffectAndExplosion(t *testing.T) {
 		t.Fatalf("蓝色 Explosion 空帧")
 	}
 }
+
+func TestRibbonBake(t *testing.T) {
+	s, err := LoadClassic()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 本体：各类 ribbon 元素都有非空条带，且红蓝队伍色不同。
+	for _, el := range []Element{ChainBeam, SlideRibbon, LongHoldBeam, VerticalLongBeam, SwitchLongOn, SwitchLongOff} {
+		pink := s.RibbonBody(el, false, 0, 160)
+		blue := s.RibbonBody(el, true, 0, 160)
+		if pink == nil || blue == nil || pink.W != 160 || pink.H != ribbonBodyH {
+			t.Fatalf("RibbonBody(%d) 返回异常", el)
+		}
+		// 条带两端/中间都应有可见像素（横向渐变跨满宽度）
+		if n := nonZeroAlpha(pink); n < 160*ribbonBodyH/4 {
+			t.Fatalf("RibbonBody(%d) 非透明像素过少: %d", el, n)
+		}
+		if el == LongHoldBeam || el == ChainBeam {
+			diff := 0
+			for i := 0; i < len(pink.Pix); i += 4 {
+				if pink.Pix[i] != blue.Pix[i] || pink.Pix[i+1] != blue.Pix[i+1] || pink.Pix[i+2] != blue.Pix[i+2] {
+					diff++
+				}
+			}
+			if diff < 200 {
+				t.Fatalf("RibbonBody(%d) 红蓝差异过小: %d", el, diff)
+			}
+		}
+	}
+	// topLong（variant&1）金色条带应与队伍色不同。
+	gold := s.RibbonBody(LongHoldBeam, false, 1, 160)
+	pink := s.RibbonBody(LongHoldBeam, false, 0, 160)
+	if gold == nil || pink == nil {
+		t.Fatalf("长按光带烘焙为空")
+	}
+	diff := 0
+	for i := 0; i < len(gold.Pix); i += 4 {
+		if gold.Pix[i] != pink.Pix[i] || gold.Pix[i+2] != pink.Pix[i+2] {
+			diff++
+		}
+	}
+	if diff < 200 {
+		t.Fatalf("topLong 金色条带与队伍色无差异: %d", diff)
+	}
+	// 端帽：长按 116×54（按 width=160 时 u=1）且为上半圆（顶部有像素、底部两角透明）。
+	dome := s.RibbonDome(LongHoldBeam, false, 0, 160)
+	if dome == nil || dome.W != 116 || dome.H != 54 {
+		t.Fatalf("RibbonDome 尺寸异常: %+v", dome)
+	}
+	if n := nonZeroAlpha(dome); n < 116*54/3 {
+		t.Fatalf("RibbonDome 非透明像素过少: %d", n)
+	}
+	alphaAt := func(sp *Sprite, x, y int) byte { return sp.Pix[(y*sp.W+x)*4+3] }
+	if alphaAt(dome, dome.W/2, 1) == 0 {
+		t.Fatalf("RibbonDome 顶部中央应不透明")
+	}
+	if alphaAt(dome, 0, 0) != 0 || alphaAt(dome, dome.W-1, 0) != 0 {
+		t.Fatalf("RibbonDome 顶部两角应透明（圆拱贴图）")
+	}
+	if alphaAt(dome, dome.W/2, dome.H/2) < 200 {
+		t.Fatalf("RibbonDome 中央应不透明")
+	}
+	if s.RibbonDome(LongHoldBeam, true, 0, 160) == nil || s.RibbonDome(LongHoldBeam, false, 1, 160) == nil {
+		t.Fatalf("RibbonDome 蓝色/金色端帽缺失")
+	}
+	if s.RibbonDome(ChainBeam, false, 0, 160) != nil || s.RibbonDome(SwitchLongOn, false, 0, 160) != nil {
+		t.Fatalf("ChainBeam/SwitchLong 不应有端帽")
+	}
+	// slideRibbon：仅 variant==1 有端帽（金色）
+	if s.RibbonDome(SlideRibbon, false, 0, 160) != nil {
+		t.Fatalf("SlideRibbon variant=0 不应有端帽")
+	}
+	sd := s.RibbonDome(SlideRibbon, false, 1, 160)
+	if sd == nil || sd.W != 116 || sd.H != 54 || nonZeroAlpha(sd) < 116*54/3 {
+		t.Fatalf("SlideRibbon variant=1 端帽异常: %+v", sd)
+	}
+	// 宽度缩放：width=80 时端帽约 58×27
+	d80 := s.RibbonDome(LongHoldBeam, false, 0, 80)
+	if d80 == nil || d80.W != 58 || d80.H != 27 {
+		t.Fatalf("RibbonDome(width=80) 尺寸=%v×%v want 58×27", d80.W, d80.H)
+	}
+	// 缓存命中
+	if s.RibbonBody(LongHoldBeam, false, 0, 160) != s.RibbonBody(LongHoldBeam, false, 0, 160) {
+		t.Fatalf("RibbonBody 未命中缓存")
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"rbeditor/internal/chart"
+	"rbeditor/internal/gameskin"
 	"rbeditor/internal/render"
 	"rbeditor/internal/win32"
 )
@@ -1943,12 +1944,35 @@ func (a *App) drawDemoObjects(c *canvas, L demoLayout) {
 			continue
 		}
 		v := L.view(o.side)
-		for k := 0; k+1 < len(o.nodes); k++ {
-			ax, ay := v.pt(o.nodes[k].x, 1.0)
-			bx, by := v.pt(o.nodes[k+1].x, 1.0)
-			c.r.DrawLine(ax, ay, bx, by, rgba(255, 196, 81, 0.16*fade), 14, render.CapRound, render.DashSolid)
-			c.r.DrawLine(ax, ay, bx, by, rgba(255, 206, 100, 0.72*fade), 4.5, render.CapRound, render.DashSolid)
-			c.r.DrawLine(ax, ay, bx, by, rgba(255, 240, 200, 0.75*fade), 1.5, render.CapRound, render.DashSolid)
+		// v2.0：slide 光带优先用 shader_2 ribbon() 官方贴图（slideRibbon：head→tail 金色条带；
+		// 末段 spriteVariant=1 在 extents（尾）端加 116×54 金色 dome）。
+		gmRib := false
+		if c.r != nil {
+			sz := L.noteSize(o.side, o.size)
+			blue := o.side == chart.SideBlue
+			last := len(o.nodes) - 2
+			gmRib = true
+			for k := 0; k <= last; k++ {
+				ax, ay := v.pt(o.nodes[k].x, 1.0)
+				bx, by := v.pt(o.nodes[k+1].x, 1.0)
+				variant := uint32(0)
+				if k == last {
+					variant = 1
+				}
+				if !a.gmDrawRibbon(c, gameskin.SlideRibbon, blue, variant, ax, ay, bx, by, sz*0.55, fade, false, variant == 1) {
+					gmRib = false
+					break
+				}
+			}
+		}
+		if !gmRib {
+			for k := 0; k+1 < len(o.nodes); k++ {
+				ax, ay := v.pt(o.nodes[k].x, 1.0)
+				bx, by := v.pt(o.nodes[k+1].x, 1.0)
+				c.r.DrawLine(ax, ay, bx, by, rgba(255, 196, 81, 0.16*fade), 14, render.CapRound, render.DashSolid)
+				c.r.DrawLine(ax, ay, bx, by, rgba(255, 206, 100, 0.72*fade), 4.5, render.CapRound, render.DashSolid)
+				c.r.DrawLine(ax, ay, bx, by, rgba(255, 240, 200, 0.75*fade), 1.5, render.CapRound, render.DashSolid)
+			}
 		}
 		for k := 1; k < len(o.nodes); k++ {
 			nd := o.nodes[k]
@@ -2134,14 +2158,32 @@ func (a *App) drawDemoHoldBeam(c *canvas, L demoLayout, o *demoObj, t float64) {
 	r, g, b := demoRGB(o.side, o.top)
 	pts := demoHoldPoints(o.head, kTail, kHead)
 	n := len(pts) - 1
-	// 逐段画（尾淡头浓）：外发光 → 主体 → 白色芯线
-	for j := 0; j < n; j++ {
-		f := float32(j+1) / float32(n) // 0 尾 → 1 头
-		ax, ay := v.pt(pts[j].x, pts[j].y)
-		bx, by := v.pt(pts[j+1].x, pts[j+1].y)
-		c.r.DrawLine(ax, ay, bx, by, rgba(r, g, b, 0.05+0.09*f), sz*1.20, render.CapRound, render.DashSolid)
-		c.r.DrawLine(ax, ay, bx, by, rgba(r, g, b, 0.30+0.46*f), sz*0.62, render.CapRound, render.DashSolid)
-		c.r.DrawLine(ax, ay, bx, by, rgba(255, 255, 255, 0.20+0.42*f), sz*0.16, render.CapRound, render.DashSolid)
+	// v2.0：优先用 shader_2 ribbon() 官方贴图（longHoldBeam：条带 + 两端 116×54 dome；
+	// 长按从尾（A）到头（B），尾端帽在 A 外侧、头端帽在 B 外侧，折返多段时只在最外两端加帽）。
+	gmBeam := false
+	if n > 0 && c.r != nil {
+		blue := o.side == chart.SideBlue
+		bw := sz * 1.20
+		gmBeam = true
+		for j := 0; j < n; j++ {
+			ax, ay := v.pt(pts[j].x, pts[j].y)
+			bx, by := v.pt(pts[j+1].x, pts[j+1].y)
+			if !a.gmDrawRibbon(c, gameskin.LongHoldBeam, blue, 0, ax, ay, bx, by, bw, 1, j == 0, j == n-1) {
+				gmBeam = false
+				break
+			}
+		}
+	}
+	if !gmBeam {
+		// 回落：逐段画（尾淡头浓）：外发光 → 主体 → 白色芯线
+		for j := 0; j < n; j++ {
+			f := float32(j+1) / float32(n) // 0 尾 → 1 头
+			ax, ay := v.pt(pts[j].x, pts[j].y)
+			bx, by := v.pt(pts[j+1].x, pts[j+1].y)
+			c.r.DrawLine(ax, ay, bx, by, rgba(r, g, b, 0.05+0.09*f), sz*1.20, render.CapRound, render.DashSolid)
+			c.r.DrawLine(ax, ay, bx, by, rgba(r, g, b, 0.30+0.46*f), sz*0.62, render.CapRound, render.DashSolid)
+			c.r.DrawLine(ax, ay, bx, by, rgba(255, 255, 255, 0.20+0.42*f), sz*0.16, render.CapRound, render.DashSolid)
+		}
 	}
 	// 尾珠：长按的另一半（t → hit+longMs 时与判定点上的头合一）
 	tx, ty := pts[0].x, pts[0].y
@@ -2150,7 +2192,25 @@ func (a *App) drawDemoHoldBeam(c *canvas, L demoLayout, o *demoObj, t float64) {
 	c.r.FillEllipseRadialGradient(sx, sy, tsz*0.88, tsz*0.88, sx, sy, tsz*0.88,
 		render.Stop{Pos: 0, Color: rgba(r, g, b, 0.42)},
 		render.Stop{Pos: 1, Color: rgba(r, g, b, 0)})
-	c.r.DrawImage(o.asset, rect(sx-tsz/2, sy-tsz/2, tsz, tsz))
+	// v2.0：尾珠也用官方图集音符头（普通/上排），无皮肤时回落旧贴图。
+	tailDrawn := false
+	if c.r != nil {
+		if sk := a.gmSkin(); sk != nil {
+			el := gameskin.NormalPuck
+			if o.top {
+				el = gameskin.TopPuck
+			}
+			bpx := gmBakePx(c, tsz)
+			blueTail := o.side == chart.SideBlue
+			if sp := sk.Puck(el, blueTail, bpx); sp != nil {
+				key := "puck/" + strconv.Itoa(int(el)) + "/" + strconv.Itoa(b2i(blueTail)) + "/" + strconv.Itoa(bpx)
+				tailDrawn = a.gmDraw(c, key, sp, rect(sx-tsz/2, sy-tsz/2, tsz, tsz), 1)
+			}
+		}
+	}
+	if !tailDrawn {
+		c.r.DrawImage(o.asset, rect(sx-tsz/2, sy-tsz/2, tsz, tsz))
+	}
 }
 
 // drawDemoFx 画命中特效：中心闪光 + 扩散圆环 + JUST 浮字。
