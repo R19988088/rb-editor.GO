@@ -338,11 +338,13 @@ type demoState struct {
 	now      float64 // 当前谱面时间（ms）
 	savedNow float64 // 进入前的编辑器播放头（退出时还原）
 
-	useEngine bool    // 时间由音频引擎驱动（有音频且起播成功）
-	lastTick  time.Time
-	animT     float64 // 动画时钟（秒；暂停时不前进）
-	speed     float64 // 演示倍速 1.0–3.0（步进 0.1；UI 右侧调速控件）
-	seekDrag  bool    // 正在拖动底部进度条倒带/快进
+	useEngine      bool    // 时间由音频引擎驱动（有音频且起播成功）
+	lastTick       time.Time
+	animT          float64 // 动画时钟（秒；暂停时不前进）
+	speed          float64 // 演示倍速 1.0–3.0（步进 0.1；右侧滑块左右拖拽）
+	seekDrag       bool    // 正在按住进度条无级倒带/快进（期间时钟冻结，松手按原状态续播）
+	seekWasPlaying bool    // 按下进度条前处于播放态
+	speedDrag      bool    // 正在左右拖拽右侧速度滑块
 
 	notes  []demoObj
 	hits   []demoHitEv
@@ -355,7 +357,8 @@ type demoState struct {
 	lastHitAnim float64
 
 	hoverPause, hoverExit, hoverReplay, hoverBack bool
-	hoverSpdDn, hoverSpdUp                         bool
+	hoverSpd, hoverRestart                        bool
+	hoverDiff                                     [3]bool
 }
 
 // 演示倍速范围：1.0–3.0，步进 0.1（用户需求：右侧切换，小数点后 1 位，如 x2.5）。
@@ -377,6 +380,21 @@ func demoClampSpeed(v float64) float64 {
 		t = maxT
 	}
 	return t / 10
+}
+
+// demoSpeedFromX 把右侧速度滑块上的 x 坐标换算成倍速（左端 1.0、右端 3.0，按 0.1 吸附）。
+func demoSpeedFromX(L demoLayout, x float32) float64 {
+	w := L.spdTrack.w()
+	if w <= 0 {
+		return demoSpeedMin
+	}
+	f := float64((x - L.spdTrack.L) / w)
+	if f < 0 {
+		f = 0
+	} else if f > 1 {
+		f = 1
+	}
+	return demoClampSpeed(demoSpeedMin + f*(demoSpeedMax-demoSpeedMin))
 }
 
 // demoRng 是 APK 转换器实际使用的 RNG w.a（C0995a）：32 位 Mulberry32。
@@ -1136,6 +1154,74 @@ func (a *App) exitDemo() {
 	a.State.Now = d.savedNow
 }
 
+// demoResumeEngine 从当前 d.now 重新起播音频（无音频 / 引擎未加载时静默退回墙钟）。
+func (a *App) demoResumeEngine() {
+	d := a.demo
+	if d == nil || a.engine == nil || !a.State.HasAudio {
+		return
+	}
+	a.engine.SetRate(d.speed)
+	a.engine.Seek(d.now)
+	a.engine.Play()
+	if st := a.engine.State(); st.Playing {
+		d.useEngine = true
+		d.now = a.engine.NowMS()
+	} else {
+		d.useEngine = false
+	}
+}
+
+// diffHasNotes 该难度是否已有音符（演示中右侧难度按钮的可用性 / 切换前校验）。
+func (a *App) diffHasNotes(diff chart.Difficulty) bool {
+	if diff == a.State.Difficulty {
+		return len(a.State.Notes) > 0
+	}
+	if snap, ok := a.diffStore[diff]; ok {
+		return len(snap.Notes) > 0
+	}
+	return false
+}
+
+// demoSwitchDifficulty 演示中切换难度：沿用编辑器 switchDifficulty（保存当前难度谱面、载入目标难度），
+// 保留进入演示前的编辑器播放头与当前倍速，按新难度谱面重建演示并从头自动演奏。
+func (a *App) demoSwitchDifficulty(diff chart.Difficulty) {
+	d := a.demo
+	if d == nil || !d.active || diff == a.State.Difficulty {
+		return
+	}
+	if !a.diffHasNotes(diff) {
+		a.showToast("该难度没有音符，无法演示", false)
+		return
+	}
+	saved := d.savedNow
+	speed := d.speed
+	if a.engine != nil && a.engine.State().Playing {
+		a.engine.Pause()
+	}
+	a.switchDifficulty(diff)
+	nd := a.buildDemo()
+	nd.savedNow = saved
+	nd.speed = speed
+	if a.engine != nil {
+		a.pushSettingsToEngine()
+		a.engine.SetRate(nd.speed)
+		a.engine.SetNotes(a.currentNotes())
+		if a.State.HasAudio {
+			a.engine.Seek(nd.startMS)
+			a.engine.Play()
+			if st := a.engine.State(); st.Playing {
+				nd.useEngine = true
+				nd.now = a.engine.NowMS()
+			}
+		}
+	}
+	if !nd.useEngine {
+		nd.now = nd.startMS
+	}
+	a.demo = nd
+	a.demoAdvanceHits()
+}
+
 // restartDemo 从头再放一遍（结束画面「再看一遍」/ R 键）。
 func (a *App) restartDemo() {
 	d := a.demo
@@ -1235,6 +1321,14 @@ func (a *App) demoSeek(t float64) {
 		d.combo++
 	}
 	d.maxCombo = d.combo
+	if d.seekDrag {
+		// 无级拖动中：时钟冻结（demoTick 不推进），只把引擎位置跟到新时间点（引擎此时已暂停），
+		// 指针左移右移都能逐像素精确跟手，松手由 demoMouseUp 决定是否续播。
+		if a.engine != nil && a.State.HasAudio {
+			a.engine.Seek(d.now)
+		}
+		return
+	}
 	if d.phase == demoFinished && d.now < d.endMS {
 		d.phase = demoPlaying
 	}
@@ -1284,7 +1378,7 @@ func (a *App) demoTick() bool {
 	if dt < 0 || dt > 200 {
 		dt = 16
 	}
-	if d.phase == demoPlaying {
+	if d.phase == demoPlaying && !d.seekDrag {
 		d.animT += dt / 1000
 		if d.useEngine && a.engine != nil {
 			if a.engine.State().Playing {
@@ -1377,10 +1471,17 @@ func (a *App) demoMouseMove(x, y float32) {
 		a.demoSeek(a.demoProgressMsAt(L, x))
 		return
 	}
+	if d.speedDrag {
+		a.setDemoSpeed(demoSpeedFromX(L, x))
+		return
+	}
 	d.hoverPause = L.pauseBtn.contains(x, y)
 	d.hoverExit = L.exitBtn.contains(x, y)
-	d.hoverSpdDn = L.spdDnBtn.contains(x, y)
-	d.hoverSpdUp = L.spdUpBtn.contains(x, y)
+	d.hoverSpd = L.spdTrack.contains(x, y)
+	d.hoverRestart = L.restartBtn.contains(x, y)
+	for i := range L.diffBtns {
+		d.hoverDiff[i] = L.diffBtns[i].contains(x, y) && a.diffHasNotes(chart.DIFFS[i])
+	}
 	d.hoverReplay = d.phase == demoFinished && L.replayBtn.contains(x, y)
 	d.hoverBack = d.phase == demoFinished && L.backBtn.contains(x, y)
 }
@@ -1391,16 +1492,33 @@ func (a *App) demoMouseLeave() {
 		return
 	}
 	d.hoverPause, d.hoverExit, d.hoverReplay, d.hoverBack = false, false, false, false
-	d.hoverSpdDn, d.hoverSpdUp = false, false
+	d.hoverSpd, d.hoverRestart = false, false
+	d.hoverDiff = [3]bool{}
 }
 
-// demoMouseUp 松手：结束进度条倒带/快进拖动。
+// demoMouseUp 松手：结束速度拖拽；结束进度条无级倒带并按按下前的状态续播（播放态 → 从松手位置继续播放；
+// 暂停态保持暂停；结束态往回拖 → 恢复播放）。
 func (a *App) demoMouseUp(x, y float32) {
 	d := a.demo
 	if d == nil {
 		return
 	}
+	d.speedDrag = false
+	if !d.seekDrag {
+		return
+	}
 	d.seekDrag = false
+	d.lastTick = time.Now()
+	if d.phase == demoFinished {
+		if d.now < d.endMS {
+			d.phase = demoPlaying
+			a.demoResumeEngine()
+		}
+		return
+	}
+	if d.phase == demoPlaying && d.seekWasPlaying {
+		a.demoResumeEngine()
+	}
 }
 
 func (a *App) demoMouseDown(x, y float32) {
@@ -1410,19 +1528,35 @@ func (a *App) demoMouseDown(x, y float32) {
 	}
 	L := a.demoLayoutNow()
 	if L.progHit.contains(x, y) {
+		// 无级倒带：按下即冻结时钟（暂停引擎但不切 phase，不弹暂停遮罩），拖动期间 demoSeek 精确跟随
+		// 指针（可左右来回缩），松手由 demoMouseUp 恢复。
 		d.seekDrag = true
+		d.seekWasPlaying = d.phase == demoPlaying
+		if d.useEngine && a.engine != nil {
+			if a.engine.State().Playing {
+				d.now = a.engine.NowMS()
+				a.engine.Pause()
+			}
+		}
 		a.demoSeek(a.demoProgressMsAt(L, x))
 		return
+	}
+	for i := range L.diffBtns {
+		if L.diffBtns[i].contains(x, y) {
+			a.demoSwitchDifficulty(chart.DIFFS[i])
+			return
+		}
 	}
 	switch {
 	case L.exitBtn.contains(x, y):
 		a.exitDemo()
 	case L.pauseBtn.contains(x, y):
 		a.toggleDemoPause()
-	case L.spdDnBtn.contains(x, y):
-		a.setDemoSpeed(d.speed - demoSpeedStep)
-	case L.spdUpBtn.contains(x, y):
-		a.setDemoSpeed(d.speed + demoSpeedStep)
+	case L.spdTrack.contains(x, y):
+		d.speedDrag = true
+		a.setDemoSpeed(demoSpeedFromX(L, x))
+	case L.restartBtn.contains(x, y):
+		a.restartDemo()
 	case d.phase == demoFinished && L.replayBtn.contains(x, y):
 		a.restartDemo()
 	case d.phase == demoFinished && L.backBtn.contains(x, y):
@@ -1443,16 +1577,16 @@ type demoLayout struct {
 	courtB    demoCourtView // 2P 蓝：与 1P 同一块全屏场地；双人时 flipped=true（(1−x,1−y) 旋转 180°）
 	progY     float32
 	hintY     float32
-	pauseBtn  uiRect
-	exitBtn   uiRect
-	replayBtn uiRect
-	backBtn   uiRect
-	spdDnBtn  uiRect // 右侧倍速控件：[−] 降 0.1
-	spdValBox uiRect //            中央倍速读数（x1.0）
-	spdUpBtn  uiRect //            [+] 升 0.1
-	progX     float32 // 底部进度条左端
-	progW     float32 // 底部进度条宽度
-	progHit   uiRect  // 进度条命中区（含上下留白，可点击/拖动倒带）
+	pauseBtn   uiRect
+	exitBtn    uiRect
+	replayBtn  uiRect
+	backBtn    uiRect
+	diffBtns   [3]uiRect // 右侧难度切换按钮 Basic / Medium / Hard
+	spdTrack   uiRect    // 右侧速度滑块（左右拖拽 1.0–3.0，步进 0.1）
+	restartBtn uiRect    // 右侧「重新开始」按钮
+	progX      float32   // 底部进度条左端
+	progW      float32   // 底部进度条宽度
+	progHit    uiRect    // 进度条命中区（含上下留白，可点击/拖动无级倒带）
 }
 
 // view 返回该侧场地映射。单人（只有一侧有音符）时红蓝共用同一块正向场地。
@@ -1470,8 +1604,9 @@ func demoLayoutAt(c *canvas, twoPlayer bool) demoLayout {
 	var L demoLayout
 	L.w, L.h = c.w, c.h
 	L.padX = float32(math.Max(26, math.Min(96, float64(c.w)*0.05)))
-	L.topH = 58
-	L.areaTop = L.topH + 8
+	// 顶栏压紧（v1.13.0：用户要求顶部留空减少）：顶栏 44 + 与场地间距 2（原 58 + 8）。
+	L.topH = 44
+	L.areaTop = L.topH + 2
 	L.areaBot = c.h - 56
 	if L.areaBot < L.areaTop+160 {
 		L.areaBot = L.areaTop + 160
@@ -1504,13 +1639,29 @@ func demoLayoutAt(c *canvas, twoPlayer bool) demoLayout {
 	L.exitBtn = uiRect{L: c.w - L.padX - 104, T: btnY, R: c.w - L.padX, B: btnY + btnH}
 	L.pauseBtn = uiRect{L: L.exitBtn.L - 8 - 96, T: btnY, R: L.exitBtn.L - 8, B: btnY + btnH}
 
-	// 右侧倍速控件（贴右缘、场地垂直中点）：[− 0.1] [x1.0] [+ 0.1]，1.0–3.0
-	const spdH float32 = 36
-	spdR := c.w - L.padX
-	spdT := L.midY() - spdH/2
-	L.spdUpBtn = uiRect{L: spdR - 32, T: spdT, R: spdR, B: spdT + spdH}
-	L.spdValBox = uiRect{L: L.spdUpBtn.L - 4 - 52, T: spdT, R: L.spdUpBtn.L - 4, B: spdT + spdH}
-	L.spdDnBtn = uiRect{L: L.spdValBox.L - 4 - 32, T: spdT, R: L.spdValBox.L - 4, B: spdT + spdH}
+	// 右侧面板（贴右缘、场地垂直中点）：难度切换 3 按钮 / 速度滑块（左右拖拽）/ 重新开始
+	const (
+		panelW   float32 = 160
+		diffLblH float32 = 16
+		spdLblH  float32 = 18
+		diffBH   float32 = 30
+		spdBH    float32 = 22
+		restartH float32 = 36
+	)
+	panelL := c.w - L.padX - panelW
+	panelR := c.w - L.padX
+	totalH := diffLblH + 4 + diffBH + 16 + spdLblH + 6 + spdBH + 16 + restartH
+	y := L.midY() - totalH/2
+	const dGap float32 = 6
+	dw := (panelW - 2*dGap) / 3
+	for i := 0; i < 3; i++ {
+		bx := panelL + float32(i)*(dw+dGap)
+		L.diffBtns[i] = uiRect{L: bx, T: y + diffLblH + 4, R: bx + dw, B: y + diffLblH + 4 + diffBH}
+	}
+	y += diffLblH + 4 + diffBH + 16 + spdLblH + 6
+	L.spdTrack = uiRect{L: panelL, T: y, R: panelR, B: y + spdBH}
+	y += spdBH + 16
+	L.restartBtn = uiRect{L: panelL, T: y, R: panelR, B: y + restartH}
 
 	// 结束卡片按钮（居中）
 	cx, cy := c.w/2, L.midY()
@@ -1598,6 +1749,9 @@ func (a *App) drawDemo(c *canvas) {
 	if d.phase == demoFinished {
 		a.drawDemoFinished(c, L)
 	}
+
+	// 7. 右侧操作面板（难度 / 速度 / 重新开始）——压在完成卡片遮罩之上，任何阶段都可见可点
+	a.drawDemoPanel(c, L)
 }
 
 // drawDemoCourt 画单侧场地（全部按 Viewport 的 court 坐标）：视口 box、7 条主轨、3 条 TOP 轨、
@@ -2008,8 +2162,8 @@ func (a *App) drawDemoHUD(c *canvas, L demoLayout) {
 		render.Stop{Pos: 1, Color: rgba(8, 12, 18, 0.74)})
 	c.r.FillRect(render.Rect{L: 0, T: c.snap(L.topH) - c.bw, R: c.w, B: c.snap(L.topH)}, render.Hex(0x1b283c))
 
-	// 左：AUTO 徽标 + 标题
-	chip := render.Rect{L: L.padX, T: 17, R: L.padX + 46, B: 41}
+	// 左：AUTO 徽标 + 标题（topH=44，整体比 v1.12 上移 7px）
+	chip := render.Rect{L: L.padX, T: 10, R: L.padX + 46, B: 34}
 	c.r.FillRoundedGradient(chip, 6, 6, chip.L, chip.T, chip.R, chip.B,
 		render.Stop{Pos: 0, Color: render.Hex(0xffc451)},
 		render.Stop{Pos: 1, Color: render.Hex(0xff8a4c)})
@@ -2022,11 +2176,11 @@ func (a *App) drawDemoHUD(c *canvas, L demoLayout) {
 	title := "游戏演示模式"
 	stTitle := c.textStyle(14, 700, render.Hex(0xeaf2fd))
 	stTitle.VAlign = 1
-	c.textLeft(title, tx, 11, 20, stTitle)
+	c.textLeft(title, tx, 4, 20, stTitle)
 	tw := c.measure(title, stTitle)
 	stSub := c.textStyle(12, 400, render.Hex(0x8b9db6))
 	stSub.VAlign = 1
-	c.textLeft("自动演奏 · "+d.title+" · "+d.diff, tx+tw+10, 27, 18, stSub)
+	c.textLeft("自动演奏 · "+d.title+" · "+d.diff, tx+tw+10, 20, 18, stSub)
 
 	// 中：连击
 	cx := c.w / 2
@@ -2039,16 +2193,16 @@ func (a *App) drawDemoHUD(c *canvas, L demoLayout) {
 		stNum.Align = 1
 		stNum.VAlign = 1
 		stNum.Tabular = true
-		c.text(strconv.Itoa(d.combo), render.Rect{L: cx - 120, T: 0, R: cx + 120, B: 40}, stNum)
+		c.text(strconv.Itoa(d.combo), render.Rect{L: cx - 120, T: -3, R: cx + 120, B: 32}, stNum)
 		stLbl := c.textStyle(9.5, 600, render.Hex(0xb3955a))
 		stLbl.Align = 1
 		stLbl.VAlign = 1
-		c.text("COMBO", render.Rect{L: cx - 60, T: 39, R: cx + 60, B: 53}, stLbl)
+		c.text("COMBO", render.Rect{L: cx - 60, T: 30, R: cx + 60, B: 43}, stLbl)
 	} else {
 		stR := c.textStyle(13, 600, render.Hex(0x5f7391))
 		stR.Align = 1
 		stR.VAlign = 1
-		c.text("READY", render.Rect{L: cx - 80, T: 8, R: cx + 80, B: 50}, stR)
+		c.text("READY", render.Rect{L: cx - 80, T: 3, R: cx + 80, B: 41}, stR)
 	}
 
 	// 右：按钮
@@ -2061,42 +2215,89 @@ func (a *App) drawDemoHUD(c *canvas, L demoLayout) {
 	a.drawDemoHudBtn(c, L.pauseBtn, pauseLabel, d.hoverPause, false)
 	a.drawDemoHudBtn(c, L.exitBtn, "退出 Esc", d.hoverExit, true)
 
-	// 右侧：倍速切换 [−] x1.0 [+]
-	a.drawDemoSpeed(c, L)
-
 	// 底部进度条
 	a.drawDemoProgress(c, L)
 }
 
-// drawDemoSpeed 画右侧倍速控件：标题「速度」、[−] / [+] 按钮与中央读数 x1.0（1.0–3.0，步进 0.1）。
-func (a *App) drawDemoSpeed(c *canvas, L demoLayout) {
+// drawDemoPanel 画右侧操作面板：难度切换（Basic / Medium / Hard，当前难度金色高亮，无音符的难度压暗）、
+// 速度滑块（水平拖轨，左 1.0 → 右 3.0，0.1 吸附，标题行右侧显示 x1.0 读数）、「重新开始」按钮。
+func (a *App) drawDemoPanel(c *canvas, L demoLayout) {
 	d := a.demo
 	if d == nil {
 		return
 	}
-	stT := c.textStyle(11, 600, render.Hex(0x8b9db6))
-	stT.Align = 1
-	stT.VAlign = 1
-	c.text("速度", render.Rect{L: L.spdDnBtn.L, T: L.spdDnBtn.T - 26, R: L.spdUpBtn.R, B: L.spdDnBtn.T - 8}, stT)
-
-	canDn := d.speed > demoSpeedMin+1e-9
-	canUp := d.speed < demoSpeedMax-1e-9
-	a.drawDemoHudBtn(c, L.spdDnBtn, "-", d.hoverSpdDn && canDn, false)
-	a.drawDemoHudBtn(c, L.spdUpBtn, "+", d.hoverSpdUp && canUp, false)
-	if !canDn {
-		c.roundBox(L.spdDnBtn.L, L.spdDnBtn.T, L.spdDnBtn.w(), L.spdDnBtn.h(), 8, rgba(8, 12, 18, 0.55))
+	stLbl := c.textStyle(11, 600, render.Hex(0x8b9db6))
+	stLbl.VAlign = 1
+	// 难度
+	c.textLeft("难度", L.diffBtns[0].L, L.diffBtns[0].T-4-16, 16, stLbl)
+	for i, dr := range L.diffBtns {
+		cur := string(a.State.Difficulty) == string(chart.DIFFS[i])
+		has := a.diffHasNotes(chart.DIFFS[i])
+		fill := rgba(255, 255, 255, 0.06)
+		border := render.Hex(0x2a3a52)
+		txt := render.Hex(0xcfe0f4)
+		if cur {
+			fill = rgba(255, 196, 81, 0.16)
+			border = rgba(255, 196, 81, 0.65)
+			txt = render.Hex(0xffe19a)
+		} else if d.hoverDiff[i] && has {
+			fill = rgba(255, 255, 255, 0.13)
+			border = render.Hex(0x4b6a94)
+			txt = render.Hex(0xffffff)
+		}
+		if !has {
+			txt = render.Hex(0x56667f)
+		}
+		c.roundBoxBorder(dr.L, dr.T, dr.w(), dr.h(), 8, fill, border, c.bw)
+		st := c.textStyle(10.5, 600, txt)
+		st.Align = 1
+		st.VAlign = 1
+		c.text(string(chart.DIFFS[i]), render.Rect{L: dr.L, T: dr.T, R: dr.R, B: dr.B}, st)
 	}
-	if !canUp {
-		c.roundBox(L.spdUpBtn.L, L.spdUpBtn.T, L.spdUpBtn.w(), L.spdUpBtn.h(), 8, rgba(8, 12, 18, 0.55))
-	}
 
-	c.roundBoxBorder(L.spdValBox.L, L.spdValBox.T, L.spdValBox.w(), L.spdValBox.h(), 8,
-		rgba(255, 196, 81, 0.10), rgba(255, 196, 81, 0.45), c.bw)
-	stV := c.monoStyle(14, 700, render.Hex(0xffe19a))
-	stV.Align = 1
-	stV.VAlign = 1
+	// 速度：标题行「速度」+ 读数 x1.0；下方滑轨左右拖拽
+	slTop := L.spdTrack.T - 6 - 18
+	c.textLeft("速度", L.spdTrack.L, slTop, 18, stLbl)
+	stVal := c.monoStyle(13, 700, render.Hex(0xffe19a))
+	stVal.Align = 2
+	stVal.VAlign = 1
 	c.text("x"+strconv.FormatFloat(d.speed, 'f', 1, 64),
-		render.Rect{L: L.spdValBox.L, T: L.spdValBox.T, R: L.spdValBox.R, B: L.spdValBox.B}, stV)
+		render.Rect{L: L.spdTrack.L, T: slTop, R: L.spdTrack.R, B: slTop + 18}, stVal)
+
+	cy := (L.spdTrack.T + L.spdTrack.B) / 2
+	trL, trR := L.spdTrack.L, L.spdTrack.R
+	frac := demoClamp01F(float32((d.speed - demoSpeedMin) / (demoSpeedMax - demoSpeedMin)))
+	c.roundBox(trL, cy-3, trR-trL, 6, 3, rgba(255, 255, 255, 0.10))
+	kx := trL + (trR-trL)*frac
+	if kx-trL > 6 {
+		c.r.FillRoundedGradient(render.Rect{L: trL, T: cy - 3, R: kx, B: cy + 3}, 3, 3, trL, cy, trR, cy,
+			render.Stop{Pos: 0, Color: render.Hex(0xff6a4c)},
+			render.Stop{Pos: 1, Color: render.Hex(0xffc451)})
+	}
+	active := d.speedDrag || d.hoverSpd
+	if active {
+		c.circle(kx, cy, 11, rgba(255, 196, 81, 0.22))
+	}
+	knobCol := render.Hex(0xfff1c9)
+	if active {
+		knobCol = render.Hex(0xffffff)
+	}
+	c.circle(kx, cy, 7, knobCol)
+
+	// 重新开始
+	rf := rgba(255, 255, 255, 0.06)
+	rb := render.Hex(0x2a3a52)
+	rt := render.Hex(0xcfe0f4)
+	if d.hoverRestart {
+		rf = rgba(255, 255, 255, 0.13)
+		rb = render.Hex(0x4b6a94)
+		rt = render.Hex(0xffffff)
+	}
+	c.roundBoxBorder(L.restartBtn.L, L.restartBtn.T, L.restartBtn.w(), L.restartBtn.h(), 8, rf, rb, c.bw)
+	stR := c.textStyle(12.5, 600, rt)
+	stR.Align = 1
+	stR.VAlign = 1
+	c.text("重新开始", render.Rect{L: L.restartBtn.L, T: L.restartBtn.T, R: L.restartBtn.R, B: L.restartBtn.B}, stR)
 }
 
 func (a *App) drawDemoHudBtn(c *canvas, r uiRect, label string, hover, danger bool) {
@@ -2149,7 +2350,7 @@ func (a *App) drawDemoProgress(c *canvas, L demoLayout) {
 	stH := c.textStyle(10.5, 400, render.Hex(0x5f6f88))
 	stH.Align = 1
 	stH.VAlign = 1
-	c.text("空格 暂停 / 继续 · R 重播 · Esc 退出 · 右侧调速 1.0–3.0x", render.Rect{L: c.w/2 - 260, T: L.hintY - 9, R: c.w/2 + 260, B: L.hintY + 9}, stH)
+	c.text("空格 暂停 / 继续 · R 重播 · Esc 退出 · 进度条拖动倒带 · 右侧调速 1.0–3.0x", render.Rect{L: c.w/2 - 280, T: L.hintY - 9, R: c.w/2 + 280, B: L.hintY + 9}, stH)
 }
 
 // drawDemoFinished 画演奏完成卡片：统计 + 「再看一遍」「返回编辑器」。

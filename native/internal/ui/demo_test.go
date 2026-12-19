@@ -834,8 +834,7 @@ func TestDemoPocketConstant(t *testing.T) {
 	}
 }
 
-// TestDemoSpeedControl 演示倍速：右侧 [−] x1.0 [+] 控件，1.0–3.0、0.1 步进（clamp 到边界），
-// 无音频墙钟路径的谱面时间按倍速推进。
+// TestDemoSpeedControl 演示倍速：右侧水平滑块左右拖拽（1.0–3.0，0.1 吸附），无音频墙钟按倍速推进。
 func TestDemoSpeedControl(t *testing.T) {
 	for _, tc := range []struct{ in, want float64 }{
 		{0.2, 1.0}, {1.0, 1.0}, {1.04, 1.0}, {1.05, 1.1}, {2.5, 2.5}, {2.54, 2.5},
@@ -860,48 +859,68 @@ func TestDemoSpeedControl(t *testing.T) {
 		t.Fatalf("默认倍速=%v want 1.0", d.speed)
 	}
 	L := demoLayoutAt(c, d.two)
-	// 控件在右侧、竖排居中：整体在窗口右半区、贴右缘内 padX，且在场地可用区内
-	if L.spdDnBtn.L < c.w/2 || math.Abs(float64(L.spdUpBtn.R-(c.w-L.padX))) > 0.01 {
-		t.Fatalf("倍速控件未在右侧: dn=%+v up=%+v w=%v padX=%v", L.spdDnBtn, L.spdUpBtn, c.w, L.padX)
+	// 滑块在右侧面板：窗口右半区、贴右缘内 padX，且在场地可用区内
+	if L.spdTrack.L < c.w/2 || math.Abs(float64(L.spdTrack.R-(c.w-L.padX))) > 0.01 {
+		t.Fatalf("速度滑块未在右侧: track=%+v w=%v padX=%v", L.spdTrack, c.w, L.padX)
 	}
-	if L.spdDnBtn.T < L.areaTop || L.spdDnBtn.B > L.areaBot {
-		t.Fatalf("倍速控件超出场地可用区: %+v area=%v..%v", L.spdDnBtn, L.areaTop, L.areaBot)
+	if L.spdTrack.T < L.areaTop || L.restartBtn.B > L.areaBot {
+		t.Fatalf("右侧面板超出场地可用区: track=%+v restart=%+v area=%v..%v", L.spdTrack, L.restartBtn, L.areaTop, L.areaBot)
 	}
 
-	cxUp, cy := (L.spdUpBtn.L+L.spdUpBtn.R)/2, (L.spdUpBtn.T+L.spdUpBtn.B)/2
-	cxDn := (L.spdDnBtn.L + L.spdDnBtn.R) / 2
-	for i := 0; i < 3; i++ {
-		clickAt(a, cxUp, cy)
+	cy := (L.spdTrack.T + L.spdTrack.B) / 2
+	xAt := func(v float64) float32 {
+		return L.spdTrack.L + L.spdTrack.w()*float32((v-demoSpeedMin)/(demoSpeedMax-demoSpeedMin))
 	}
-	if math.Abs(d.speed-1.3) > 1e-9 {
-		t.Fatalf("点 3 次 + 后倍速=%v want 1.3", d.speed)
+	// 按下滑块 40%（x1.8）→ 拖动到 75%（x2.5）
+	a.MouseDown(xAt(1.8), cy, 0, 0)
+	if !d.speedDrag {
+		t.Fatalf("按下滑块应进入拖拽状态")
 	}
-	for i := 0; i < 30; i++ {
-		clickAt(a, cxUp, cy)
+	if math.Abs(d.speed-1.8) > 1e-9 {
+		t.Fatalf("按下 1.8 位置倍速=%v want 1.8", d.speed)
 	}
+	a.MouseMove(xAt(2.5), cy)
+	if math.Abs(d.speed-2.5) > 1e-9 {
+		t.Fatalf("拖到 2.5 位置倍速=%v want 2.5", d.speed)
+	}
+	// 连续拖到两端并越界：夹到 3.0 / 1.0
+	a.MouseMove(L.spdTrack.R+80, cy)
 	if d.speed != 3.0 {
-		t.Fatalf("倍速上限=%v want 3.0", d.speed)
+		t.Fatalf("拖过右端倍速=%v want 3.0", d.speed)
 	}
-	clickAt(a, cxDn, cy)
-	if math.Abs(d.speed-2.9) > 1e-9 {
-		t.Fatalf("点 1 次 − 后倍速=%v want 2.9", d.speed)
+	a.MouseMove(L.spdTrack.L-80, cy)
+	if d.speed != 1.0 {
+		t.Fatalf("拖过左端倍速=%v want 1.0", d.speed)
+	}
+	// 0.1 吸附：x2.0 右移 2px 仍 2.0，右移 5px → 2.1
+	a.MouseMove(xAt(2.0)+2, cy)
+	if math.Abs(d.speed-2.0) > 1e-9 {
+		t.Fatalf("2.0+2px 倍速=%v want 2.0（0.1 吸附）", d.speed)
+	}
+	a.MouseMove(xAt(2.0)+5, cy)
+	if math.Abs(d.speed-2.1) > 1e-9 {
+		t.Fatalf("2.0+5px 倍速=%v want 2.1（0.1 吸附）", d.speed)
+	}
+	a.MouseMove(xAt(2.0), cy)
+	a.MouseUp(xAt(2.0), cy, 0, 0)
+	if d.speedDrag {
+		t.Fatalf("松手应结束速度拖拽")
+	}
+	sp := d.speed
+	a.MouseMove(xAt(2.8), cy)
+	if d.speed != sp {
+		t.Fatalf("松手后移动不应再改倍速: %v → %v", sp, d.speed)
 	}
 	a.Render()
-	for i := 0; i < 30; i++ {
-		clickAt(a, cxDn, cy)
-	}
-	if d.speed != 1.0 {
-		t.Fatalf("倍速下限=%v want 1.0", d.speed)
-	}
 
 	// 墙钟路径（无音频）：lastTick 回拨 100ms → 谱面时间前进 dt·speed
 	d.phase = demoPlaying
 	d.now = 0
-	d.lastTick = time.Now().Add(-100 * time.Millisecond)
 	a.setDemoSpeed(2.5)
 	if d.speed != 2.5 {
 		t.Fatalf("倍速=%v want 2.5", d.speed)
 	}
+	d.lastTick = time.Now().Add(-100 * time.Millisecond)
 	a.Tick()
 	if d.now < 200 || d.now > 320 {
 		t.Fatalf("2.5x 墙钟 100ms 后 now=%v want≈250", d.now)
@@ -912,8 +931,8 @@ func TestDemoSpeedControl(t *testing.T) {
 	a.KeyDown(win32.VK_ESCAPE, 0)
 }
 
-// TestDemoSeekRewind 演示倒带：点/拖底部进度条跳到任意时间（重置连击/特效并按新时间重算已命中数），
-// ←/→ 每次 ±2s；结束态往回拖恢复播放。
+// TestDemoSeekRewind 演示无级倒带：按住底部进度条拖动时冻结时钟、左右来回都精确跟手（可往回缩），
+// 松手恢复播放；点进度条跳转重算连击/特效；←/→ 每次 ±2s；结束态往回拖恢复播放。
 func TestDemoSeekRewind(t *testing.T) {
 	a := newFixTestApp(t)
 	a.State.Notes = demoTestNotes()
@@ -944,18 +963,39 @@ func TestDemoSeekRewind(t *testing.T) {
 	}
 	a.Render()
 
-	// 按住拖到 80% 再拖回 20%（MouseDown→MouseMove→MouseUp）
+	// 无级拖动：按下冻结时钟（不切 phase），左右来回拖都能逐像素跟手
 	a.MouseDown(L.progX+L.progW*0.8, cy, 0, 0)
-	if !d.seekDrag {
-		t.Fatalf("按进度条应进入拖拉状态")
+	if !d.seekDrag || d.phase != demoPlaying {
+		t.Fatalf("按进度条应进入拖动且保持 demoPlaying: drag=%v phase=%v", d.seekDrag, d.phase)
+	}
+	if math.Abs(d.now-3600) > 1 {
+		t.Fatalf("按下 80%% now=%v want 3600", d.now)
+	}
+	// 拖动中 Tick 不推进谱面时间
+	d.lastTick = time.Now().Add(-100 * time.Millisecond)
+	a.Tick()
+	if math.Abs(d.now-3600) > 1 {
+		t.Fatalf("拖动中 Tick 不应推进: now=%v want 3600", d.now)
 	}
 	a.MouseMove(L.progX+L.progW*0.2, cy)
 	if math.Abs(d.now-900) > 1 {
 		t.Fatalf("拖到 20%% now=%v want≈900", d.now)
 	}
+	a.MouseMove(L.progX+L.progW*0.21, cy) // 945：继续向右
+	if math.Abs(d.now-945) > 0.01 {
+		t.Fatalf("拖到 21%% now=%v want 945", d.now)
+	}
+	a.MouseMove(L.progX+L.progW*0.195, cy) // 877.5：往回缩
+	if math.Abs(d.now-877.5) > 0.01 {
+		t.Fatalf("往回缩到 19.5%% now=%v want 877.5", d.now)
+	}
+	a.MouseMove(L.progX+L.progW*0.2, cy)
 	a.MouseUp(L.progX+L.progW*0.2, cy, 0, 0)
 	if d.seekDrag {
-		t.Fatalf("松手应结束拖拉")
+		t.Fatalf("松手应结束拖动")
+	}
+	if d.phase != demoPlaying {
+		t.Fatalf("松手后应恢复播放: %v", d.phase)
 	}
 	at := d.now
 	a.MouseMove(L.progX+L.progW*0.9, cy)
@@ -963,10 +1003,23 @@ func TestDemoSeekRewind(t *testing.T) {
 		t.Fatalf("松手后移动不应再跳转: %v → %v", at, d.now)
 	}
 
+	// 暂停态拖动：松手保持暂停、时间停在新位置
+	a.KeyDown(' ', 0)
+	if d.phase != demoPaused {
+		t.Fatalf("空格应暂停: %v", d.phase)
+	}
+	a.MouseDown(L.progX+L.progW*0.6, cy, 0, 0)
+	a.MouseMove(L.progX+L.progW*0.4, cy)
+	a.MouseUp(L.progX+L.progW*0.4, cy, 0, 0)
+	if d.phase != demoPaused || math.Abs(d.now-1800) > 1 {
+		t.Fatalf("暂停态拖动后应仍暂停且 now≈1800: phase=%v now=%v", d.phase, d.now)
+	}
+	a.KeyDown(' ', 0) // 继续
+
 	// ←/→ 退/进 2 秒（夹在 startMS..endMS）
 	a.KeyDown(win32.VK_RIGHT, 0)
-	if math.Abs(d.now-2900) > 1 {
-		t.Fatalf("→ 后 now=%v want≈2900", d.now)
+	if math.Abs(d.now-3800) > 1 {
+		t.Fatalf("→ 后 now=%v want≈3800", d.now)
 	}
 	a.KeyDown(win32.VK_LEFT, 0)
 	a.KeyDown(win32.VK_LEFT, 0)
@@ -988,6 +1041,104 @@ func TestDemoSeekRewind(t *testing.T) {
 	clickAt(a, L.progX+L.progW*0.3, cy)
 	if d.phase != demoPlaying {
 		t.Fatalf("结束态倒带后应恢复播放: %v", d.phase)
+	}
+	a.Render()
+	a.KeyDown(win32.VK_ESCAPE, 0)
+}
+
+// TestDemoPanelSwitch 演示模式右侧面板（v1.13.0）：3 个难度切换（Basic / Medium / Hard，保留倍速、
+// 按新难度重建从头演奏、无音符难度拒绝切换）、「重新开始」按钮、顶部留空压紧。
+func TestDemoPanelSwitch(t *testing.T) {
+	a := newFixTestApp(t)
+	a.State.Difficulty = chart.Basic
+	a.State.Notes = demoTestNotes()
+	medNotes := []chart.MNote{
+		{ID: "m1", Side: chart.SideRed, Lane: 3, Time: 500, Kind: chart.KindNote},
+		{ID: "m2", Side: chart.SideRed, Lane: 2, Time: 1200, Kind: chart.KindNote},
+	}
+	a.diffStore = map[chart.Difficulty]chartSnapshot{
+		chart.Medium: {Notes: medNotes, FlyTime: 2400, Version: 13, OffsetMS: chart.DefaultOffsetMS},
+	}
+	a.Render()
+	c := newCanvas(a, a.r)
+	btn := a.demoButtonRect(c)
+	clickAt(a, (btn.L+btn.R)/2, (btn.T+btn.B)/2)
+	d := a.demo
+	if d == nil || !d.active {
+		t.Fatalf("未进入演示")
+	}
+	if d.diff != "Basic" || d.noteCount != 8 {
+		t.Fatalf("初始演示 diff=%q noteCount=%d want Basic/8", d.diff, d.noteCount)
+	}
+	L := demoLayoutAt(c, d.two)
+	// 顶部留空减少：topH 44 + 间距 2（旧 58 + 8）
+	if L.topH != 44 || L.areaTop != 46 {
+		t.Fatalf("顶部留空 topH=%v areaTop=%v want 44/46", L.topH, L.areaTop)
+	}
+	// 3 个难度按钮：位于右侧、一行排布、左→右排列
+	for i := 0; i < 3; i++ {
+		if L.diffBtns[i].L < c.w/2 {
+			t.Fatalf("难度按钮 %d 不在右侧: %+v", i, L.diffBtns[i])
+		}
+		if i > 0 && L.diffBtns[i].L < L.diffBtns[i-1].R {
+			t.Fatalf("难度按钮 %d 与上一个重叠: %+v vs %+v", i, L.diffBtns[i], L.diffBtns[i-1])
+		}
+	}
+	// 竖向顺序：难度按钮 → 速度滑块 → 重新开始，整体在场地可用区内
+	if L.spdTrack.T < L.diffBtns[0].B || L.restartBtn.T < L.spdTrack.B {
+		t.Fatalf("右侧面板竖向顺序异常: diff=%+v spd=%+v restart=%+v", L.diffBtns[0], L.spdTrack, L.restartBtn)
+	}
+	if L.diffBtns[0].T < L.areaTop || L.restartBtn.B > L.areaBot {
+		t.Fatalf("右侧面板超出场地可用区: diffT=%v restartB=%v area=%v..%v", L.diffBtns[0].T, L.restartBtn.B, L.areaTop, L.areaBot)
+	}
+
+	// 先把倍速拖到 x2.0
+	cyS := (L.spdTrack.T + L.spdTrack.B) / 2
+	x20 := L.spdTrack.L + L.spdTrack.w()*0.5
+	a.MouseDown(x20, cyS, 0, 0)
+	a.MouseUp(x20, cyS, 0, 0)
+	if math.Abs(d.speed-2.0) > 1e-9 {
+		t.Fatalf("拖到 x2.0 后倍速=%v", d.speed)
+	}
+	// 点 Medium → 切换编辑器难度并重建演示（保留倍速 2.0、从起点开始、音符数=2）
+	clickAt(a, (L.diffBtns[1].L+L.diffBtns[1].R)/2, (L.diffBtns[1].T+L.diffBtns[1].B)/2)
+	d = a.demo
+	if d == nil || !d.active {
+		t.Fatalf("切换 Medium 后演示丢失")
+	}
+	if a.State.Difficulty != chart.Medium || d.diff != "Medium" || d.noteCount != 2 {
+		t.Fatalf("切换 Medium 后: state=%v demo.diff=%q noteCount=%d", a.State.Difficulty, d.diff, d.noteCount)
+	}
+	if len(a.State.Notes) != len(medNotes) {
+		t.Fatalf("切换 Medium 后编辑器谱面音符=%d want %d", len(a.State.Notes), len(medNotes))
+	}
+	if math.Abs(d.speed-2.0) > 1e-9 || d.phase != demoPlaying || d.now != d.startMS || d.combo != 0 {
+		t.Fatalf("切换 Medium 后演示状态: speed=%v phase=%v now=%v combo=%d", d.speed, d.phase, d.now, d.combo)
+	}
+	// Basic 已存回 diffStore → 点 Basic 切回
+	clickAt(a, (L.diffBtns[0].L+L.diffBtns[0].R)/2, (L.diffBtns[0].T+L.diffBtns[0].B)/2)
+	d = a.demo
+	if d == nil || a.State.Difficulty != chart.Basic || d.diff != "Basic" || d.noteCount != 8 {
+		t.Fatalf("切回 Basic 失败: state=%v demo=%+v", a.State.Difficulty, d)
+	}
+	if math.Abs(d.speed-2.0) > 1e-9 {
+		t.Fatalf("切回 Basic 后倍速=%v want 2.0（应保留）", d.speed)
+	}
+	// 无音符的 Hard：拒绝切换，保持 Basic 演示
+	clickAt(a, (L.diffBtns[2].L+L.diffBtns[2].R)/2, (L.diffBtns[2].T+L.diffBtns[2].B)/2)
+	if a.State.Difficulty != chart.Basic || a.demo == nil || a.demo.diff != "Basic" {
+		t.Fatalf("无音符 Hard 不应切换: state=%v demo=%+v", a.State.Difficulty, a.demo)
+	}
+	// 「重新开始」：中途中点后点击 → 回到起点、连击/特效清零
+	d = a.demo
+	a.MouseDown(L.progX+L.progW*0.5, L.progY, 0, 0)
+	a.MouseUp(L.progX+L.progW*0.5, L.progY, 0, 0)
+	if d.now < 1000 || d.combo == 0 {
+		t.Fatalf("倒带到中点应已有连击: now=%v combo=%d", d.now, d.combo)
+	}
+	clickAt(a, (L.restartBtn.L+L.restartBtn.R)/2, (L.restartBtn.T+L.restartBtn.B)/2)
+	if d.phase != demoPlaying || d.now != d.startMS || d.combo != 0 || d.hitIdx != 0 || len(d.fx) != 0 {
+		t.Fatalf("重新开始未重置: phase=%v now=%v combo=%d idx=%d fx=%d", d.phase, d.now, d.combo, d.hitIdx, len(d.fx))
 	}
 	a.Render()
 	a.KeyDown(win32.VK_ESCAPE, 0)
