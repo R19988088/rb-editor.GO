@@ -176,9 +176,9 @@ func (v demoCourtView) runY() float32 {
 func (v demoCourtView) valid() bool { return v.boxR > v.boxL && v.runX() > 1 }
 
 var (
-	// 7 条主轨中心：(6 + 7k) / 54
-	demoMainX = [7]float64{6.0 / 54, 13.0 / 54, 20.0 / 54, 27.0 / 54, 34.0 / 54, 41.0 / 54, 48.0 / 54}
-	// 3 条 TOP 轨中心：0.11 / 0.5 / 0.89
+	// 7 条主轨中心：y0 静态表 f11394n（.rodata 0x2f968 原始 double，非 6/54 近似值）
+	demoMainX = [7]float64{0.1111, 0.2407, 0.3704, 0.5, 0.6296, 0.7593, 0.8889}
+	// 3 条 TOP 轨中心：0.11 / 0.5 / 0.89（y0 静态表 f11393m / .rodata 0x2f950）
 	demoTopX = [3]float64{0.11, 0.5, 0.89}
 )
 
@@ -348,20 +348,448 @@ type demoState struct {
 	hoverPause, hoverExit, hoverReplay, hoverBack bool
 }
 
-// demoRng 是 SplitMix64（与 .so 内联实现一致，§7.1）。
-type demoRng struct{ s uint64 }
+// demoRng 是 APK 转换器实际使用的 RNG w.a（C0995a）：32 位 Mulberry32。
+//
+//	long s = (state + 0x6D2B79F5) & 0xffffffff;
+//	long j4 = (((s >>> 15) ^ s) * (s | 1)) & 0xffffffff;
+//	long j5 = j4 ^ (((((j4 >>> 7) ^ j4) * (61 | j4)) & 0xffffffff) + j4) & 0xffffffff;
+//	return ((j5 ^ (j5 >>> 14)) & 0xffffffff) / 4294967296.0;
+//
+// b(int[] arr, int n) = arr[min((int)(a() * n), n - 1)]。
+// 真机种子 = sha256(rbff 原文件字节)[0:4] 按小端读成 uint32（y0.i()）；编辑器工程不保存
+// rbff 字节，演示模式用工程里的 RandSeed 代替（同一工程内结果确定、可复现）。
+type demoRng struct{ s uint32 }
 
-func (r *demoRng) next() uint64 {
-	r.s += 0x9E3779B97F4A7C15
-	z := r.s
-	z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9
-	z = (z ^ (z >> 27)) * 0x94D049BB133111EB
-	return z ^ (z >> 31)
+func (r *demoRng) next32() uint32 {
+	r.s += 0x6D2B79F5
+	j3 := r.s
+	j4 := ((j3 >> 15) ^ j3) * (j3 | 1)
+	j5 := j4 ^ (((j4>>7)^j4)*(61|j4) + j4)
+	return j5 ^ (j5 >> 14)
 }
 
-// float 返回 [0,1) 均匀小数（取高 53 位），对应转换器里 rng.nextDouble()。
+// float 返回 [0,1) 均匀小数（w.a.a()）。
 func (r *demoRng) float() float64 {
-	return float64(r.next()>>11) / (1 << 53)
+	return float64(r.next32()) / 4294967296.0
+}
+
+// pick 对应 w.a.b(arr, n)：等概率取 0..n−1。
+func (r *demoRng) pick(n int) int {
+	v := int(r.float() * float64(n))
+	if v > n-1 {
+		v = n - 1
+	}
+	return v
+}
+
+// demoELut 是 y0 静态表 f11392l：rbff target1（原始轨位）→ y0 的 lane 编码（镜像）。
+var demoELut = [10]int{6, 5, 4, 3, 2, 1, 0, 9, 8, 7}
+
+// demoE 是 y1.y0.e(int)：−3↔−4 互换，0..9 查表，其余（含 −1）→ −2（随机轨）。
+func demoE(v int) int {
+	switch {
+	case v == -3:
+		return -4
+	case v == -4:
+		return -3
+	case v >= 0 && v < len(demoELut):
+		return demoELut[v]
+	}
+	return -2
+}
+
+// demoConvNote 是单颗音符经 EncodeRbff + 转换器 y0 换算后的中间量（全局下标对齐 st.Notes）。
+type demoConvNote struct {
+	num       int  // rbff note number（C0.c）：EncodeRbff 按 Time 稳定排序后的序号
+	hit       int  // hitTime（C0.b）= round(Time)
+	longMs    int  // m(note)：kind==long 且 target0>0 时的长按时长，否则 0
+	lane      int  // y0 的 lane：主轨 e(target1)（0..6）、上排 target1+7（7..9）、−2 随机
+	laneIdx   int  // y0 的 v39：0≤lane<7 时 = 6−lane（主轨中心下标），否则 −1
+	top       bool // 7 ≤ lane < 10
+	hasParent bool // JSON parentId ≥ 0（rbff fromNote 有效 / 编辑器 Links 的 To 且 From 存在）
+	inChain   bool // rbff flags & 8（C0.k）
+	chainNext int  // rbff Next（C0.m，全局下标），−1 表示无
+	chainPrev int  // rbff Last（C0.l，全局下标），−1 表示无
+}
+
+// demoPlan 是单颗音符最终的轨迹参数（x0=spawnX、x1=laneX、foldLane=.so FoldedFlight 的 lane 整数）。
+type demoPlan struct {
+	x0, x1   float64
+	foldLane int
+	top      bool
+}
+
+// demoNoteName 是 y0.a() 里给 JSON "kind" 字段起的名字（.so 再把它解析回枚举）。
+func demoNoteName(n *chart.MNote, longMs int, top bool) string {
+	switch {
+	case n.Kind == chart.KindSlide:
+		return "slide"
+	case longMs > 0:
+		return "long"
+	case top:
+		return "top"
+	}
+	return "normal"
+}
+
+// demoIsVertical 是 y1.y0.l(note, lane, version)（权威 pc 0x0000–0x0020）：
+// slide/bigbang/switch_long 恒真；其余需 version ≥ 13、非上排、0 ≤ lane < 7 且 target2 & 2（Vo）。
+func demoIsVertical(n *chart.MNote, lane, version int) bool {
+	if n.Kind == chart.KindSlide {
+		return true
+	}
+	if version < 13 {
+		return false
+	}
+	if n.IsTop() || lane < 0 || lane >= 7 {
+		return false
+	}
+	return n.IsVo()
+}
+
+// demoVersion 是 EncodeRbff 最终写进 rbff 头的版本号（0 或 <12 → 13；含 slide 且 <14 → 14），
+// 即 y0 转换器 param 看到的 version。
+func demoVersion(st *State, notes []chart.MNote) int {
+	version := st.Version
+	if version == 0 || version < 12 {
+		version = 13
+	}
+	for i := range notes {
+		if notes[i].Kind == chart.KindSlide {
+			if version < 14 {
+				version = 14
+			}
+			break
+		}
+	}
+	return int(version)
+}
+
+// demoBuildConv 按 EncodeRbff 的落盘结果 + y0 的读法，把当前谱面换算成 demoConvNote 表。
+//
+//	version：EncodeRbff 写出时 0/<12→13、带 slide 时 ≥14；
+//	note number：EncodeRbff 先按 Time 稳定排序，i 即 C0.c；
+//	lane（y0.a 0x0019–0x00a4）：
+//	  slide → e(target1)（合法 [0,7)，否则 SOP 首个合法 lane，否则 3）；
+//	  上排 → target1 + 7（target1 越界时 e 表外的语义由 (short) 决定，不另加猜测）；
+//	  主轨：version ≤ 12 → −2（旧版随机布局）；IsRandom（target1=0xFFFF→(short)−1）→ e(−1)=−2；
+//	        否则 e(target1)。
+//	hasParent：Links 里 To 且 From 也在谱面中（EncodeRbff 写 fromNote，否则 0xffff）。
+//	inChain/chainNext/chainPrev：EncodeRbff 对 st.Chains 每组按 Time 稳定排序后写 Last/Next。
+func demoBuildConv(notes []chart.MNote, st *State) []demoConvNote {
+	cv := make([]demoConvNote, len(notes))
+	byID := make(map[string]int, len(notes))
+	for i := range notes {
+		byID[notes[i].ID] = i
+	}
+	// note number：Time 稳定升序后的序号
+	idxs := make([]int, len(notes))
+	for i := range idxs {
+		idxs[i] = i
+	}
+	sort.SliceStable(idxs, func(a, b int) bool { return notes[idxs[a]].Time < notes[idxs[b]].Time })
+	for rank, i := range idxs {
+		cv[i].num = rank
+	}
+	// 版本（与 EncodeRbff 一致）
+	verInt := demoVersion(st, notes)
+	// 反射子音符：Links 的 To（From 必须存在）
+	for _, lk := range st.Links {
+		fi, okF := byID[lk.From]
+		ti, okT := byID[lk.To]
+		if okF && okT && fi != ti {
+			cv[ti].hasParent = true
+		}
+	}
+	// 链（与 EncodeRbff 完全相同的分组/排序/Last/Next 写盘）
+	for i := range cv {
+		cv[i].chainNext = -1
+		cv[i].chainPrev = -1
+	}
+	inChainBool := make([]bool, len(notes))
+	for _, group := range st.Chains {
+		nums := make([]int, 0, len(group))
+		for _, id := range group {
+			if idx, ok := byID[id]; ok {
+				nums = append(nums, idx)
+			}
+		}
+		sort.SliceStable(nums, func(a, b int) bool { return notes[nums[a]].Time < notes[nums[b]].Time })
+		for i, gi := range nums {
+			if i > 0 {
+				cv[gi].chainPrev = nums[i-1]
+				inChainBool[gi] = true
+			}
+			if i+1 < len(nums) {
+				cv[gi].chainNext = nums[i+1]
+				inChainBool[gi] = true
+			}
+		}
+	}
+	for i := range notes {
+		n := &notes[i]
+		cv[i].hit = int(math.Round(n.Time))
+		if n.Kind == chart.KindLong {
+			v := int(math.Round(n.GetLongTime()))
+			v = demoClampInt(v, 0, 0xffff)
+			cv[i].longMs = v
+		}
+		rawLane := int(math.Round(n.Lane))
+		var lane int
+		switch {
+		case n.Kind == chart.KindSlide:
+			lane = demoE(rawLane)
+			if lane < 0 || lane >= 7 {
+				// 非法：取 SOP 首个 0 ≤ lane < 7 的原始 lane，否则 3（y0.a 0x006f–0x00a3）
+				lane = 3
+				for _, p := range n.SlidePath {
+					if pl := int(math.Round(p.Lane)); pl >= 0 && pl < 7 {
+						lane = pl
+						break
+					}
+				}
+			}
+		case n.IsTop():
+			// EncodeRbff：IsRandom 的音符 target1 写 0xFFFF（(short)→−1），否则写 Lane
+			raw := rawLane
+			if n.IsRandom() {
+				raw = -1
+			}
+			lane = raw + 7
+		default:
+			if verInt <= 12 || n.IsRandom() {
+				lane = -2
+			} else {
+				lane = demoE(rawLane)
+			}
+		}
+		cv[i].lane = lane
+		cv[i].top = lane >= 7 && lane < 10
+		if lane >= 0 && lane < 7 {
+			cv[i].laneIdx = 6 - lane
+		} else {
+			cv[i].laneIdx = -1
+		}
+		cv[i].inChain = inChainBool[i]
+		if n.Raw != nil && n.Raw.ExtraFlags&8 != 0 {
+			cv[i].inChain = true
+		}
+	}
+	return cv
+}
+
+// demoPlanSide 对一侧（1P 红 / 2P 蓝）的已排序音符列表复刻 y1.y0.a() 的主算法
+// （权威 pc：链构建 0x00ab–0x0193、分组 0x0195–0x021c、override 0x0914–0x0968、
+// spawn/抽签/override 0x09a3–0x0a77、bounces 0x0aa5–0x0ada）+ .so LiveNote ctor。
+//
+//	order：该侧音符的全局下标，已按 (round(hitTime), note number) 升序（y0.i 的排序器）；
+//	结果写入 out[全局下标]。
+func demoPlanSide(notes []chart.MNote, cv []demoConvNote, order []int, version int, two bool, side chart.Side, rng *demoRng, out []demoPlan) {
+	n := len(order)
+	if n == 0 {
+		return
+	}
+	nextArr := make([]int, n)
+	prevArr := make([]int, n)
+	for i := range nextArr {
+		nextArr[i] = -1
+		prevArr[i] = -1
+	}
+	// hashMap2：in-chain 且 (normal || m>0) 的音符，note number → 侧内下标（首个）
+	hmap := make(map[int]int, n)
+	for i, gi := range order {
+		if cv[gi].inChain && (notes[gi].Kind == chart.KindNote || cv[gi].longMs > 0) {
+			if _, ok := hmap[cv[gi].num]; !ok {
+				hmap[cv[gi].num] = i
+			}
+		}
+	}
+	// f(nextArr, prevArr, list, lanes, i3, i4)：合法链节 A(i3)→B(i4) 才挂上（y0.f）
+	f := func(a, b int) {
+		if nextArr[a] >= 0 || prevArr[b] >= 0 {
+			return
+		}
+		ga, gb := order[a], order[b]
+		if cv[gb].hit <= cv[ga].hit { // B 必须命中更晚（严格）
+			return
+		}
+		if cv[ga].longMs > 0 { // 长按不能作链的前驱
+			return
+		}
+		if cv[ga].top != cv[gb].top {
+			return
+		}
+		if cv[ga].chainNext >= 0 && cv[ga].chainNext != gb {
+			return
+		}
+		if cv[gb].chainPrev >= 0 && cv[gb].chainPrev != ga {
+			return
+		}
+		nextArr[a] = b
+		prevArr[b] = a
+	}
+	for i, gi := range order {
+		if v, ok := hmap[cv[gi].num]; !ok || v != i {
+			continue
+		}
+		if nx := cv[gi].chainNext; nx >= 0 {
+			if j, ok := hmap[cv[nx].num]; ok {
+				f(i, j)
+			}
+		}
+		if pv := cv[gi].chainPrev; pv >= 0 {
+			if j, ok := hmap[cv[pv].num]; ok {
+				f(j, i)
+			}
+		}
+	}
+	// 链组：从链头（prev<0 && next≥0）沿 next 走；lane 有效（0≤lane<10）时按「同轨段」切分，
+	// 段长 ≥2 才成组（y0.a 0x0195–0x021c）。
+	groups := make([][]int, 0)
+	for i := 0; i < n; i++ {
+		if prevArr[i] >= 0 || nextArr[i] < 0 {
+			continue
+		}
+		cur := make([]int, 0, 4)
+		lastLane := -1
+		for p := i; p >= 0; p = nextArr[p] {
+			lane := cv[order[p]].lane
+			if lane >= 0 && lane < 10 {
+				if lastLane < 0 {
+					lastLane = lane
+				} else if lane != lastLane {
+					if len(cur) >= 2 {
+						groups = append(groups, cur)
+					}
+					cur = make([]int, 0, 4)
+					lastLane = lane
+				}
+			}
+			cur = append(cur, p)
+		}
+		if len(cur) >= 2 {
+			groups = append(groups, cur)
+		}
+	}
+	groupOf := make([]int, n) // 1 基组号，0 = 无组
+	for g, mem := range groups {
+		for _, p := range mem {
+			groupOf[p] = g + 1
+		}
+	}
+	// over[g]（0x0914–0x0968）：组内音符依次扫描，纵向 → 该音符主轨中心；否则
+	// 「上排 && parentId ≥ 0」→ 0.5；后写覆盖先写。NaN = 未覆盖。
+	nan := math.NaN()
+	override := make([]float64, len(groups)+1)
+	cache := make([]float64, len(groups)+1)
+	for i := range override {
+		override[i] = nan
+		cache[i] = nan
+	}
+	for g, mem := range groups {
+		for _, p := range mem {
+			gi := order[p]
+			lane := cv[gi].lane
+			if demoIsVertical(&notes[gi], lane, version) {
+				if li := cv[gi].laneIdx; li >= 0 && li < len(demoMainX) {
+					override[g+1] = demoMainX[li]
+				}
+			} else if lane >= 7 && lane < 10 && cv[gi].hasParent {
+				override[g+1] = 0.5
+			}
+		}
+	}
+	// marks：同侧命中时刻去重升序（列表已按 hit 排序）
+	marks := make([]int, 0, n)
+	for _, gi := range order {
+		h := cv[gi].hit
+		if len(marks) == 0 || marks[len(marks)-1] != h {
+			marks = append(marks, h)
+		}
+	}
+	gapAt := func(hit int) int {
+		pos := sort.SearchInts(marks, hit)
+		best := math.MaxInt32
+		if pos > 0 {
+			best = hit - marks[pos-1]
+		}
+		if pos+1 < len(marks) {
+			if d := marks[pos+1] - hit; d < best {
+				best = d
+			}
+		}
+		return best
+	}
+	// 主循环（0x09a3–0x0ada）：每颗音符按侧内排序依次处理，RNG 消耗顺序与 dex 完全一致。
+	bounceLut := [3]int{-1, 1, 0} // (int)(rng.a()*3) 0→−1、1→+1、2→0（0x0ace–0x0ad9）
+	for i, gi := range order {
+		lane := cv[gi].lane
+		top := cv[gi].top
+		gid := groupOf[i]
+		// x1 = laneX：上排 topLaneCenters[9−lane]（JSON topLane）；主轨 mainCenters[v39]。
+		var x1 float64
+		if top {
+			tl := 9 - lane
+			x1 = demoTopX[demoClampInt(tl, 0, len(demoTopX)-1)]
+			// .so LiveNote ctor：2P 引擎（0x5a==1）先取 topLaneCenters[2−topLane] 再整体镜像
+			// x→1−x；演示模式 2P 蓝方场地用 180° 翻转视口（屏幕 = 1−court），故传 court 值时
+			// 取镜像前的 2−topLane 下标，经翻转视口后屏幕位置与真机一致。
+			if two && side == chart.SideBlue {
+				x1 = demoTopX[demoClampInt(2-tl, 0, len(demoTopX)-1)]
+			}
+		} else {
+			li := cv[gi].laneIdx
+			if li < 0 {
+				// 随机轨（y0 lane=−2）：真机由 y0.a 0x043b–0x08f8 的随机布局分配算法抽轨；
+				// 该段尚未复刻，这里暂按编辑轨道落点（已知差异，见反推文档 §13.7）。
+				li = demoClampInt(int(math.Round(notes[gi].Lane)), 0, len(demoMainX)-1)
+			}
+			x1 = demoMainX[demoClampInt(li, 0, len(demoMainX)-1)]
+		}
+		// 先抽签（无论之后是否被 vertical/0.5/override 覆盖，都消耗 RNG）；
+		// 在链组（gid>0）里首次抽签缓存进 cache[gid]，同组共用（0x0a2f–0x0a50）。
+		var draw float64
+		if gid > 0 {
+			if math.IsNaN(cache[gid]) {
+				cache[gid] = demoMainX[rng.pick(len(demoMainX))]
+			}
+			draw = cache[gid]
+		} else {
+			draw = demoMainX[rng.pick(len(demoMainX))]
+		}
+		// spawnX（0x0a50–0x0a77）：vertical → laneX；上排且 parentId<0 → 0.5；
+		// 否则 override[gid] 有效则用之，否则用抽签值。
+		vert := demoIsVertical(&notes[gi], lane, version)
+		var x0 float64
+		switch {
+		case vert:
+			x0 = x1
+		case top && !cv[gi].hasParent:
+			x0 = 0.5
+		case gid > 0 && !math.IsNaN(override[gid]):
+			x0 = override[gid]
+		default:
+			x0 = draw
+		}
+		// bounces（0x0aa5–0x0ada）：name=="normal"、不在链组、lane<0 || lane≥7、
+		// 到最近命中时刻 ≥180ms、parentId ≥ 0（是反射子音符）→ 随机 {−1,+1,0}。
+		bounces := 0
+		if demoNoteName(&notes[gi], cv[gi].longMs, top) == "normal" && gid == 0 &&
+			(lane < 0 || lane >= 7) && gapAt(cv[gi].hit) >= 180 && cv[gi].hasParent {
+			v := demoClampInt(int(rng.float()*3.0), 0, 2)
+			bounces = bounceLut[v]
+		}
+		// .so LiveNote ctor：FoldedFlight 的 lane 整数 = ±bounces，仅当 chainGroupId<1 且非纵向；
+		// 2P 引擎取负（pJVar45[0x5a]==1 → local_1e8 取反）。
+		foldLane := 0
+		if !vert && gid == 0 {
+			foldLane = bounces
+			if two && side == chart.SideBlue {
+				foldLane = -bounces
+			}
+		}
+		out[gi] = demoPlan{x0: x0, x1: x1, foldLane: foldLane, top: top}
+	}
 }
 
 func demoFold(u float64) float64 {
@@ -466,7 +894,7 @@ func (a *App) buildDemo() *demoState {
 	if flyDefault <= 0 {
 		flyDefault = 2400
 	}
-	rng := &demoRng{s: uint64(st.RandSeed)}
+	rng := &demoRng{s: uint32(st.RandSeed)}
 	notes := st.Notes
 	// 反射目标（links 的 to 端点）用 target 贴图（noteAsset isTarget）。
 	targets := make(map[string]bool, len(st.Links))
@@ -485,6 +913,10 @@ func (a *App) buildDemo() *demoState {
 	}
 	d.two = hasRed && hasBlue
 	d.hasRed, d.hasBlue = hasRed, hasBlue
+	// v1.10.0：按 y1.y0.a() + .so LiveNote ctor 的完整规则算出每颗音符的 x0 / x1 / 折返 lane。
+	conv := demoBuildConv(notes, st)
+	verInt := demoVersion(st, notes)
+	plans := make([]demoPlan, len(notes))
 	order := make([]int, 0, len(notes))
 	for _, side := range []chart.Side{chart.SideRed, chart.SideBlue} {
 		order = order[:0]
@@ -493,46 +925,27 @@ func (a *App) buildDemo() *demoState {
 				order = append(order, i)
 			}
 		}
-		// 命中时刻标记（同侧去重升序）：转换器 y1.y0.a() 里 0x25b4–0x2648 的 v0 数组，
-		// 只用于算每个音符到最近命中时刻的距离（长按 bounces 随机的 ≥180ms 条件）。
-		marks := make([]float64, 0, len(order))
+		sort.SliceStable(order, func(x, y int) bool { // y0.i：每侧按 (hitTime, id) 升序
+			ha, hb := conv[order[x]].hit, conv[order[y]].hit
+			if ha != hb {
+				return ha < hb
+			}
+			return conv[order[x]].num < conv[order[y]].num
+		})
+		// 1P（红）先处理、2P（蓝）后处理，RNG 是同一个实例——顺序与 y0.i 一致。
+		demoPlanSide(notes, conv, order, verInt, d.two, side, rng, plans)
+	}
+	for _, side := range []chart.Side{chart.SideRed, chart.SideBlue} {
+		order = order[:0]
+		for i := range notes {
+			if notes[i].Side == side {
+				order = append(order, i)
+			}
+		}
 		for _, idx := range order {
-			marks = append(marks, notes[idx].Time)
-		}
-		sort.Float64s(marks)
-		if len(marks) > 1 {
-			k := 1
-			for i := 1; i < len(marks); i++ {
-				if marks[i] != marks[k-1] {
-					marks[k] = marks[i]
-					k++
-				}
-			}
-			marks = marks[:k]
-		}
-		gapAt := func(hit float64) float64 {
-			best := math.Inf(1)
-			pos := sort.SearchFloat64s(marks, hit)
-			if pos < len(marks) && marks[pos] == hit {
-				if pos > 0 {
-					best = math.Min(best, hit-marks[pos-1])
-				}
-				if pos+1 < len(marks) {
-					best = math.Min(best, marks[pos+1]-hit)
-				}
-				return best
-			}
-			if pos > 0 {
-				best = math.Min(best, hit-marks[pos-1])
-			}
-			if pos < len(marks) {
-				best = math.Min(best, marks[pos]-hit)
-			}
-			return best
-		}
-		for _, idx := range order { // 转换器按音符原始顺序遍历（与命中时间无关）
 			n := &notes[idx]
-			top := n.IsTop()
+			plan := plans[idx]
+			x0, x1, lane, top := plan.x0, plan.x1, plan.foldLane, plan.top
 			fly := flyDefault
 			if n.Fly != nil {
 				fly = *n.Fly
@@ -541,41 +954,8 @@ func (a *App) buildDemo() *demoState {
 				fly = 1
 			}
 			hit := n.Time
-
-			// 发射轨 x0 / 目标轨 x1 / 折返 lane —— 按 APK 内 y1.y0.a()（0x26c0–0x2b68）：
-			// 每个音符先掷一次「主轨中心」抽签（7 条等概率），再按音符类型决定：
-			//   TOP（固定轨）：spawnX = 0.5（正中起飞）、lane = 0 → 斜飞到自己那条 TOP 轨；
-			//   主轨普通：x0 = 抽中的主轨中心、lane = 0；
-			//   主轨长按：x0 同上；距最近命中时刻 ≥180ms 时 lane 随机 {−1,0,+1}；
-			//   slide（isVertical）：x0 = x1、lane = 0（垂直直落）。
-			pick := int(rng.next() % uint64(len(demoMainX)))
-			var x1, x0 float64
-			var lane int
-			if top {
-				li := demoClampInt(int(math.Round(n.Lane)), 0, len(demoTopX)-1)
-				x1 = demoTopX[li]
-				x0 = 0.5
-			} else {
-				li := demoClampInt(int(math.Round(n.Lane)), 0, len(demoMainX)-1)
-				x1 = demoMainX[li]
-				switch {
-				case n.Kind == chart.KindSlide:
-					x0 = x1
-				case n.Kind == chart.KindLong && gapAt(hit) >= 180:
-					x0 = demoMainX[pick]
-					switch demoClampInt(int(rng.float()*3), 0, 2) {
-					case 0:
-						lane = -1
-					case 1:
-						lane = 0
-					default:
-						lane = 1
-					}
-				default:
-					x0 = demoMainX[pick]
-				}
-			}
-
+			// x0（spawnX）/ x1（laneX）/ 折返 lane / top 已由 demoPlanSide 按 y1.y0.a() +
+			// .so LiveNote ctor 的完整规则统一算出（链组抽签缓存、纵向直落、override、bounces）。
 			asset, size := noteAsset(n, targets[n.ID])
 			switch {
 			case n.Kind == chart.KindLong:

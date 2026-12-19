@@ -381,7 +381,10 @@ func TestDemoTopPuckFromCenter(t *testing.T) {
 		t.Fatalf("未生成 TOP 对象")
 	}
 
-	// 三条 TOP 轨各自的角度：左轨中点 < 0.5、中轨直落 = 0.5、右轨 > 0.5
+	// 三条 TOP 轨各自的角度（v1.10.0，按 y0.a + .so ctor 推导）：
+	// 编辑器上排 Lane L → rbff target1=L → y0 lane=L+7 → JSON topLane=9−(L+7)=2−L
+	// → .so x1=topLaneCenters[2−L]。即上排在转换器里还做了一次左右镜像：
+	// 编辑器 Lane 0（左）→ 0.89（右）、Lane 1 → 0.5（直落）、Lane 2（右）→ 0.11（左）。
 	a.State.Notes = []chart.MNote{
 		{ID: "t0", Side: chart.SideRed, Lane: 0, Top: chart.Bool(true), Time: 3000, Kind: chart.KindNote},
 		{ID: "t1", Side: chart.SideRed, Lane: 1, Top: chart.Bool(true), Time: 3100, Kind: chart.KindNote},
@@ -392,14 +395,66 @@ func TestDemoTopPuckFromCenter(t *testing.T) {
 		t.Fatalf("应生成 3 个 TOP 对象: %d", len(d2.notes))
 	}
 	mid := make([]float64, 3)
+	wantX1 := []float64{demoTopX[2], demoTopX[1], demoTopX[0]}
 	for i, o := range d2.notes {
 		if !o.top || o.head.x0 != 0.5 {
 			t.Fatalf("TOP[%d] 应从正中起飞: %+v", i, o.head)
 		}
+		if math.Abs(o.head.x1-wantX1[i]) > 1e-12 {
+			t.Fatalf("TOP[%d] x1=%v want %v（转换器 topLane 镜像）", i, o.head.x1, wantX1[i])
+		}
 		mid[i], _ = o.head.posAtK(0.5)
 	}
-	if !(mid[0] < 0.5-1e-6 && math.Abs(mid[1]-0.5) < 1e-9 && mid[2] > 0.5+1e-6) {
-		t.Fatalf("TOP 三轨中点 x 应有左斜/直落/右斜: %v", mid)
+	if !(mid[0] > 0.5+1e-6 && math.Abs(mid[1]-0.5) < 1e-9 && mid[2] < 0.5-1e-6) {
+		t.Fatalf("TOP 三轨中点 x 应为 右斜/直落/左斜: %v", mid)
+	}
+}
+
+// TestDemoTwoPlayerTopMirror 2P 时 blue 方的上排落点：
+// .so LiveNote ctor 在 2P 引擎里（0x5a==1）先取 topLaneCenters[2−topLane] 再整体镜像 x→1−x；
+// 演示模式 blue 场地是 180° 翻转视口（屏幕 x = 1 − court），因此 court 值取 2−topLane 下标后，
+// 屏幕上 red 的 Lane L 与 blue 的 Lane L 处在同一对称位置。
+func TestDemoTwoPlayerTopMirror(t *testing.T) {
+	a := newFixTestApp(t)
+	a.State.Version = 14
+	a.State.Notes = []chart.MNote{
+		{ID: "r0", Side: chart.SideRed, Lane: 0, Top: chart.Bool(true), Time: 3000, Kind: chart.KindNote},
+		{ID: "r2", Side: chart.SideRed, Lane: 2, Top: chart.Bool(true), Time: 3400, Kind: chart.KindNote},
+		{ID: "b0", Side: chart.SideBlue, Lane: 0, Top: chart.Bool(true), Time: 3200, Kind: chart.KindNote},
+		{ID: "b2", Side: chart.SideBlue, Lane: 2, Top: chart.Bool(true), Time: 3600, Kind: chart.KindNote},
+	}
+	d := a.buildDemo()
+	if !d.two {
+		t.Fatalf("红蓝都有音符应 two=true")
+	}
+	type want struct {
+		side  chart.Side
+		hitT  float64
+		court float64 // newDemoTraj 收到的场地 x1
+	}
+	wants := []want{
+		{chart.SideRed, 3000, demoTopX[2]},  // red Lane 0 → court 0.89
+		{chart.SideRed, 3400, demoTopX[0]},  // red Lane 2 → court 0.11
+		{chart.SideBlue, 3200, demoTopX[0]}, // blue Lane 0 → court 0.11（镜像后再被翻转视口翻回屏幕 0.89）
+		{chart.SideBlue, 3600, demoTopX[2]}, // blue Lane 2 → court 0.89
+	}
+	for _, w := range wants {
+		found := false
+		for _, o := range d.notes {
+			if !o.top || o.side != w.side || o.hitT != w.hitT {
+				continue
+			}
+			found = true
+			if math.Abs(o.head.x1-w.court) > 1e-12 {
+				t.Fatalf("%s top@%v court x1=%v want %v", w.side, w.hitT, o.head.x1, w.court)
+			}
+			if o.head.x0 != 0.5 {
+				t.Fatalf("%s top@%v 无父应从正中起飞: x0=%v", w.side, w.hitT, o.head.x0)
+			}
+		}
+		if !found {
+			t.Fatalf("找不到 %s top@%v", w.side, w.hitT)
+		}
 	}
 }
 
@@ -433,22 +488,62 @@ func TestDemoCurveFromSo(t *testing.T) {
 	}
 }
 
-// TestDemoBouncesByKind 折返 lane（Chart JSON bounces）按转换器规则：
-//   - 主轨普通音符：永远 0（不折返），x0 = 某条主轨中心，x1 = 自己的轨中心；
-//   - 主轨长按：距最近命中时刻 ≥180ms → 随机 {−1,0,+1}；
-//   - slide：isVertical → x0 = x1、lane = 0。
+// TestDemoRngMulberry32 转换器的 w.a：32 位 Mulberry32（每步 state += 0x6D2B79F5）。
+// 期望值由独立参考实现（Python）算出，防止 Go 侧位运算写错。
+func TestDemoRngMulberry32(t *testing.T) {
+	want := map[uint32][]float64{
+		0:  {0.26642920868471265, 0.0003297457005828619, 0.2232720274478197},
+		1:  {0.6270739405881613, 0.002735721180215478, 0.5274470399599522},
+		7:  {0.011704753153026104, 0.06195825757458806, 0.97690763277933},
+		11: {0.5115870486479253, 0.5299464082345366, 0.6081185641232878},
+		99: {0.2604658124037087, 0.8048227655235678, 0.5408715349622071},
+	}
+	for seed, seq := range want {
+		r := &demoRng{s: seed}
+		for i, w := range seq {
+			if got := r.float(); math.Abs(got-w) > 1e-15 {
+				t.Fatalf("seed=%d 第%d个 float=%v want %v", seed, i, got, w)
+			}
+		}
+	}
+	// 全 [0,1) 且 pick(7) 只落 0..6
+	r := &demoRng{s: 12345}
+	for i := 0; i < 10000; i++ {
+		v := r.float()
+		if v < 0 || v >= 1 {
+			t.Fatalf("float 越界: %v", v)
+		}
+	}
+	r = &demoRng{s: 3}
+	for i := 0; i < 1000; i++ {
+		if p := r.pick(7); p < 0 || p > 6 {
+			t.Fatalf("pick(7)=%d", p)
+		}
+	}
+}
+
+// TestDemoBouncesByKind 折返 lane（Chart JSON bounces）—— y0.a 0x0aa5–0x0ada：
+// 仅当 name=="normal" && 不在链组 && (lane<0 || lane≥7) && gap≥180 && parentId≥0 才抽 {−1,+1,0}。
+// 由于上排音符的 name 是 "top"、"long" 的 name 是 "long"，实际只有随机轨（lane=−2）普通音符
+// 且有父（Links.To）+ 非链组 + 时间间隔 ≥180ms 时才会折返；长按永不折返。
 func TestDemoBouncesByKind(t *testing.T) {
 	a := newFixTestApp(t)
+	a.State.Version = 14
 	a.State.Notes = []chart.MNote{
-		{ID: "n1", Side: chart.SideRed, Lane: 0, Time: 1000, Kind: chart.KindNote},
-		{ID: "n2", Side: chart.SideRed, Lane: 3, Time: 1600, Kind: chart.KindNote},
-		{ID: "l1", Side: chart.SideRed, Lane: 6, Time: 2400, Kind: chart.KindLong, LongTime: chart.Num(300)},
-		{ID: "n3", Side: chart.SideRed, Lane: 5, Time: 3000, Kind: chart.KindNote},
-		{ID: "l3", Side: chart.SideRed, Lane: 1, Time: 3100, Kind: chart.KindLong, LongTime: chart.Num(300)}, // 距 3000 仅 100ms <180
+		{ID: "p1", Side: chart.SideRed, Lane: 0, Time: 1000, Kind: chart.KindNote},
+		{ID: "r1", Side: chart.SideRed, Lane: 2, Time: 2000, Kind: chart.KindNote, Random: chart.Bool(true)},
+		{ID: "r2", Side: chart.SideRed, Lane: 2, Time: 2400, Kind: chart.KindNote, Random: chart.Bool(true)},
+		{ID: "l1", Side: chart.SideRed, Lane: 5, Time: 3000, Kind: chart.KindLong, LongTime: chart.Num(300)},
+		{ID: "t1", Side: chart.SideRed, Lane: 1, Time: 4000, Kind: chart.KindNote, Top: chart.Bool(true)},
+	}
+	a.State.Links = []chart.Link{
+		{From: "p1", To: "r1"},
+		{From: "p1", To: "l1"},
+		{From: "p1", To: "t1"},
 	}
 	c, p := demoCurve, 1-2*demoCurve
 	sawBounce := false
-	for seed := 1; seed <= 40; seed++ {
+	for seed := 1; seed <= 60; seed++ {
 		a.State.RandSeed = seed
 		d := a.buildDemo()
 		if len(d.notes) != 5 {
@@ -457,23 +552,34 @@ func TestDemoBouncesByKind(t *testing.T) {
 		for _, o := range d.notes {
 			tr := o.head
 			uPlain := demoClamp01((tr.x1 - c) / p)
-			switch {
-			case o.kind == demoObjLong && o.hitT == 2400 && tr.x1 == demoMainX[6]:
-				// l1：前后最近命中时刻 1600/3000 → gap = 600 ≥180 → 可折返
-				if math.Abs(tr.u1-uPlain) > 1e-12 {
-					sawBounce = true
-					if math.Abs(tr.u1-(2-uPlain)) > 1e-12 && math.Abs(tr.u1-(-uPlain)) > 1e-12 {
-						t.Fatalf("长按 lane 只能是 −1/0/+1: u1=%v uPlain=%v", tr.u1, uPlain)
+			switch o.hitT {
+			case 2000: // r1：随机轨 + 有父 + gap=400 ≥180 → 可折返
+				if math.Abs(tr.u1-uPlain) <= 1e-12 {
+					continue
+				}
+				sawBounce = true
+				if math.Abs(tr.u1-(2-uPlain)) > 1e-12 && math.Abs(tr.u1-(-uPlain)) > 1e-12 {
+					t.Fatalf("bounces 只能是 −1/0/+1: u1=%v uPlain=%v", tr.u1, uPlain)
+				}
+				inMainR := false
+				for _, x := range demoMainX {
+					if math.Abs(tr.x0-x) < 1e-12 {
+						inMainR = true
 					}
 				}
-			case o.kind == demoObjLong && o.hitT == 3100:
-				// l3：距 3000 的命中时刻只有 100ms → gap < 180 → lane 必为 0
-				if math.Abs(tr.u1-uPlain) > 1e-12 {
-					t.Fatalf("密集处（gap=100ms）的长按不应折返: u1=%v want %v (seed %d)", tr.u1, uPlain, seed)
+				if !inMainR {
+					t.Fatalf("随机轨 x0=%v 应为抽签的主轨中心", tr.x0)
 				}
-			default:
+			case 3000: // l1：长按 → name="long" → 永不折返
 				if math.Abs(tr.u1-uPlain) > 1e-12 {
-					t.Fatalf("普通音符不应折返: kind=%v u1=%v want %v", o.kind, tr.u1, uPlain)
+					t.Fatalf("长按不应折返: u1=%v want %v (seed %d)", tr.u1, uPlain, seed)
+				}
+			case 4000: // t1：上排且是反射子音符（parentId≥0）→ 不再固定 x0=0.5，走抽签 draw
+				if math.Abs(tr.u1-uPlain) > 1e-12 {
+					t.Fatalf("上排不应折返: u1=%v want %v", tr.u1, uPlain)
+				}
+				if tr.x1 != demoTopX[1] { // 编辑器 Lane 1 → topLane 1 → 0.5
+					t.Fatalf("上排 L1 x1=%v want %v", tr.x1, demoTopX[1])
 				}
 				inMain := false
 				for _, x := range demoMainX {
@@ -482,16 +588,139 @@ func TestDemoBouncesByKind(t *testing.T) {
 					}
 				}
 				if !inMain {
-					t.Fatalf("主轨音符 x0=%v 应在某条主轨中心", tr.x0)
+					t.Fatalf("有父的上排音符 x0=%v 应为抽签的主轨中心（override 未命中时）", tr.x0)
 				}
-				if tr.yEnd != 1.0 {
-					t.Fatalf("主轨音符 yEnd=%v want 1.0", tr.yEnd)
+			default: // p1、r2（r2 随机轨但无父）
+				if math.Abs(tr.u1-uPlain) > 1e-12 {
+					t.Fatalf("不应折返: hitT=%v u1=%v want %v", o.hitT, tr.u1, uPlain)
 				}
 			}
 		}
 	}
 	if !sawBounce {
-		t.Fatalf("长按在 40 个种子下都没抽到折返 lane")
+		t.Fatalf("随机轨有父音符在 60 个种子下都没抽到折返 lane")
+	}
+}
+
+// TestDemoChainGroupSharedDraw 链组（y0.a 分组 + cache）：
+// 同一条链、同一轨上的音符属于一个组，组内抽签只掷一次（cache[gid]），x0 相同；
+// 且 gid>0 时 bounces 恒为 0（不折返）。
+func TestDemoChainGroupSharedDraw(t *testing.T) {
+	a := newFixTestApp(t)
+	a.State.Version = 14
+	a.State.Notes = []chart.MNote{
+		{ID: "c1", Side: chart.SideRed, Lane: 2, Time: 1000, Kind: chart.KindNote},
+		{ID: "c2", Side: chart.SideRed, Lane: 2, Time: 1800, Kind: chart.KindNote},
+		{ID: "c3", Side: chart.SideRed, Lane: 2, Time: 2600, Kind: chart.KindNote},
+		{ID: "x1", Side: chart.SideRed, Lane: 1, Time: 3400, Kind: chart.KindNote},
+	}
+	a.State.Chains = [][]string{{"c1", "c2", "c3"}}
+	differs := false
+	for seed := 1; seed <= 20; seed++ {
+		a.State.RandSeed = seed
+		d := a.buildDemo()
+		var gx [3]float64
+		gi := 0
+		for _, o := range d.notes {
+			if o.hitT == 3400 {
+				// x1 独立音符不应记录
+				continue
+			}
+			gx[gi] = o.head.x0
+			gi++
+			if o.head.x1 != demoMainX[2] {
+				t.Fatalf("链组音符 x1=%v want %v", o.head.x1, demoMainX[2])
+			}
+		}
+		if gi != 3 {
+			t.Fatalf("链组音符数=%d want 3", gi)
+		}
+		if gx[0] != gx[1] || gx[1] != gx[2] {
+			t.Fatalf("链组内 x0 应共用同一次抽签: %v", gx)
+		}
+		inMain := false
+		for _, x := range demoMainX {
+			if x == gx[0] {
+				inMain = true
+			}
+		}
+		if !inMain {
+			t.Fatalf("链组 x0=%v 应在主轨中心表", gx[0])
+		}
+		if seed > 1 {
+			// 跨种子不要求必异，但至少出现过一次变化
+		}
+		if gx[0] != demoMainX[0] && gx[0] != demoMainX[6] {
+			differs = true
+		}
+	}
+	if !differs {
+		t.Logf("提示：链组抽签恰好总落在两端（仍合法）")
+	}
+}
+
+// TestDemoVoVertical 纵向直落（y0.l）：version ≥13、非上排、0≤lane<7、Vo=true → isVertical，
+// spawnX = laneX（直落）。同谱面去掉 Vo 则 x0 为抽签值（x0 与 x1 不强制相等）。
+func TestDemoVoVertical(t *testing.T) {
+	notes := []chart.MNote{
+		{ID: "v1", Side: chart.SideRed, Lane: 1, Time: 1000, Kind: chart.KindNote, Vo: chart.Bool(true)},
+		{ID: "v2", Side: chart.SideRed, Lane: 4, Time: 2000, Kind: chart.KindNote, Vo: chart.Bool(true)},
+	}
+	for seed := 1; seed <= 5; seed++ {
+		a := newFixTestApp(t)
+		a.State.Version = 14
+		a.State.Notes = notes
+		a.State.RandSeed = seed
+		d := a.buildDemo()
+		for _, o := range d.notes {
+			if o.head.x0 != o.head.x1 || o.head.u0 != o.head.u1 {
+				t.Fatalf("Vo 音符应纵向直落: x0=%v x1=%v u0=%v u1=%v", o.head.x0, o.head.x1, o.head.u0, o.head.u1)
+			}
+		}
+	}
+	// version ≤12：不纵向（y0.l 要求 version≥13）
+	a := newFixTestApp(t)
+	a.State.Version = 12
+	a.State.Notes = []chart.MNote{
+		{ID: "v1", Side: chart.SideRed, Lane: 1, Time: 1000, Kind: chart.KindNote, Vo: chart.Bool(true)},
+	}
+	a.State.RandSeed = 5
+	// 注意：EncodeRbff 会把 version<12 抬到 13；12 保持 12。
+	d := a.buildDemo()
+	o := d.notes[0]
+	if o.head.x0 == o.head.x1 && o.head.u0 == o.head.u1 {
+		// 允许偶然抽到同轨，但此 seed 下按 Mulberry32 应不同；再换几个 seed 兜底
+		same := true
+		for seed := 1; seed <= 20; seed++ {
+			a.State.RandSeed = seed
+			dd := a.buildDemo()
+			if dd.notes[0].head.x0 != dd.notes[0].head.x1 {
+				same = false
+				break
+			}
+		}
+		if same {
+			t.Fatalf("version=12 时 Vo 不应纵向直落")
+		}
+	}
+}
+
+// TestDemoRandomFallback 随机轨（y0 lane=−2）：随机布局分配段落（0x043b–0x08f8）尚未复刻，
+// 演示模式暂按编辑轨道落点（demoMainX[clamp(Lane)]）、不折返，属已知差异。
+func TestDemoRandomFallback(t *testing.T) {
+	a := newFixTestApp(t)
+	a.State.Version = 14
+	a.State.Notes = []chart.MNote{
+		{ID: "q1", Side: chart.SideRed, Lane: 3, Time: 1000, Kind: chart.KindNote, Random: chart.Bool(true)},
+	}
+	a.State.RandSeed = 4
+	d := a.buildDemo()
+	o := d.notes[0]
+	if o.head.x1 != demoMainX[3] {
+		t.Fatalf("随机轨回退落点 x1=%v want %v", o.head.x1, demoMainX[3])
+	}
+	if math.Abs(o.head.u1-demoClamp01((o.head.x1-demoCurve)/(1-2*demoCurve))) > 1e-12 {
+		t.Fatalf("随机轨无父不应折返")
 	}
 }
 
