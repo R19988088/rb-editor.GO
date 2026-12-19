@@ -1,0 +1,1612 @@
+package ui
+
+import (
+	"math"
+	"sort"
+	"strconv"
+	"time"
+
+	"rbeditor/internal/chart"
+	"rbeditor/internal/render"
+	"rbeditor/internal/win32"
+)
+
+// ── 游戏演示模式（自动演奏）────────────────────────────────────────────────
+//
+// 右下角悬浮按钮进入：全窗口切换为「游戏场地」视图，按谱面时间自动跑完整首曲子——
+// 音符沿原版 ReflecBeatNext 的折返轨迹（FoldedFlight）飞向判定线，到点自动命中并
+// 结算连击，同时复用编辑器音频引擎播放 BGM 与打击音（有音频时以引擎时钟为准，
+// 没有音频时退回墙钟）。空格 暂停/继续，R 重播，Esc 或右上角按钮返回编辑器。
+//
+// 轨迹公式来自对 ReflecBeatNext v1.2.0 libandroid_platform.so 的反推
+// （见仓库根目录《轨道算法-反推-v1.2.0.md》§4 / §6 / §7 / §10）：
+//
+//	x = C + (1-2C)·fold(u0 + (u1-u0)·k)
+//	y = yStart + (yEnd-yStart)·k
+//	k = (t - start) / (hit - start)，start = hit - fly
+//
+// v1.9.0 按 .so 与 APK 内 y1.y0.a()（rbff → Chart JSON 转换器）继续反推后改正的「角度」：
+//   - 折返墙内缩 C 不是常数：JudgeEngine ctor 按设置取三档线性系数（见 demoCurveFor）；
+//   - TOP（绿球，kind=2）：spawnX = 0.5（正中起飞）、lane = 0、x1 = topLaneCenters[topLane]，
+//     落点是上排 yEnd = 1 − 199/722 —— 斜着飞向自己的 TOP 轨；
+//   - 主轨普通音符：bounces = 0（不折返），x0 = 随机一条主轨中心，x1 = 自己的轨中心；
+//   - 主轨长按：与前后最近命中时刻差 ≥180ms 时 bounces 随机取 {−1,0,+1}，否则 0；
+//   - slide（C0 kind 2..4）：isVertical → spawnX = laneX、lane = 0，垂直直落。
+//
+// 场地坐标 → 屏幕像素 一并照 rbcore::Viewport 复刻（makeViewport / courtToScreen）：
+//
+//	unit    = min(W/640, H/1024)            （FullScreen，无系统栏内缩，速度 1x）
+//	boxW    = unit·640，boxH = H            （宽屏时场地居中留黑，竖屏铺满）
+//	runway  = 1024 − 302 = 722              （stageRunwayUnits）
+//	屏幕 x  = boxLeft + court.x · boxW
+//	屏幕 y  = boxBottom − unit·(laserInset + runway) + court.y · unit·runway   （laserInset = 151）
+//
+// 即 court.y=1 是主判定线（在 box 底边上方 151·unit 的「laser」触控带之上），
+// court.y=0.137 起飞、向 y 增大方向（屏幕下方）飞行；TOP 音符终点 y = 1 − 199/722。
+// 2P（红蓝双侧都有音符）时上下分屏：1P 红在下（正向），2P 蓝在上（整体 180° 镜像：
+// 判定线在顶边、音符朝上飞）；绿球（TOP）从正中（spawnX = 0.5）斜飞到自己的 TOP 轨。
+
+const (
+	demoH       = 722.0             // stageRunwayUnits：速度 1.0 → 1024 − 302
+	demoYStart  = 99.0 / demoH      // 起飞点 y ≈ 0.1371
+	demoYEndTop = 1.0 - 199.0/demoH // 上排音符终点 y ≈ 0.7244
+	demoLaneW   = 7.0 / 54.0        // 主轨宽度（归一化；相邻中心距同为 7/54）
+
+	demoRefW      = 640.0  // Viewport 参考宽（court 单位）
+	demoRefH      = 1024.0 // Viewport 参考高（court 单位）
+	demoRunwayRaw = 1024.0
+	demoLaserRaw  = 151.0 // effectivePlayerLaserInset：FullScreen 且无 offset 时恒为 151
+	demoLaserMin  = 151.0
+
+	// demoCurveMode / demoCurveV：JudgeEngine ctor 里 curve 取自设置（this+0x2c 档位、
+	// this+0x68 数值 v，范围 420..720 —— engine+0xd18 的初值就是 420）。应用实际传值未坐实，
+	// 这里取默认值档位 0、v=420（三档公式都已实现，见 demoCurveFor）。
+	demoCurveMode = 0
+	demoCurveV    = 420.0
+)
+
+// FoldedFlight 的折返墙内缩 C（JudgeEngine ctor，decompiled 59658–59713）：
+//
+//	t = clamp01((v − 420) / 300)
+//	mode 0: max(0.040625, 0.057432432432432436 − 0.016807432432432434·t)
+//	mode 1: max(0.0484375, 0.06756756756756757 − 0.01913006756756757·t)
+//	mode 2: max(0.05625,  0.08108108108108109 − 0.024831081081081084·t)
+//
+// t == 1 时直接取各档下限（.rodata 0x23d18 / 0x240d0 / 0x23df0 / 0x23dd8 / 0x23f60 /
+// 0x23d58 / 0x23fd0 / 0x23d48 / 0x24020 的原始 double）。
+var (
+	demoCurveFloor  = [3]float64{0.040625, 0.0484375, 0.05625}
+	demoCurveSlope  = [3]float64{-0.016807432432432434, -0.01913006756756757, -0.024831081081081084}
+	demoCurveAtZero = [3]float64{0.057432432432432436, 0.06756756756756757, 0.08108108108108109}
+	demoCurve       = demoCurveFor(demoCurveMode, demoCurveV)
+)
+
+func demoCurveFor(mode int, v float64) float64 {
+	if mode < 0 || mode > 2 {
+		mode = 0
+	}
+	t := demoClamp01((v - 420.0) / 300.0)
+	if t == 1.0 {
+		return demoCurveFloor[mode]
+	}
+	c := demoCurveAtZero[mode] + demoCurveSlope[mode]*t
+	if c < demoCurveFloor[mode] {
+		c = demoCurveFloor[mode]
+	}
+	return c
+}
+
+// demoCourtView 是单侧场地的 Viewport（court 坐标 → 屏幕像素）。
+// 屏幕坐标 = (x0 + court.x·dx, y0 + court.y·dy)；dx/dy 为负即 180° 镜像（2P 上方场）。
+type demoCourtView struct {
+	side                   chart.Side
+	flipped                bool
+	boxL, boxT, boxR, boxB float32 // 视口 box（屏幕像素）
+	unit                   float64
+	x0, y0                 float64
+	dx, dy                 float64
+}
+
+// makeDemoCourtView 复刻 rbcore::makeViewport(mode=FullScreen, W=w, H=h, insets=0,
+// container 默认值, speed=1, !special, offset=0)：返回一块 w×h 区域内的场地映射。
+func makeDemoCourtView(side chart.Side, areaX, areaY, w, h float32, flipped bool) demoCourtView {
+	v := demoCourtView{side: side, flipped: flipped}
+	if w <= 0 || h <= 0 {
+		return v
+	}
+	unit := math.Min(float64(w)/demoRefW, float64(h)/demoRefH)
+	if unit <= 0 {
+		return v
+	}
+	boxW := unit * demoRefW
+	boxH := math.Max(float64(h), unit*demoRefH)
+	// makeViewport：refH = max(H/unit, 1024) → boxH = max(H, 1024·unit)；H 不足时 box 垂直居中。
+	boxL := float64(areaX) + (float64(w)-boxW)*0.5
+	boxT := float64(areaY) + (float64(h)-boxH)*0.5
+	boxR, boxB := boxL+boxW, boxT+boxH
+
+	// effectivePlayerLaserInset(refH, false, offset=0)：min(max(0.5·refH − 310, 151), 151) = 151。
+	refH := boxH / unit
+	laser := math.Max(0.5*refH-310.0, demoLaserMin)
+	if laser > demoLaserRaw {
+		laser = demoLaserRaw
+	}
+	runway := demoRunwayRaw - 302.0 // 722
+
+	v.boxL, v.boxT, v.boxR, v.boxB = float32(boxL), float32(boxT), float32(boxR), float32(boxB)
+	v.unit = unit
+	if flipped {
+		// 180° 旋转：court.x=0 在 box 右缘，court.y=0 在下方、y=1 判定线贴近 box 顶边。
+		v.x0, v.dx = boxR, -boxW
+		v.y0, v.dy = boxT+unit*(laser+runway), -unit*runway
+	} else {
+		v.x0, v.dx = boxL, boxW
+		v.y0, v.dy = boxB-unit*(laser+runway), unit*runway
+	}
+	return v
+}
+
+// pt 把 court 坐标换算成屏幕像素。
+func (v demoCourtView) pt(cx, cy float64) (float32, float32) {
+	return float32(v.x0 + cx*v.dx), float32(v.y0 + cy*v.dy)
+}
+
+func (v demoCourtView) xAt(cx float64) float32 { return float32(v.x0 + cx*v.dx) }
+
+func (v demoCourtView) lineY(cy float64) float32 { return float32(v.y0 + cy*v.dy) }
+
+// runX 是 court x ∈ [0,1] 的屏幕宽度（像素）。
+func (v demoCourtView) runX() float32 {
+	d := v.dx
+	if d < 0 {
+		d = -d
+	}
+	return float32(d)
+}
+
+// runY 是 court y ∈ [0,1] 的屏幕高度（像素）。
+func (v demoCourtView) runY() float32 {
+	d := v.dy
+	if d < 0 {
+		d = -d
+	}
+	return float32(d)
+}
+
+func (v demoCourtView) valid() bool { return v.boxR > v.boxL && v.runX() > 1 }
+
+var (
+	// 7 条主轨中心：(6 + 7k) / 54
+	demoMainX = [7]float64{6.0 / 54, 13.0 / 54, 20.0 / 54, 27.0 / 54, 34.0 / 54, 41.0 / 54, 48.0 / 54}
+	// 3 条 TOP 轨中心：0.11 / 0.5 / 0.89
+	demoTopX = [3]float64{0.11, 0.5, 0.89}
+)
+
+// 右下角「游戏演示」悬浮按钮（编辑器界面）。
+const (
+	demoBtnW    float32 = 126
+	demoBtnH    float32 = 42
+	demoBtnOffX float32 = 18
+	demoBtnOffY float32 = 18
+	demoFabLift float32 = demoBtnH + 12 // 提示条（toast）上移量，避开悬浮按钮
+)
+
+func (a *App) demoButtonRect(c *canvas) uiRect {
+	return uiRect{
+		L: c.w - demoBtnOffX - demoBtnW, T: c.h - demoBtnOffY - demoBtnH,
+		R: c.w - demoBtnOffX, B: c.h - demoBtnOffY,
+	}
+}
+
+// demoButtonHit 命中测试右下角「游戏演示」按钮（与 drawDemoButton 共用几何）。
+func (a *App) demoButtonHit(x, y float32) bool {
+	if a.r == nil {
+		return false
+	}
+	return a.demoButtonRect(newCanvas(a, a.r)).contains(x, y)
+}
+
+// drawDemoButton 绘制编辑器右下角的悬浮按钮（红 → 橙 → 金渐变胶囊 + 播放三角）。
+func (a *App) drawDemoButton(c *canvas) {
+	r := a.demoButtonRect(c)
+	x, y, w, h := r.L, r.T, r.w(), r.h()
+	const rad float32 = 21
+	// 投影
+	for i := 3; i >= 1; i-- {
+		e := float32(i) * 2.5
+		dy := float32(i) * 2
+		c.r.FillRoundedRect(render.Rect{L: x - e, T: y + dy, R: x + w + e, B: y + h + dy + e*0.5}, rad+e, rad+e,
+			render.Color{R: 0, G: 0, B: 0, A: 0.09})
+	}
+	// 渐变底
+	stops := []render.Stop{
+		{Pos: 0, Color: render.Hex(0xff3d5f)},
+		{Pos: 0.52, Color: render.Hex(0xff7f4a)},
+		{Pos: 1, Color: render.Hex(0xffc451)},
+	}
+	if a.demoBtnHover {
+		stops = []render.Stop{
+			{Pos: 0, Color: render.Hex(0xff5d7c)},
+			{Pos: 0.52, Color: render.Hex(0xff9a6b)},
+			{Pos: 1, Color: render.Hex(0xffd87c)},
+		}
+	}
+	c.angleGrad(x, y, w, h, rad, 115, stops...)
+	// 高光描边
+	c.r.FillRoundedRing(c.snapRect(x, y, w, h), rad, rad, c.bw, rgba(255, 240, 215, 0.50))
+	// 内容：▶ 游戏演示（整体水平居中）
+	st := c.textStyle(13.5, 700, render.Hex(0xfffaf2))
+	tw := c.measure("游戏演示", st)
+	const iconW float32 = 11
+	const gap float32 = 8
+	startX := x + (w-(iconW+gap+tw))/2
+	tri := c.r.NewPath()
+	tri.MoveTo(startX, y+h/2-7)
+	tri.LineTo(startX+iconW, y+h/2)
+	tri.LineTo(startX, y+h/2+7)
+	tri.ClosePath()
+	tri.Fill(render.Hex(0xfffaf2))
+	st.VAlign = 1
+	c.textLeft("游戏演示", startX+iconW+gap, y, h, st)
+}
+
+// ── 演示状态 ────────────────────────────────────────────────────────────────
+
+type demoPhase int
+
+const (
+	demoPlaying demoPhase = iota
+	demoPaused
+	demoFinished
+)
+
+const demoFxLife = 0.46 // 命中特效时长（秒，动画时钟）
+
+type demoObjKind int
+
+const (
+	demoObjNote demoObjKind = iota
+	demoObjLong
+	demoObjSlide
+)
+
+// demoTraj 是一条 FoldedFlight 轨迹（归一化场地坐标：x/y ∈ [0,1]，y 向下）。
+type demoTraj struct {
+	x0, x1     float64
+	yEnd       float64
+	c, p       float64 // C 与 P = 1 − 2C
+	u0, u1     float64 // 展开坐标（u1 已含镜像 + lane）
+	start, hit float64 // 起飞 / 命中时间（谱面 ms）
+}
+
+// demoNode 是 slide 路径节点（归一化 x + 命中时间）。
+type demoNode struct {
+	x, t float64
+}
+
+// demoObj 是一个演示音符（普通 / 长按 / slide 头）。
+type demoObj struct {
+	kind   demoObjKind
+	side   chart.Side
+	top    bool
+	sim    bool
+	asset  string  // 音符贴图名（parts/*）
+	size   float32 // 贴图基准尺寸（36 / 34）
+	head   demoTraj
+	hitT   float64
+	endT   float64 // 长按尾 / slide 末节点时间
+	longMs float64
+	nodes  []demoNode // slide 路径（含头）
+	hx, hy float64    // 头部命中点（归一化）
+}
+
+// demoHitEv 是一次自动命中（连击 +1、出特效）。
+type demoHitEv struct {
+	t, x, y float64
+	side    chart.Side
+	gold    bool // 上排 / slide → 金色特效
+	small   bool // 长按尾 / slide 中间节点 → 小特效、不弹 JUST
+}
+
+// demoFx 是一次命中特效（按动画时钟 animT 播放）。
+type demoFx struct {
+	t0    float64
+	x, y  float64
+	side  chart.Side
+	gold  bool
+	small bool
+}
+
+type demoState struct {
+	active  bool
+	phase   demoPhase
+	title   string
+	diff    string
+	two     bool // 红蓝两侧都有音符 → 2P 同屏（上 2P 蓝 / 下 1P 红，上下分屏）
+	hasRed  bool // 至少有一颗红（1P）音符
+	hasBlue bool // 至少有一颗蓝（2P）音符
+
+	startMS  float64 // 演示起点（谱面时间 ms）
+	endMS    float64 // 演示结束时间
+	now      float64 // 当前谱面时间（ms）
+	savedNow float64 // 进入前的编辑器播放头（退出时还原）
+
+	useEngine bool // 时间由音频引擎驱动（有音频且起播成功）
+	lastTick  time.Time
+	animT     float64 // 动画时钟（秒；暂停时不前进）
+
+	notes  []demoObj
+	hits   []demoHitEv
+	hitIdx int
+	fx     []demoFx
+
+	combo       int
+	maxCombo    int
+	noteCount   int
+	lastHitAnim float64
+
+	hoverPause, hoverExit, hoverReplay, hoverBack bool
+}
+
+// demoRng 是 SplitMix64（与 .so 内联实现一致，§7.1）。
+type demoRng struct{ s uint64 }
+
+func (r *demoRng) next() uint64 {
+	r.s += 0x9E3779B97F4A7C15
+	z := r.s
+	z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9
+	z = (z ^ (z >> 27)) * 0x94D049BB133111EB
+	return z ^ (z >> 31)
+}
+
+// float 返回 [0,1) 均匀小数（取高 53 位），对应转换器里 rng.nextDouble()。
+func (r *demoRng) float() float64 {
+	return float64(r.next()>>11) / (1 << 53)
+}
+
+func demoFold(u float64) float64 {
+	a := math.Abs(u - math.Trunc(u*0.5)*2.0)
+	if a > 1.0 {
+		return 2.0 - a
+	}
+	return a
+}
+
+func demoClamp(v, lo, hi float64) float64 {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+func demoClamp01(v float64) float64 { return demoClamp(v, 0, 1) }
+
+func demoClamp01F(v float32) float32 {
+	if v < 0 {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
+}
+
+func demoClampInt(v, lo, hi int) int {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+// newDemoTraj 对应 FoldedFlight 构造（§4.3）。
+func newDemoTraj(x0, x1 float64, lane int, top bool, start, hit float64) demoTraj {
+	c := demoCurve
+	p := 1 - 2*c
+	u0 := demoClamp01((x0 - c) / p)
+	u1 := demoClamp01((x1 - c) / p)
+	if lane&1 != 0 {
+		u1 = 1 - u1
+	}
+	u1 += float64(lane)
+	yEnd := 1.0
+	if top {
+		yEnd = demoYEndTop
+	}
+	return demoTraj{x0: x0, x1: x1, yEnd: yEnd, c: c, p: p, u0: u0, u1: u1, start: start, hit: hit}
+}
+
+// posAtK 是展开进度 k 处的位置（unclampedPositionAt，§4.4；k 越界夹到端点）。
+func (t *demoTraj) posAtK(k float64) (x, y float64) {
+	if k <= 0 {
+		return demoClamp(t.x0, t.c, 1-t.c), demoYStart
+	}
+	if k >= 1 || t.hit <= t.start {
+		return demoClamp(t.x1, t.c, 1-t.c), t.yEnd
+	}
+	u := t.u0 + (t.u1-t.u0)*k
+	return t.c + t.p*demoFold(u), demoYStart + (t.yEnd-demoYStart)*k
+}
+
+// kAt 返回时间 t 对应的展开进度（可 <0 或 >1）。
+func (t *demoTraj) kAt(now float64) float64 {
+	if t.hit <= t.start {
+		return 1
+	}
+	return (now - t.start) / (t.hit - t.start)
+}
+
+// posAt 返回谱面时间 now 时的归一化位置。
+func (t *demoTraj) posAt(now float64) (x, y float64) {
+	return t.posAtK(t.kAt(now))
+}
+
+// ── 组装演示数据 ────────────────────────────────────────────────────────────
+
+// buildDemo 把当前难度的谱面换算成演示对象与命中事件表。
+func (a *App) buildDemo() *demoState {
+	st := &a.State
+	d := &demoState{
+		active:      true,
+		phase:       demoPlaying,
+		title:       st.SongTitle,
+		diff:        string(st.Difficulty),
+		lastTick:    time.Now(),
+		lastHitAnim: -10,
+	}
+	if d.title == "" {
+		d.title = "未命名谱面"
+	}
+	flyDefault := st.FlyTime
+	if flyDefault <= 0 {
+		flyDefault = 2400
+	}
+	rng := &demoRng{s: uint64(st.RandSeed)}
+	notes := st.Notes
+	// 反射目标（links 的 to 端点）用 target 贴图（noteAsset isTarget）。
+	targets := make(map[string]bool, len(st.Links))
+	for _, lk := range st.Links {
+		targets[lk.To] = true
+	}
+	// 双人（红蓝两侧都有音符）→ 2P 同屏上下分屏。
+	hasRed, hasBlue := false, false
+	for i := range notes {
+		switch notes[i].Side {
+		case chart.SideBlue:
+			hasBlue = true
+		default:
+			hasRed = true
+		}
+	}
+	d.two = hasRed && hasBlue
+	d.hasRed, d.hasBlue = hasRed, hasBlue
+	order := make([]int, 0, len(notes))
+	for _, side := range []chart.Side{chart.SideRed, chart.SideBlue} {
+		order = order[:0]
+		for i := range notes {
+			if notes[i].Side == side {
+				order = append(order, i)
+			}
+		}
+		// 命中时刻标记（同侧去重升序）：转换器 y1.y0.a() 里 0x25b4–0x2648 的 v0 数组，
+		// 只用于算每个音符到最近命中时刻的距离（长按 bounces 随机的 ≥180ms 条件）。
+		marks := make([]float64, 0, len(order))
+		for _, idx := range order {
+			marks = append(marks, notes[idx].Time)
+		}
+		sort.Float64s(marks)
+		if len(marks) > 1 {
+			k := 1
+			for i := 1; i < len(marks); i++ {
+				if marks[i] != marks[k-1] {
+					marks[k] = marks[i]
+					k++
+				}
+			}
+			marks = marks[:k]
+		}
+		gapAt := func(hit float64) float64 {
+			best := math.Inf(1)
+			pos := sort.SearchFloat64s(marks, hit)
+			if pos < len(marks) && marks[pos] == hit {
+				if pos > 0 {
+					best = math.Min(best, hit-marks[pos-1])
+				}
+				if pos+1 < len(marks) {
+					best = math.Min(best, marks[pos+1]-hit)
+				}
+				return best
+			}
+			if pos > 0 {
+				best = math.Min(best, hit-marks[pos-1])
+			}
+			if pos < len(marks) {
+				best = math.Min(best, marks[pos]-hit)
+			}
+			return best
+		}
+		for _, idx := range order { // 转换器按音符原始顺序遍历（与命中时间无关）
+			n := &notes[idx]
+			top := n.IsTop()
+			fly := flyDefault
+			if n.Fly != nil {
+				fly = *n.Fly
+			}
+			if fly < 1 {
+				fly = 1
+			}
+			hit := n.Time
+
+			// 发射轨 x0 / 目标轨 x1 / 折返 lane —— 按 APK 内 y1.y0.a()（0x26c0–0x2b68）：
+			// 每个音符先掷一次「主轨中心」抽签（7 条等概率），再按音符类型决定：
+			//   TOP（固定轨）：spawnX = 0.5（正中起飞）、lane = 0 → 斜飞到自己那条 TOP 轨；
+			//   主轨普通：x0 = 抽中的主轨中心、lane = 0；
+			//   主轨长按：x0 同上；距最近命中时刻 ≥180ms 时 lane 随机 {−1,0,+1}；
+			//   slide（isVertical）：x0 = x1、lane = 0（垂直直落）。
+			pick := int(rng.next() % uint64(len(demoMainX)))
+			var x1, x0 float64
+			var lane int
+			if top {
+				li := demoClampInt(int(math.Round(n.Lane)), 0, len(demoTopX)-1)
+				x1 = demoTopX[li]
+				x0 = 0.5
+			} else {
+				li := demoClampInt(int(math.Round(n.Lane)), 0, len(demoMainX)-1)
+				x1 = demoMainX[li]
+				switch {
+				case n.Kind == chart.KindSlide:
+					x0 = x1
+				case n.Kind == chart.KindLong && gapAt(hit) >= 180:
+					x0 = demoMainX[pick]
+					switch demoClampInt(int(rng.float()*3), 0, 2) {
+					case 0:
+						lane = -1
+					case 1:
+						lane = 0
+					default:
+						lane = 1
+					}
+				default:
+					x0 = demoMainX[pick]
+				}
+			}
+
+			asset, size := noteAsset(n, targets[n.ID])
+			switch {
+			case n.Kind == chart.KindLong:
+				longMs := n.GetLongTime()
+				if longMs < 0 {
+					longMs = 0
+				}
+				tr := newDemoTraj(x0, x1, lane, top, hit-fly, hit)
+				hx := demoClamp(x1, tr.c, 1-tr.c)
+				d.notes = append(d.notes, demoObj{
+					kind: demoObjLong, side: side, top: top, sim: n.IsSim(), asset: asset, size: size,
+					head: tr, hitT: hit, endT: hit + longMs, longMs: longMs, hx: hx, hy: tr.yEnd,
+				})
+				d.hits = append(d.hits, demoHitEv{t: hit, x: hx, y: tr.yEnd, side: side, gold: top})
+				if longMs >= 1 {
+					d.hits = append(d.hits, demoHitEv{t: hit + longMs, x: hx, y: tr.yEnd, side: side, gold: top, small: true})
+				}
+			case n.Kind == chart.KindSlide && len(n.SlidePath) >= 2:
+				headLane := demoClampInt(int(math.Round(n.Lane)), 0, len(demoMainX)-1)
+				hx := demoMainX[headLane]
+				tr := newDemoTraj(x0, hx, lane, false, hit-fly, hit)
+				nodes := []demoNode{{x: hx, t: hit}}
+				last := hit
+				for k := 1; k < len(n.SlidePath); k++ {
+					p := n.SlidePath[k]
+					li := demoClampInt(int(math.Round(p.Lane)), 0, len(demoMainX)-1)
+					tk := math.Max(p.Time, last+1)
+					nodes = append(nodes, demoNode{x: demoMainX[li], t: tk})
+					last = tk
+				}
+				d.notes = append(d.notes, demoObj{
+					kind: demoObjSlide, side: side, sim: n.IsSim(), asset: asset, size: size,
+					head: tr, hitT: hit, endT: last, nodes: nodes, hx: hx, hy: 1.0,
+				})
+				for k, nd := range nodes {
+					d.hits = append(d.hits, demoHitEv{t: nd.t, x: nd.x, y: 1.0, side: side, gold: true, small: k > 0})
+				}
+			default:
+				tr := newDemoTraj(x0, x1, lane, top, hit-fly, hit)
+				hx := demoClamp(x1, tr.c, 1-tr.c)
+				d.notes = append(d.notes, demoObj{
+					kind: demoObjNote, side: side, top: top, sim: n.IsSim(), asset: asset, size: size,
+					head: tr, hitT: hit, endT: hit, hx: hx, hy: tr.yEnd,
+				})
+				d.hits = append(d.hits, demoHitEv{t: hit, x: hx, y: tr.yEnd, side: side, gold: top})
+			}
+		}
+	}
+
+	sort.SliceStable(d.hits, func(i, j int) bool { return d.hits[i].t < d.hits[j].t })
+
+	// 起点 = 最早起飞时刻（不早于 0）；终点 = 最后一个命中 + 1.5s 收尾
+	minStart := math.Inf(1)
+	for i := range d.notes {
+		if s := d.notes[i].head.start; s < minStart {
+			minStart = s
+		}
+	}
+	if math.IsInf(minStart, 1) || minStart < 0 {
+		minStart = 0
+	}
+	d.startMS = minStart
+	lastT := d.startMS
+	if len(d.hits) > 0 {
+		lastT = d.hits[len(d.hits)-1].t
+	}
+	d.endMS = lastT + 1500
+	if d.endMS < d.startMS+1000 {
+		d.endMS = d.startMS + 1000
+	}
+	if st.HasAudio && st.Duration > lastT+300 && d.endMS > st.Duration {
+		d.endMS = st.Duration
+	}
+	d.noteCount = len(d.hits)
+	d.now = d.startMS
+	return d
+}
+
+// ── 进入 / 退出 / 重播 / 暂停 ──────────────────────────────────────────────
+
+// enterDemo 由右下角「游戏演示」按钮触发：切到游戏演示模式并自动开始演奏。
+func (a *App) enterDemo() {
+	if a.r == nil || (a.demo != nil && a.demo.active) {
+		return
+	}
+	if len(a.State.Notes) == 0 {
+		a.showToast("当前难度没有音符，无法演示", false)
+		return
+	}
+	a.rpCommitFocus()
+	a.speedDenOpen = false
+	a.menuOpen = -1
+	a.menuHoverItm = -1
+	a.mouseInField = false
+	a.hoverTip = ""
+	a.demoBtnHover = false
+	a.seeking = false
+	a.volDrag = 0
+
+	d := a.buildDemo()
+	d.savedNow = a.State.Now
+
+	if a.engine != nil {
+		if a.engine.State().Playing {
+			a.engine.Pause()
+		}
+		a.State.Playing = false
+		// 演示固定 1x 速度；其余（音量 / 延迟 / 谱面 offset / 打击音开关）沿用用户设置
+		a.pushSettingsToEngine()
+		a.engine.SetRate(1)
+		a.engine.SetNotes(a.currentNotes())
+		if a.State.HasAudio {
+			a.engine.Seek(d.startMS)
+			a.engine.Play()
+			if st := a.engine.State(); st.Playing {
+				d.useEngine = true
+				d.now = a.engine.NowMS()
+			}
+		}
+	}
+	if !d.useEngine {
+		d.now = d.startMS
+	}
+	a.demo = d
+	a.demoAdvanceHits()
+}
+
+// exitDemo 退出演示模式，并把音频引擎 / 播放头还原到进入前。
+func (a *App) exitDemo() {
+	d := a.demo
+	if d == nil || !d.active {
+		return
+	}
+	d.active = false
+	a.demo = nil
+	a.demoBtnHover = false
+	a.mouseInField = false
+	a.hoverTip = ""
+	if a.engine != nil {
+		a.engine.Pause()
+		a.pushSettingsToEngine()
+		a.engine.Seek(d.savedNow)
+		a.engine.SetNotes(a.currentNotes())
+	}
+	a.State.Playing = false
+	a.State.Now = d.savedNow
+}
+
+// restartDemo 从头再放一遍（结束画面「再看一遍」/ R 键）。
+func (a *App) restartDemo() {
+	d := a.demo
+	if d == nil || !d.active {
+		return
+	}
+	d.phase = demoPlaying
+	d.now = d.startMS
+	d.combo = 0
+	d.maxCombo = 0
+	d.hitIdx = 0
+	d.fx = d.fx[:0]
+	d.lastHitAnim = -10
+	d.lastTick = time.Now()
+	// 重播时重新起播音频：BGM 比谱面短时首次播放末尾已切到墙钟（useEngine=false），
+	// 这里只要工程有音频就重新尝试接管，保证「再看一遍」同样带 BGM 与打击音。
+	d.useEngine = false
+	if a.engine != nil && a.State.HasAudio {
+		a.engine.Seek(d.startMS)
+		a.engine.Play()
+		if st := a.engine.State(); st.Playing {
+			d.useEngine = true
+			d.now = a.engine.NowMS()
+		}
+	}
+}
+
+// toggleDemoPause 空格 / 暂停按钮：暂停 ⇄ 继续；已结束时改为重播。
+func (a *App) toggleDemoPause() {
+	d := a.demo
+	if d == nil || !d.active {
+		return
+	}
+	switch d.phase {
+	case demoFinished:
+		a.restartDemo()
+	case demoPlaying:
+		if d.useEngine && a.engine != nil {
+			d.now = a.engine.NowMS()
+			a.engine.Pause()
+		}
+		d.phase = demoPaused
+	case demoPaused:
+		d.phase = demoPlaying
+		d.lastTick = time.Now()
+		if d.useEngine && a.engine != nil {
+			a.engine.Seek(d.now)
+			a.engine.Play()
+			if st := a.engine.State(); st.Playing {
+				d.now = a.engine.NowMS()
+			} else {
+				d.useEngine = false
+			}
+		}
+	}
+}
+
+// demoTick 由 16ms 定时器驱动（演示模式下接管 Tick）：推进谱面时间、结算自动命中、清理特效。
+func (a *App) demoTick() bool {
+	d := a.demo
+	if d == nil || !d.active {
+		return false
+	}
+	nowT := time.Now()
+	dt := float64(nowT.Sub(d.lastTick)) / 1e6 // ms
+	d.lastTick = nowT
+	if dt < 0 || dt > 200 {
+		dt = 16
+	}
+	if d.phase == demoPlaying {
+		d.animT += dt / 1000
+		if d.useEngine && a.engine != nil {
+			if a.engine.State().Playing {
+				d.now = a.engine.NowMS()
+			} else {
+				// BGM 比谱面短时引擎会先自然播完（playing=false，时钟冻结）：
+				// 保留冻结时刻，切回墙钟把剩下的谱面跑完。
+				d.now = a.engine.NowMS()
+				d.useEngine = false
+			}
+		} else {
+			d.now += dt
+		}
+		if d.now >= d.endMS {
+			d.now = d.endMS
+			d.phase = demoFinished
+			if d.useEngine && a.engine != nil {
+				a.engine.Pause()
+			}
+		}
+		a.demoAdvanceHits()
+	}
+	return true
+}
+
+// demoAdvanceHits 把已到点的命中事件一次性结算（连击 +1、出特效），并清掉过期特效。
+func (a *App) demoAdvanceHits() {
+	d := a.demo
+	if d == nil {
+		return
+	}
+	for d.hitIdx < len(d.hits) && d.hits[d.hitIdx].t <= d.now+0.001 {
+		ev := d.hits[d.hitIdx]
+		d.hitIdx++
+		d.combo++
+		if d.combo > d.maxCombo {
+			d.maxCombo = d.combo
+		}
+		d.lastHitAnim = d.animT
+		d.fx = append(d.fx, demoFx{t0: d.animT, x: ev.x, y: ev.y, side: ev.side, gold: ev.gold, small: ev.small})
+	}
+	if len(d.fx) > 0 {
+		out := d.fx[:0]
+		for _, f := range d.fx {
+			if d.animT-f.t0 < demoFxLife {
+				out = append(out, f)
+			}
+		}
+		d.fx = out
+	}
+}
+
+// ── 演示模式输入 ────────────────────────────────────────────────────────────
+
+func (a *App) demoKeyDown(vk uint32, mods uint32) bool {
+	d := a.demo
+	if d == nil || !d.active {
+		return false
+	}
+	switch vk {
+	case win32.VK_ESCAPE:
+		a.exitDemo()
+	case ' ':
+		a.toggleDemoPause()
+	case 'R':
+		a.restartDemo()
+	}
+	return true
+}
+
+func (a *App) demoLayoutNow() demoLayout {
+	two := false
+	if a.demo != nil {
+		two = a.demo.two
+	}
+	return demoLayoutAt(newCanvas(a, a.r), two)
+}
+
+func (a *App) demoMouseMove(x, y float32) {
+	d := a.demo
+	if d == nil || a.r == nil {
+		return
+	}
+	L := a.demoLayoutNow()
+	d.hoverPause = L.pauseBtn.contains(x, y)
+	d.hoverExit = L.exitBtn.contains(x, y)
+	d.hoverReplay = d.phase == demoFinished && L.replayBtn.contains(x, y)
+	d.hoverBack = d.phase == demoFinished && L.backBtn.contains(x, y)
+}
+
+func (a *App) demoMouseLeave() {
+	d := a.demo
+	if d == nil {
+		return
+	}
+	d.hoverPause, d.hoverExit, d.hoverReplay, d.hoverBack = false, false, false, false
+}
+
+func (a *App) demoMouseDown(x, y float32) {
+	d := a.demo
+	if d == nil || a.r == nil {
+		return
+	}
+	L := a.demoLayoutNow()
+	switch {
+	case L.exitBtn.contains(x, y):
+		a.exitDemo()
+	case L.pauseBtn.contains(x, y):
+		a.toggleDemoPause()
+	case d.phase == demoFinished && L.replayBtn.contains(x, y):
+		a.restartDemo()
+	case d.phase == demoFinished && L.backBtn.contains(x, y):
+		a.exitDemo()
+	}
+}
+
+// ── 演示布局 ────────────────────────────────────────────────────────────────
+
+type demoLayout struct {
+	w, h      float32
+	padX      float32
+	topH      float32
+	areaTop   float32 // 场地可用区上沿（顶栏下方）
+	areaBot   float32 // 场地可用区下沿（进度条上方）
+	twoPlayer bool
+	courtR    demoCourtView // 1P 红：下方正向场
+	courtB    demoCourtView // 2P 蓝：上方 180° 镜像场（单侧时为正向下半场）
+	progY     float32
+	hintY     float32
+	pauseBtn  uiRect
+	exitBtn   uiRect
+	replayBtn uiRect
+	backBtn   uiRect
+}
+
+// view 返回该侧场地映射。单人（只有一侧有音符）时红蓝共用同一块正向场地。
+func (l demoLayout) view(side chart.Side) demoCourtView {
+	if side == chart.SideBlue {
+		return l.courtB
+	}
+	return l.courtR
+}
+
+// midY 是场地可用区的垂直中点（暂停遮罩 / 完成卡片 / 按钮定位用）。
+func (l demoLayout) midY() float32 { return (l.areaTop + l.areaBot) / 2 }
+
+func demoLayoutAt(c *canvas, twoPlayer bool) demoLayout {
+	var L demoLayout
+	L.w, L.h = c.w, c.h
+	L.padX = float32(math.Max(26, math.Min(96, float64(c.w)*0.05)))
+	L.topH = 58
+	L.areaTop = L.topH + 8
+	L.areaBot = c.h - 56
+	if L.areaBot < L.areaTop+160 {
+		L.areaBot = L.areaTop + 160
+	}
+	L.twoPlayer = twoPlayer
+	if twoPlayer {
+		// 2P 同屏：上下分屏——上 = 2P 蓝（镜像，判定线在顶边、音符朝上飞），下 = 1P 红（正向）。
+		rowGap := float32(math.Max(8, math.Min(18, float64(c.h)*0.012)))
+		rowH := (L.areaBot - L.areaTop - rowGap) / 2
+		L.courtB = makeDemoCourtView(chart.SideBlue, 0, L.areaTop, c.w, rowH, true)
+		L.courtR = makeDemoCourtView(chart.SideRed, 0, L.areaTop+rowH+rowGap, c.w, rowH, false)
+	} else {
+		h := L.areaBot - L.areaTop
+		L.courtR = makeDemoCourtView(chart.SideRed, 0, L.areaTop, c.w, h, false)
+		L.courtB = makeDemoCourtView(chart.SideBlue, 0, L.areaTop, c.w, h, false)
+	}
+	L.progY = c.h - 40
+	L.hintY = c.h - 16
+
+	// 顶栏右侧按钮：退出 / 暂停
+	const btnH float32 = 30
+	btnY := (L.topH - btnH) / 2
+	L.exitBtn = uiRect{L: c.w - L.padX - 104, T: btnY, R: c.w - L.padX, B: btnY + btnH}
+	L.pauseBtn = uiRect{L: L.exitBtn.L - 8 - 96, T: btnY, R: L.exitBtn.L - 8, B: btnY + btnH}
+
+	// 结束卡片按钮（居中）
+	cx, cy := c.w/2, L.midY()
+	L.replayBtn = uiRect{L: cx - 178, T: cy + 34, R: cx - 10, B: cy + 76}
+	L.backBtn = uiRect{L: cx + 10, T: cy + 34, R: cx + 178, B: cy + 76}
+	return L
+}
+
+// noteSize 把编辑器里的贴图基准尺寸（480 宽单侧下的 34/36）换算到演示场地（按该侧 court 宽）。
+func (l demoLayout) noteSize(side chart.Side, base float32) float32 {
+	if base <= 0 {
+		base = 36
+	}
+	sz := l.view(side).runX() * base / 480.0 * 1.26
+	if sz < 22 {
+		sz = 22
+	}
+	if sz > 76 {
+		sz = 76
+	}
+	return sz
+}
+
+// ── 演示绘制 ────────────────────────────────────────────────────────────────
+
+func demoRGB(side chart.Side, gold bool) (float32, float32, float32) {
+	if gold {
+		return 255, 205, 100
+	}
+	if side == chart.SideBlue {
+		return 90, 180, 255
+	}
+	return 255, 95, 125
+}
+
+func demoRGBA(side chart.Side, gold bool, alpha float32) render.Color {
+	r, g, b := demoRGB(side, gold)
+	return rgba(r, g, b, demoClamp01F(alpha))
+}
+
+// drawDemo 绘制整个游戏演示画面（演示模式下取代编辑器界面）。
+func (a *App) drawDemo(c *canvas) {
+	d := a.demo
+	if d == nil {
+		return
+	}
+	L := demoLayoutAt(c, d.two)
+
+	// 1. 背景
+	c.r.FillRect(rect(0, 0, c.w, c.h), render.Hex(0x05070c))
+	bx, by := c.w/2, L.areaTop+(L.areaBot-L.areaTop)*0.25
+	c.r.FillRadialGradient(rect(0, 0, c.w, c.h), bx, by, bx, by, c.w*0.72, c.h*0.85,
+		render.Stop{Pos: 0, Color: render.Hex(0x142033)},
+		render.Stop{Pos: 0.55, Color: render.Hex(0x121a28)},
+		render.Stop{Pos: 1, Color: render.Hex(0x05070c)},
+	)
+
+	// 2. 场地：双人上下分屏（上 2P 蓝·180° 镜像 / 下 1P 红·正向）；单人一块正向场
+	if d.two || d.hasBlue {
+		a.drawDemoCourt(c, L, chart.SideBlue)
+	}
+	if d.two || d.hasRed {
+		a.drawDemoCourt(c, L, chart.SideRed)
+	}
+
+	// 3. 音符 / 命中特效
+	a.drawDemoObjects(c, L)
+	a.drawDemoFx(c, L)
+
+	// 4. 暂停遮罩（压在场地之上、HUD 之下，按钮保持可读）
+	if d.phase == demoPaused {
+		a.drawDemoPaused(c, L)
+	}
+
+	// 5. 顶栏 + 进度条
+	a.drawDemoHUD(c, L)
+
+	// 6. 演奏完成卡片
+	if d.phase == demoFinished {
+		a.drawDemoFinished(c, L)
+	}
+}
+
+// drawDemoCourt 画单侧场地（全部按 Viewport 的 court 坐标）：视口 box、7 条主轨、3 条 TOP 轨、
+// 上排判定金线（court.y = 1−199/722）、主判定线（court.y = 1）、侧别标签。
+func (a *App) drawDemoCourt(c *canvas, L demoLayout, side chart.Side) {
+	v := L.view(side)
+	if !v.valid() {
+		return
+	}
+	accent := colRed
+	label := "1P · 红"
+	if side == chart.SideBlue {
+		accent = colBlue
+		label = "2P · 蓝"
+	}
+	box := render.Rect{L: v.boxL, T: v.boxT, R: v.boxR, B: v.boxB}
+	c.r.FillRoundedGradient(box, 14, 14, v.boxL, box.T, v.boxL, box.B,
+		render.Stop{Pos: 0, Color: render.Hex(0x0f1829)},
+		render.Stop{Pos: 1, Color: render.Hex(0x080c14)},
+	)
+	c.r.FillRoundedRing(box, 14, 14, c.bw, render.Hex(0x1d2c44))
+	c.r.PushClip(box)
+
+	// 场地有效区：court.y ∈ [0,1] 的屏幕上下沿（镜像场里上下对调）
+	yA, yB := v.lineY(0), v.lineY(1)
+	top, bot := yA, yB
+	if top > bot {
+		top, bot = bot, top
+	}
+
+	// 主轨 7 条（court.x = 主轨中心 ± 半轨宽，贯穿 court.y 0→1）
+	lw := v.runX() * float32(demoLaneW)
+	for i := 0; i < len(demoMainX); i++ {
+		cx := v.xAt(demoMainX[i])
+		lx := cx - lw/2
+		col := rgba(255, 255, 255, 0.016)
+		if i%2 == 1 {
+			col = rgba(255, 255, 255, 0.034)
+		}
+		c.r.FillRect(render.Rect{L: lx, T: top, R: lx + lw, B: bot}, col)
+		c.r.FillRect(render.Rect{L: lx + lw - c.bw, T: top, R: lx + lw, B: bot}, rgba(255, 255, 255, 0.05))
+	}
+	// TOP 3 条（court.x = TOP 轨中心 0.11/0.5/0.89，贯穿 court.y 0 → 1−199/722）
+	tA, tB := v.lineY(0), v.lineY(demoYEndTop)
+	ttop, tbot := tA, tB
+	if ttop > tbot {
+		ttop, tbot = tbot, ttop
+	}
+	tw := v.runX() * 0.17
+	for i := 0; i < len(demoTopX); i++ {
+		cx := v.xAt(demoTopX[i])
+		lx := cx - tw/2
+		c.fillSnap(lx, ttop, tw, tbot-ttop, rgba(255, 196, 81, 0.045))
+		c.dashedVPhysical(lx, ttop, tbot, rgba(255, 196, 81, 0.20), true)
+		c.dashedVPhysical(lx+tw, ttop, tbot, rgba(255, 196, 81, 0.20), false)
+	}
+	// 上排判定线（金）
+	ty := v.lineY(demoYEndTop)
+	c.r.FillRect(render.Rect{L: v.boxL + 10, T: ty - 1, R: v.boxR - 10, B: ty + 1}, rgba(255, 196, 81, 0.42))
+
+	// 主判定线（court.y = 1，发光）
+	jy := v.lineY(1)
+	c.r.FillRect(render.Rect{L: v.boxL, T: jy - 10, R: v.boxR, B: jy + 6}, rgba(accent.R*255, accent.G*255, accent.B*255, 0.10))
+	c.r.FillRect(render.Rect{L: v.boxL, T: jy - 4.5, R: v.boxR, B: jy + 4.5}, rgba(accent.R*255, accent.G*255, accent.B*255, 0.55))
+	c.r.FillRect(render.Rect{L: v.boxL, T: jy - 1.5, R: v.boxR, B: jy + 1.5}, rgba(255, 255, 255, 0.92))
+
+	c.r.PopClip()
+
+	// 侧别标签（正向场在 box 左上角；镜像场的左上角是判定线，放左下角）
+	ly := v.boxT + 6
+	if v.flipped {
+		ly = v.boxB - 24
+	}
+	c.circle(v.boxL+16, ly+9, 3.5, accent)
+	st := c.textStyle(11, 600, render.Hex(0xc7d6ea))
+	st.VAlign = 1
+	c.textLeft(label, v.boxL+26, ly, 18, st)
+}
+
+// drawDemoObjects 画当前时刻的所有演示音符（slide 光带 → 长按连续光带 → 飞行音符 → 长按保持头）。
+func (a *App) drawDemoObjects(c *canvas, L demoLayout) {
+	d := a.demo
+	t := d.now
+	c.r.PushClip(render.Rect{L: 0, T: L.areaTop - 2, R: c.w, B: L.areaBot + 2})
+
+	// 1. slide 光带与节点光球（都在主判定线 court.y = 1 上）
+	for i := range d.notes {
+		o := &d.notes[i]
+		if o.kind != demoObjSlide || len(o.nodes) < 2 || t < o.head.start {
+			continue
+		}
+		fade := float32(1)
+		if t > o.endT {
+			fade = demoClamp01F(float32(1 - (t-o.endT)/400))
+		}
+		if fade <= 0 {
+			continue
+		}
+		v := L.view(o.side)
+		for k := 0; k+1 < len(o.nodes); k++ {
+			ax, ay := v.pt(o.nodes[k].x, 1.0)
+			bx, by := v.pt(o.nodes[k+1].x, 1.0)
+			c.r.DrawLine(ax, ay, bx, by, rgba(255, 196, 81, 0.16*fade), 14, render.CapRound, render.DashSolid)
+			c.r.DrawLine(ax, ay, bx, by, rgba(255, 206, 100, 0.72*fade), 4.5, render.CapRound, render.DashSolid)
+			c.r.DrawLine(ax, ay, bx, by, rgba(255, 240, 200, 0.75*fade), 1.5, render.CapRound, render.DashSolid)
+		}
+		for k := 1; k < len(o.nodes); k++ {
+			nd := o.nodes[k]
+			if t > nd.t+140 {
+				continue
+			}
+			nx, ny := v.pt(nd.x, 1.0)
+			app := demoClamp01F(float32((nd.t - t + 2600) / 500))
+			if app <= 0 {
+				continue
+			}
+			nr := v.runX() * 0.021
+			c.r.FillEllipseRadialGradient(nx, ny, nr*2.6, nr*2.6, nx, ny, nr*2.6,
+				render.Stop{Pos: 0, Color: rgba(255, 210, 110, 0.55*app)},
+				render.Stop{Pos: 1, Color: rgba(255, 200, 90, 0)})
+			c.circle(nx, ny, nr, rgba(255, 238, 190, 0.95*app))
+			c.circle(nx, ny, nr*0.55, render.Color{R: 1, G: 1, B: 1, A: app})
+		}
+	}
+
+	// 2. 长按：头—尾连续光带（沿折返轨迹）+ 尾珠（未命中时也画，整条光带拖着头飞）
+	for i := range d.notes {
+		o := &d.notes[i]
+		if o.kind == demoObjLong {
+			a.drawDemoHoldBeam(c, L, o, t)
+		}
+	}
+
+	// 3. 飞行中的音符头
+	for i := range d.notes {
+		o := &d.notes[i]
+		if t > o.hitT || t < o.head.start {
+			continue
+		}
+		a.drawDemoFly(c, L, o)
+	}
+
+	// 4. 长按保持中：贴在判定点上的音符头（光带由 drawDemoHoldBeam 连着）
+	for i := range d.notes {
+		o := &d.notes[i]
+		if o.kind != demoObjLong || o.longMs < 1 || t < o.hitT || t >= o.endT {
+			continue
+		}
+		a.drawDemoHold(c, L, o)
+	}
+
+	c.r.PopClip()
+}
+
+// drawDemoTrail 画飞行音符身后的一小段轨迹拖尾（沿 FoldedFlight 折返路径采样，越靠近音符越亮）。
+func (a *App) drawDemoTrail(c *canvas, L demoLayout, o *demoObj, t float64) {
+	k := o.head.kAt(t)
+	if k <= 0 {
+		return
+	}
+	v := L.view(o.side)
+	r, g, b := demoRGB(o.side, o.top)
+	// 三段叠加：长而淡 → 短而亮，形成拖尾渐隐
+	passes := [3]struct {
+		span, alpha float64
+		width       float32
+	}{
+		{0.18, 0.07, 3.2},
+		{0.11, 0.14, 3.4},
+		{0.05, 0.26, 3.6},
+	}
+	const n = 8
+	for _, ps := range passes {
+		p := c.r.NewPath()
+		for i := 0; i <= n; i++ {
+			kk := k - ps.span*(float64(n-i)/n)
+			if kk < 0 {
+				kk = 0
+			}
+			x, y := o.head.posAtK(kk)
+			sx, sy := v.pt(x, y)
+			if i == 0 {
+				p.MoveTo(sx, sy)
+			} else {
+				p.LineTo(sx, sy)
+			}
+		}
+		p.Stroke(rgba(r, g, b, float32(ps.alpha)), ps.width, render.CapRound, render.JoinRound, render.DashSolid)
+	}
+}
+
+// drawDemoFly 画一颗沿轨迹飞向判定线的音符头。
+func (a *App) drawDemoFly(c *canvas, L demoLayout, o *demoObj) {
+	d := a.demo
+	v := L.view(o.side)
+	x, y := o.head.posAt(d.now)
+	sx, sy := v.pt(x, y)
+	sz := L.noteSize(o.side, o.size)
+	r, g, b := demoRGB(o.side, o.top)
+
+	if o.kind != demoObjLong { // 长按的拖尾就是它的光带本身
+		a.drawDemoTrail(c, L, o, d.now)
+	}
+
+	// 光晕
+	c.r.FillEllipseRadialGradient(sx, sy, sz*1.05, sz*1.05, sx, sy, sz*1.05,
+		render.Stop{Pos: 0, Color: rgba(r, g, b, 0.34)},
+		render.Stop{Pos: 0.55, Color: rgba(r, g, b, 0.14)},
+		render.Stop{Pos: 1, Color: rgba(r, g, b, 0)})
+	c.r.DrawImage(o.asset, rect(sx-sz/2, sy-sz/2, sz, sz))
+	if o.sim {
+		c.drawSimRing(sx, sy, sz*1.72)
+	}
+}
+
+// drawDemoHold 画长按保持中贴在判定点上的音符头（光带由 drawDemoHoldBeam 画，连着这个头）。
+func (a *App) drawDemoHold(c *canvas, L demoLayout, o *demoObj) {
+	d := a.demo
+	v := L.view(o.side)
+	r, g, b := demoRGB(o.side, o.top)
+	sx, jy := v.pt(o.hx, o.hy)
+	sz := L.noteSize(o.side, o.size)
+	pulse := float32(1 + 0.05*math.Sin(d.animT*16))
+	hs := sz * pulse
+	c.r.FillEllipseRadialGradient(sx, jy, hs*0.95, hs*0.95, sx, jy, hs*0.95,
+		render.Stop{Pos: 0, Color: rgba(r, g, b, 0.46)},
+		render.Stop{Pos: 1, Color: rgba(r, g, b, 0)})
+	c.r.DrawImage(o.asset, rect(sx-hs/2, jy-hs/2, hs, hs))
+	if o.sim {
+		c.drawSimRing(sx, jy, hs*1.72)
+	}
+}
+
+// demoPt 是 court 坐标里的一点。
+type demoPt struct{ x, y float64 }
+
+// demoHoldPoints 取长按光带的折线顶点：k ∈ [kA, kB] 的两端 + 中间的折返撞墙拐点。
+// 每个折返臂内 x、y 都是 k 的线性函数（直线），所以只需连这些拐点，不会切角。
+func demoHoldPoints(tr demoTraj, kA, kB float64) []demoPt {
+	pts := make([]demoPt, 0, 4)
+	add := func(k float64) {
+		x, y := tr.posAtK(k)
+		pts = append(pts, demoPt{x, y})
+	}
+	add(kA)
+	if d := tr.u1 - tr.u0; math.Abs(d) > 1e-12 {
+		lo, hi := tr.u0+d*kA, tr.u0+d*kB
+		if lo > hi {
+			lo, hi = hi, lo
+		}
+		for m := math.Ceil(lo); m < hi-1e-9; m++ {
+			if kk := (m - tr.u0) / d; kk > kA+1e-9 && kk < kB-1e-9 {
+				add(kk)
+			}
+		}
+	}
+	add(kB)
+	return pts
+}
+
+// drawDemoHoldBeam 画长按的连续光带（.so：longHoldBeam，从尾到头）。
+// 长按 = 同一条 FoldedFlight 轨迹上相隔 longMs 的两个点：头 k(t)（命中后钉在判定点 k=1），
+// 尾 k(t−longMs)（还没起飞时贴在起飞点 k=0，命中后继续沿轨迹滑向判定线）。
+// 因此任意时刻 t ∈ [start, hit+longMs] 都有一条从尾连到头的光带（会随折返拐弯），
+// 到 t = hit+longMs 时尾珠到达判定点与头「两半合一」。
+func (a *App) drawDemoHoldBeam(c *canvas, L demoLayout, o *demoObj, t float64) {
+	if t < o.head.start || t > o.endT {
+		return
+	}
+	kHead := o.head.kAt(t)
+	if kHead > 1 {
+		kHead = 1
+	}
+	kTail := o.head.kAt(t - o.longMs)
+	if kTail < 0 {
+		kTail = 0
+	}
+	if kHead <= kTail {
+		return
+	}
+	v := L.view(o.side)
+	sz := L.noteSize(o.side, o.size)
+	r, g, b := demoRGB(o.side, o.top)
+	pts := demoHoldPoints(o.head, kTail, kHead)
+	n := len(pts) - 1
+	// 逐段画（尾淡头浓）：外发光 → 主体 → 白色芯线
+	for j := 0; j < n; j++ {
+		f := float32(j+1) / float32(n) // 0 尾 → 1 头
+		ax, ay := v.pt(pts[j].x, pts[j].y)
+		bx, by := v.pt(pts[j+1].x, pts[j+1].y)
+		c.r.DrawLine(ax, ay, bx, by, rgba(r, g, b, 0.05+0.09*f), sz*1.20, render.CapRound, render.DashSolid)
+		c.r.DrawLine(ax, ay, bx, by, rgba(r, g, b, 0.30+0.46*f), sz*0.62, render.CapRound, render.DashSolid)
+		c.r.DrawLine(ax, ay, bx, by, rgba(255, 255, 255, 0.20+0.42*f), sz*0.16, render.CapRound, render.DashSolid)
+	}
+	// 尾珠：长按的另一半（t → hit+longMs 时与判定点上的头合一）
+	tx, ty := pts[0].x, pts[0].y
+	sx, sy := v.pt(tx, ty)
+	tsz := sz * 0.74
+	c.r.FillEllipseRadialGradient(sx, sy, tsz*0.88, tsz*0.88, sx, sy, tsz*0.88,
+		render.Stop{Pos: 0, Color: rgba(r, g, b, 0.42)},
+		render.Stop{Pos: 1, Color: rgba(r, g, b, 0)})
+	c.r.DrawImage(o.asset, rect(sx-tsz/2, sy-tsz/2, tsz, tsz))
+}
+
+// drawDemoFx 画命中特效：中心闪光 + 扩散圆环 + JUST 浮字。
+func (a *App) drawDemoFx(c *canvas, L demoLayout) {
+	d := a.demo
+	for _, f := range d.fx {
+		age := d.animT - f.t0
+		if age < 0 || age >= demoFxLife {
+			continue
+		}
+		p := float32(age / demoFxLife) // 0 → 1
+		v := L.view(f.side)
+		x, y := v.pt(f.x, f.y)
+		base := float32(0.058) * v.runX()
+		r, g, b := demoRGB(f.side, f.gold)
+		fade := (1 - p) * (1 - p)
+
+		// 中心闪光
+		rad := base * (1.1 + 0.9*p)
+		c.r.FillEllipseRadialGradient(x, y, rad, rad, x, y, rad,
+			render.Stop{Pos: 0, Color: rgba(r, g, b, 0.14+0.50*fade)},
+			render.Stop{Pos: 0.5, Color: rgba(r, g, b, 0.25*fade)},
+			render.Stop{Pos: 1, Color: rgba(r, g, b, 0)})
+		// 扩散圆环
+		rr := base * (0.5 + 1.6*p)
+		c.r.StrokeEllipse(x, y, rr, rr, rgba(255, 245, 220, 0.85*fade), 2.4*(1-p)+0.6, render.DashSolid)
+		c.r.StrokeEllipse(x, y, rr*1.18, rr*1.18, rgba(r, g, b, 0.55*fade), 3.6*(1-p)+0.6, render.DashSolid)
+
+		// JUST 浮字（长按尾 / slide 中间节点不弹）
+		if !f.small && p < 0.85 {
+			ta := float32(1)
+			if p > 0.55 {
+				ta = (0.85 - p) / 0.30
+			}
+			if p < 0.08 {
+				ta = p / 0.08
+			}
+			ta = demoClamp01F(ta)
+			st := c.textStyle(12.5, 800, render.Hex(0xffe38a))
+			st.Align = 1
+			st.VAlign = 1
+			ty := y - base*0.55 - p*26
+			box := render.Rect{L: x - 40, T: ty - 10, R: x + 40, B: ty + 10}
+			sh := st
+			sh.Color = render.Color{R: 0, G: 0, B: 0, A: 0.55 * ta}
+			for _, o := range [][2]float32{{-1, 0}, {1, 0}, {0, -1}, {0, 1}} {
+				c.r.Text("JUST", render.Rect{L: box.L + o[0], T: box.T + o[1], R: box.R + o[0], B: box.B + o[1]}, sh)
+			}
+			st.Color = render.Color{R: 1, G: 0.89, B: 0.54, A: ta}
+			c.r.Text("JUST", box, st)
+		}
+	}
+}
+
+// drawDemoPaused 画暂停遮罩（只压场地范围，顶栏与按钮保持清晰）。
+func (a *App) drawDemoPaused(c *canvas, L demoLayout) {
+	c.r.FillRect(rect(0, L.areaTop, c.w, L.areaBot-L.areaTop), rgba(5, 8, 14, 0.62))
+	cx := c.w / 2
+	cy := L.midY()
+	st := c.textStyle(30, 800, render.Hex(0xeef4ff))
+	st.Align = 1
+	st.VAlign = 1
+	c.text("已暂停", render.Rect{L: cx - 200, T: cy - 44, R: cx + 200, B: cy - 2}, st)
+	st2 := c.textStyle(13, 400, render.Hex(0x9fb0c7))
+	st2.Align = 1
+	st2.VAlign = 1
+	c.text("按 空格 继续自动演奏", render.Rect{L: cx - 200, T: cy + 6, R: cx + 200, B: cy + 34}, st2)
+}
+
+// drawDemoHUD 画顶栏（AUTO 徽标 / 标题 / 连击 / 按钮）与底部进度条。
+func (a *App) drawDemoHUD(c *canvas, L demoLayout) {
+	d := a.demo
+
+	// 顶栏底
+	c.r.FillLinearGradient(rect(0, 0, c.w, L.topH), 0, 0, 0, L.topH,
+		render.Stop{Pos: 0, Color: rgba(10, 15, 24, 0.94)},
+		render.Stop{Pos: 1, Color: rgba(8, 12, 18, 0.74)})
+	c.r.FillRect(render.Rect{L: 0, T: c.snap(L.topH) - c.bw, R: c.w, B: c.snap(L.topH)}, render.Hex(0x1b283c))
+
+	// 左：AUTO 徽标 + 标题
+	chip := render.Rect{L: L.padX, T: 17, R: L.padX + 46, B: 41}
+	c.r.FillRoundedGradient(chip, 6, 6, chip.L, chip.T, chip.R, chip.B,
+		render.Stop{Pos: 0, Color: render.Hex(0xffc451)},
+		render.Stop{Pos: 1, Color: render.Hex(0xff8a4c)})
+	stA := c.textStyle(10.5, 800, render.Hex(0x1a1206))
+	stA.Align = 1
+	stA.VAlign = 1
+	c.text("AUTO", chip, stA)
+
+	tx := chip.R + 10
+	title := "游戏演示模式"
+	stTitle := c.textStyle(14, 700, render.Hex(0xeaf2fd))
+	stTitle.VAlign = 1
+	c.textLeft(title, tx, 11, 20, stTitle)
+	tw := c.measure(title, stTitle)
+	stSub := c.textStyle(12, 400, render.Hex(0x8b9db6))
+	stSub.VAlign = 1
+	c.textLeft("自动演奏 · "+d.title+" · "+d.diff, tx+tw+10, 27, 18, stSub)
+
+	// 中：连击
+	cx := c.w / 2
+	if d.combo > 0 {
+		pop := float32(1)
+		if dt := d.animT - d.lastHitAnim; dt >= 0 && dt < 0.16 {
+			pop = 1 + 0.30*float32(1-dt/0.16)
+		}
+		stNum := c.textStyle(26*pop, 800, render.Hex(0xffe19a))
+		stNum.Align = 1
+		stNum.VAlign = 1
+		stNum.Tabular = true
+		c.text(strconv.Itoa(d.combo), render.Rect{L: cx - 120, T: 0, R: cx + 120, B: 40}, stNum)
+		stLbl := c.textStyle(9.5, 600, render.Hex(0xb3955a))
+		stLbl.Align = 1
+		stLbl.VAlign = 1
+		c.text("COMBO", render.Rect{L: cx - 60, T: 39, R: cx + 60, B: 53}, stLbl)
+	} else {
+		stR := c.textStyle(13, 600, render.Hex(0x5f7391))
+		stR.Align = 1
+		stR.VAlign = 1
+		c.text("READY", render.Rect{L: cx - 80, T: 8, R: cx + 80, B: 50}, stR)
+	}
+
+	// 右：按钮
+	pauseLabel := "暂停 空格"
+	if d.phase == demoPaused {
+		pauseLabel = "继续 空格"
+	} else if d.phase == demoFinished {
+		pauseLabel = "重播 R"
+	}
+	a.drawDemoHudBtn(c, L.pauseBtn, pauseLabel, d.hoverPause, false)
+	a.drawDemoHudBtn(c, L.exitBtn, "退出 Esc", d.hoverExit, true)
+
+	// 底部进度条
+	a.drawDemoProgress(c, L)
+}
+
+func (a *App) drawDemoHudBtn(c *canvas, r uiRect, label string, hover, danger bool) {
+	fill := rgba(255, 255, 255, 0.06)
+	border := render.Hex(0x2a3a52)
+	txt := render.Hex(0xcfe0f4)
+	if hover {
+		fill = rgba(255, 255, 255, 0.13)
+		border = render.Hex(0x4b6a94)
+		txt = render.Hex(0xffffff)
+	}
+	if danger && hover {
+		fill = rgba(255, 80, 100, 0.20)
+		border = rgba(255, 120, 140, 0.70)
+	}
+	c.roundBoxBorder(r.L, r.T, r.w(), r.h(), 8, fill, border, c.bw)
+	st := c.textStyle(12, 600, txt)
+	st.Align = 1
+	st.VAlign = 1
+	c.text(label, render.Rect{L: r.L, T: r.T, R: r.R, B: r.B}, st)
+}
+
+func (a *App) drawDemoProgress(c *canvas, L demoLayout) {
+	d := a.demo
+	centerY := L.progY
+	st := c.monoStyle(10.5, 400, render.Hex(0x9fb0c7))
+	st.VAlign = 1
+	lh := c.monoLH(10.5)
+	c.textLeft(formatTime(d.now), L.padX, centerY-lh/2, lh, st)
+	stR := st
+	stR.Align = 2
+	c.text(formatTime(d.endMS), render.Rect{L: c.w - L.padX - 80, T: centerY - lh/2, R: c.w - L.padX, B: centerY + lh/2}, stR)
+
+	bx := L.padX + 70
+	bw := c.w - 2*L.padX - 140
+	if bw < 24 {
+		bw = 24
+	}
+	frac := float32(0)
+	if d.endMS > d.startMS {
+		frac = float32((d.now - d.startMS) / (d.endMS - d.startMS))
+	}
+	frac = demoClamp01F(frac)
+	c.roundBox(bx, centerY-3, bw, 6, 3, rgba(255, 255, 255, 0.08))
+	fw := bw * frac
+	if fw > 6 {
+		c.r.FillRoundedGradient(render.Rect{L: bx, T: centerY - 3, R: bx + fw, B: centerY + 3}, 3, 3, bx, centerY, bx+bw, centerY,
+			render.Stop{Pos: 0, Color: render.Hex(0xff6a4c)},
+			render.Stop{Pos: 1, Color: render.Hex(0xffc451)})
+	}
+	c.circle(bx+fw, centerY, 5, render.Hex(0xfff1c9))
+
+	stH := c.textStyle(10.5, 400, render.Hex(0x5f6f88))
+	stH.Align = 1
+	stH.VAlign = 1
+	c.text("空格 暂停 / 继续 · R 重播 · Esc 退出", render.Rect{L: c.w/2 - 200, T: L.hintY - 9, R: c.w/2 + 200, B: L.hintY + 9}, stH)
+}
+
+// drawDemoFinished 画演奏完成卡片：统计 + 「再看一遍」「返回编辑器」。
+func (a *App) drawDemoFinished(c *canvas, L demoLayout) {
+	d := a.demo
+	c.r.FillRect(rect(0, 0, c.w, c.h), rgba(4, 7, 12, 0.70))
+
+	cardW, cardH := float32(460), float32(236)
+	cx, cy := c.w/2, L.midY()
+	x, y := cx-cardW/2, cy-cardH/2
+	for i := 4; i >= 1; i-- {
+		e := float32(i) * 4
+		c.roundBox(x-e, y-e+float32(i)*3, cardW+2*e, cardH+2*e, 18+e, render.Color{R: 0, G: 0, B: 0, A: 0.08})
+	}
+	card := render.Rect{L: x, T: y, R: x + cardW, B: y + cardH}
+	c.r.FillRoundedGradient(card, 18, 18, x, y, x, y+cardH,
+		render.Stop{Pos: 0, Color: render.Hex(0x16233c)},
+		render.Stop{Pos: 1, Color: render.Hex(0x0c1424)})
+	c.r.FillRoundedRing(card, 18, 18, c.bw, render.Hex(0x35507a))
+
+	stT := c.textStyle(26, 800, render.Hex(0xffe19a))
+	stT.Align = 1
+	stT.VAlign = 1
+	c.text("演奏完成", render.Rect{L: cx - 200, T: y + 22, R: cx + 200, B: y + 64}, stT)
+
+	stSub := c.textStyle(12.5, 400, render.Hex(0x8b9db6))
+	stSub.Align = 1
+	stSub.VAlign = 1
+	c.text(d.title+" · "+d.diff, render.Rect{L: cx - 210, T: y + 68, R: cx + 210, B: y + 90}, stSub)
+
+	stS := c.textStyle(15, 600, render.Hex(0xdbe8fa))
+	stS.Align = 1
+	stS.VAlign = 1
+	c.text("最大连击 "+strconv.Itoa(d.maxCombo)+"  ·  音符 "+strconv.Itoa(d.noteCount)+"  ·  自动演奏",
+		render.Rect{L: cx - 210, T: y + 98, R: cx + 210, B: y + 126}, stS)
+
+	a.drawDemoBigBtn(c, L.replayBtn, "再看一遍  R", d.hoverReplay, true)
+	a.drawDemoBigBtn(c, L.backBtn, "返回编辑器  Esc", d.hoverBack, false)
+}
+
+// drawDemoBigBtn 画结束卡片上的主/次按钮。
+func (a *App) drawDemoBigBtn(c *canvas, r uiRect, label string, hover, primary bool) {
+	var fill, border, txt render.Color
+	if primary {
+		stops := []render.Stop{{Pos: 0, Color: render.Hex(0x2f86d8)}, {Pos: 1, Color: render.Hex(0x164a86)}}
+		if hover {
+			stops = []render.Stop{{Pos: 0, Color: render.Hex(0x4b9bea)}, {Pos: 1, Color: render.Hex(0x1f5da4)}}
+		}
+		c.r.FillRoundedGradient(c.snapRect(r.L, r.T, r.w(), r.h()), 10, 10, r.L, r.T, r.L, r.B, stops...)
+		c.r.FillRoundedRing(c.snapRect(r.L, r.T, r.w(), r.h()), 10, 10, c.bw, render.Hex(0x5fb2ff))
+		txt = render.Hex(0xf2f9ff)
+	} else {
+		fill = rgba(255, 255, 255, 0.06)
+		border = render.Hex(0x2f415c)
+		txt = render.Hex(0xcfe0f4)
+		if hover {
+			fill = rgba(255, 255, 255, 0.14)
+			border = render.Hex(0x5a7aa8)
+			txt = render.Hex(0xffffff)
+		}
+		c.roundBoxBorder(r.L, r.T, r.w(), r.h(), 10, fill, border, c.bw)
+	}
+	st := c.textStyle(13.5, 700, txt)
+	st.Align = 1
+	st.VAlign = 1
+	c.text(label, render.Rect{L: r.L, T: r.T, R: r.R, B: r.B}, st)
+}

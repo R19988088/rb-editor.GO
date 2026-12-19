@@ -141,6 +141,10 @@ type App struct {
 	rpOffsetBase float64 // 聚焦偏移补偿前的值（Esc 取消时还原）
 	rpScroll     float32
 	pendingAudio *pendingAudioLoad
+
+	// 游戏演示模式（右下角悬浮按钮进入，自动演奏；demo.go）
+	demo         *demoState
+	demoBtnHover bool
 }
 
 // New 创建界面实例并登记内嵌素材。
@@ -465,6 +469,11 @@ func (a *App) Render() {
 		return
 	}
 	c := newCanvas(a, a.r)
+	// 游戏演示模式：整窗切换为游戏场地视图（自动演奏）
+	if a.demo != nil && a.demo.active {
+		a.drawDemo(c)
+		return
+	}
 	c.r.FillRect(rect(0, 0, c.w, c.h), colBg)
 	workTop := c.snap(menuBarH)
 	c.r.PushClip(render.Rect{L: 0, T: workTop, R: c.w, B: c.h})
@@ -473,6 +482,10 @@ func (a *App) Render() {
 	a.drawRightPanel(c)
 	c.r.PopClip()
 	a.drawMenuBar(c)
+	// 右下角「游戏演示」悬浮按钮（弹窗 / 输入提示打开时隐藏）
+	if a.modal == nil && a.prompt == nil {
+		a.drawDemoButton(c)
+	}
 	if a.modal != nil {
 		a.drawModal(c)
 	}

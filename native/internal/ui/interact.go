@@ -261,6 +261,13 @@ func (a *App) MouseDown(x, y float32, button int, mods uint32) {
 	if a.r == nil {
 		return
 	}
+	// 游戏演示模式：只响应顶栏按钮 / 结束卡片按钮
+	if a.demo != nil && a.demo.active {
+		if button == 0 {
+			a.demoMouseDown(x, y)
+		}
+		return
+	}
 	if a.prompt != nil {
 		a.promptMouseDown(x, y)
 		return
@@ -298,6 +305,11 @@ func (a *App) MouseDown(x, y float32, button int, mods uint32) {
 		return
 	}
 	if button != 0 {
+		return
+	}
+	// 编辑器右下角「游戏演示」悬浮按钮（优先于右侧栏/舞台的点击判定）
+	if a.demoButtonHit(x, y) {
+		a.enterDemo()
 		return
 	}
 	if a.menuMouseDown(x, y) {
@@ -499,10 +511,15 @@ func (a *App) MouseMove(x, y float32) {
 	if a.r == nil || a.prompt != nil {
 		return
 	}
+	if a.demo != nil && a.demo.active {
+		a.demoMouseMove(x, y)
+		return
+	}
 	if a.modal != nil {
 		a.modalMouseMove(x, y)
 		return
 	}
+	a.demoBtnHover = a.demoButtonHit(x, y)
 	// 右侧栏输入框拖动选字
 	if in, _ := a.rpActiveInput(); in != nil && in.selDrag {
 		a.inputDrag(in, x)
@@ -641,6 +658,11 @@ func (a *App) MouseLeave() {
 	if a.r == nil || a.prompt != nil {
 		return
 	}
+	if a.demo != nil && a.demo.active {
+		a.demoMouseLeave()
+		return
+	}
+	a.demoBtnHover = false
 	a.menuHoverBtn = -1
 	a.menuHoverItm = -1
 	a.githubHover = false
@@ -658,6 +680,9 @@ func (a *App) MouseLeave() {
 
 func (a *App) MouseUp(x, y float32, button int, mods uint32) {
 	if a.r == nil || a.prompt != nil || button != 0 {
+		return
+	}
+	if a.demo != nil && a.demo.active {
 		return
 	}
 	if a.modal != nil {
@@ -924,6 +949,10 @@ const (
 )
 
 func (a *App) KeyDown(vk uint32, mods uint32) bool {
+	// 游戏演示模式：Esc 退出、空格 暂停/继续、R 重播，其余按键一律吞掉
+	if a.demo != nil && a.demo.active {
+		return a.demoKeyDown(vk, mods)
+	}
 	if a.prompt != nil {
 		switch vk {
 		case vkReturn:
@@ -1050,6 +1079,9 @@ func (a *App) KeyDown(vk uint32, mods uint32) bool {
 
 // Char 处理 WM_CHAR 文本输入（提示框 / 延迟输入框）。
 func (a *App) Char(r rune) bool {
+	if a.demo != nil && a.demo.active {
+		return true
+	}
 	if a.modal != nil {
 		return a.modalChar(r)
 	}
@@ -1080,6 +1112,9 @@ func (a *App) Char(r rune) bool {
 func (a *App) Wheel(delta int, x, y float32, mods uint32) bool {
 	if a.r == nil || a.prompt != nil {
 		return false
+	}
+	if a.demo != nil && a.demo.active {
+		return true
 	}
 	if a.modal != nil {
 		return true

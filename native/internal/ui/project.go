@@ -910,6 +910,10 @@ func gameAudioName(name string) string {
 // Tick 由主窗口 16ms 定时器驱动：推进播放时钟、收取异步音频结果、维护提示框与设置写盘。
 // 返回 true 表示需要重绘。
 func (a *App) Tick() bool {
+	// 游戏演示模式：由 demoTick 接管（推进谱面时间、自动命中结算、特效动画）
+	if a.demo != nil && a.demo.active {
+		return a.demoTick()
+	}
 	dirty := false
 	if a.modal != nil || a.speedEdit || a.rpFocus >= 0 || a.meterFocus != 0 {
 		// 输入光标闪烁需要持续重绘
@@ -1010,7 +1014,8 @@ func (a *App) drawToast(c *canvas) {
 	}
 	boxH := float32(len(lines))*lineH + 2*padY
 	x := c.w - 18 - boxW
-	y := c.h - 18 - boxH
+	// 上移 demoFabLift，避开右下角「游戏演示」悬浮按钮
+	y := c.h - 18 - boxH - demoFabLift
 
 	// box-shadow: 0 10px 30px rgba(0,0,0,.5)
 	for i := 5; i >= 1; i-- {
