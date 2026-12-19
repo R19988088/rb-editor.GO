@@ -256,6 +256,12 @@ func migrateChart(raw json.RawMessage) *chart.ChartData {
 			out.FlyTime = v
 		}
 	}
+	if r, ok := fields["offsetMs"]; ok {
+		if v, ok := parseRawNumber(r); ok {
+			vv := chart.ClampOffset(v)
+			out.OffsetMS = &vv
+		}
+	}
 	return out
 }
 

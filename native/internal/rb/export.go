@@ -54,6 +54,11 @@ func ExportPackage(o ExportOptions) ([]byte, error) {
 		if c == nil {
 			c = chart.EmptyChart(150)
 		}
+		// 谱面 offset（时间 0 对应的音频毫秒）默认 1500 = 客户端固定提前量，不用补；
+		// 不等于 1500 时导出把这差值补进所有时间，游戏里的对齐才和编辑器一致。
+		if delta := chart.ChartOffset(c) - clientLeadMs; delta != 0 {
+			c = chart.ShiftChart(c, delta)
+		}
 		end := 0.0
 		for i := range c.Notes {
 			n := &c.Notes[i]

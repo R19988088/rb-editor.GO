@@ -508,6 +508,16 @@ func (a *App) MouseMove(x, y float32) {
 		a.inputDrag(in, x)
 		return
 	}
+	// 右侧栏「谱面 offset」字段左右拖拽调值
+	if a.offDrag != nil {
+		a.dragOffsetField(x)
+		return
+	}
+	// 顶部难度页签左右拖拽：调该难度的等级（1..12）
+	if a.diffDrag != nil {
+		a.dragDiffLevel(x)
+		return
+	}
 	// Ctrl 拖拽小节线（拉伸重算 BPM）
 	if a.barDrag != nil {
 		g := a.geom()
@@ -656,6 +666,16 @@ func (a *App) MouseUp(x, y float32, button int, mods uint32) {
 	}
 	if in, _ := a.rpActiveInput(); in != nil && in.selDrag {
 		in.selDrag = false
+		return
+	}
+	// 右侧栏「谱面 offset」字段松手：结束拖拽（没拖动的单击只记下时间供双击判定）
+	if a.offDrag != nil {
+		a.rpOffsetFieldUp(x, y)
+		return
+	}
+	// 顶部难度页签松手：拖过 = 改完该难度的等级；没拖 = 点击切换难度
+	if a.diffDrag != nil {
+		a.diffTabMouseUp()
 		return
 	}
 	if a.seeking {

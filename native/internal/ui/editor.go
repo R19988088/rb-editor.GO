@@ -22,6 +22,7 @@ type chartSnapshot struct {
 	Links     []chart.Link
 	FlyTime   float64
 	Version   float64
+	OffsetMS  float64 // 谱面 offset：谱面时间 0 对应的音频毫秒（默认 1500）
 }
 
 type historyState struct {
@@ -98,6 +99,7 @@ func (a *App) snapshot() chartSnapshot {
 		Links:     append([]chart.Link(nil), a.State.Links...),
 		FlyTime:   a.State.FlyTime,
 		Version:   a.State.Version,
+		OffsetMS:  a.State.Lead,
 	}
 }
 
@@ -109,6 +111,8 @@ func (a *App) restore(s chartSnapshot) {
 	a.State.Links = append([]chart.Link(nil), s.Links...)
 	a.State.FlyTime = s.FlyTime
 	a.State.Version = s.Version
+	a.State.Lead = s.OffsetMS
+	a.applyLead()
 }
 
 func (a *App) hist() *historyState {

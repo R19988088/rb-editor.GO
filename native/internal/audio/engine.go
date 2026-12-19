@@ -52,6 +52,7 @@ type EngineState struct {
 	DurationMS float64
 	Rate       float64
 	DelayMS    int
+	LeadMS     float64
 	MusicVol   float64
 	HitVol     float64
 	HitSound   chart.SideSound
@@ -76,6 +77,7 @@ type Engine struct {
 	notes    []chart.MNote
 
 	delayMs  int
+	leadMs   float64 // 谱面 offset：谱面时间 0 对应的音频毫秒（默认 ClientLeadMS）
 	rate     float64
 	musicVol float64
 	hitVol   float64
@@ -133,6 +135,7 @@ func newEngineCore(devRate int) *Engine {
 	}
 	e := &Engine{
 		nowFn:       func() int64 { return time.Now().UnixNano() },
+		leadMs:      ClientLeadMS,
 		rate:        1,
 		musicVol:    1,
 		hitVol:      1,
@@ -231,6 +234,7 @@ func (e *Engine) State() EngineState {
 		DurationMS: e.duration,
 		Rate:       e.rate,
 		DelayMS:    e.delayMs,
+		LeadMS:     e.leadMs,
 		MusicVol:   e.musicVol,
 		HitVol:     e.hitVol,
 		HitSound:   e.hitSound,
@@ -304,6 +308,23 @@ func (e *Engine) SetDelay(ms int) {
 	}
 	e.mu.Lock()
 	e.delayMs = ms
+	if e.playing {
+		e.scheduleResyncLocked(160 * time.Millisecond)
+	}
+	e.mu.Unlock()
+}
+
+// SetLead 设置谱面 offset：谱面时间 0 对应的音频毫秒数（默认 ClientLeadMS = 1500）。
+// 只影响 BGM 起播位置（audioPos = 谱面时间 + lead + delay）；播放中会 160ms 防抖后 resync。
+func (e *Engine) SetLead(ms float64) {
+	if math.IsNaN(ms) || ms < 0 {
+		ms = 0
+	}
+	if ms > 600000 {
+		ms = 600000
+	}
+	e.mu.Lock()
+	e.leadMs = ms
 	if e.playing {
 		e.scheduleResyncLocked(160 * time.Millisecond)
 	}

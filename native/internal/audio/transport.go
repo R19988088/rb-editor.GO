@@ -56,7 +56,7 @@ func (e *Engine) startBgmLocked() {
 	}
 	dec := e.loaded.Decoded
 	durSec := dec.Duration()
-	offsetSec := (e.offsetRef + ClientLeadMS + float64(e.delayMs)) / 1000
+	offsetSec := (e.offsetRef + e.leadMs + float64(e.delayMs)) / 1000
 	if offsetSec > durSec {
 		offsetSec = durSec
 	}

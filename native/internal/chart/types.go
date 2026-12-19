@@ -111,6 +111,8 @@ type ChartData struct {
 	FlyTime   float64          `json:"flyTime"`
 	// Meters 拍号分段（仅工程内使用；.rb 格式没有拍号字段，导出时忽略）。
 	Meters []MeterEvent `json:"meters,omitempty"`
+	// OffsetMS 是「谱面 offset」：谱面时间 0 对应的音频时间（毫秒）。未设置（nil）= 1500。
+	OffsetMS *float64 `json:"offsetMs,omitempty"`
 }
 
 // Bool 返回 bool 指针（构造 MNote 可选字段用）。

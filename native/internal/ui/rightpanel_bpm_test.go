@@ -17,14 +17,14 @@ func TestRightPanelBpmField(t *testing.T) {
 	if got := a.rpInputs[rpBpmIdx].String(); got != "150" {
 		t.Fatalf("initial bpm field=%q want 150", got)
 	}
-	// Tab 顺序：Hard(11) 之后进入谱面 BPM（12）
-	a.MouseDown(rp.boxes[11].L+10, rp.labelYs[11]+4, 0, 0)
-	if a.rpFocus != 11 {
-		t.Fatalf("hard focus=%d want 11", a.rpFocus)
+	// Tab 顺序：最后一个可写信息字段（作者读音，4）之后跳过只读 BPM 进入谱面 BPM（7）
+	a.MouseDown(rp.boxes[4].L+10, rp.labelYs[4]+4, 0, 0)
+	if a.rpFocus != 4 {
+		t.Fatalf("artistHira focus=%d want 4", a.rpFocus)
 	}
 	a.KeyDown(0x09, 0)
 	if a.rpFocus != rpBpmIdx {
-		t.Fatalf("tab from hard focus=%d want %d", a.rpFocus, rpBpmIdx)
+		t.Fatalf("tab from artistHira focus=%d want %d", a.rpFocus, rpBpmIdx)
 	}
 	a.KeyDown(0x1B, 0)
 	if a.rpFocus != -1 || a.State.BPMEvents[0].Bpm != 150 {
@@ -54,10 +54,10 @@ func TestRightPanelBpmField(t *testing.T) {
 		t.Fatalf("dirty should be set")
 	}
 	// 最低/最高 BPM（只读派生字段）随之更新
-	if got := a.rpDesired(7); got != "180" {
+	if got := a.rpDesired(5); got != "180" {
 		t.Fatalf("min bpm=%q want 180", got)
 	}
-	if got := a.rpDesired(8); got != "180" {
+	if got := a.rpDesired(6); got != "180" {
 		t.Fatalf("max bpm=%q want 180", got)
 	}
 	// 撤销回 150，重做回 180
@@ -121,10 +121,10 @@ func TestRightPanelBpmField(t *testing.T) {
 		a.State.BPMEvents[1].Time != 4000 || a.State.BPMEvents[1].Bpm != 200 {
 		t.Fatalf("multi bpm after edit=%+v", a.State.BPMEvents)
 	}
-	if got := a.rpDesired(7); got != "140" {
+	if got := a.rpDesired(5); got != "140" {
 		t.Fatalf("min bpm multi=%q want 140", got)
 	}
-	if got := a.rpDesired(8); got != "200" {
+	if got := a.rpDesired(6); got != "200" {
 		t.Fatalf("max bpm multi=%q want 200", got)
 	}
 }

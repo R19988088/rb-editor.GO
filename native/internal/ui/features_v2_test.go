@@ -51,23 +51,46 @@ func TestRightPanelEditAndOffset(t *testing.T) {
 	}
 
 	// 只读字段（最低 BPM）点击不进入编辑
-	rbBox := rp.boxes[7]
-	a.MouseDown(rbBox.L+10, rp.labelYs[7]+4, 0, 0)
+	rbBox := rp.boxes[5]
+	a.MouseDown(rbBox.L+10, rp.labelYs[5]+4, 0, 0)
 	if a.rpFocus != -1 {
 		t.Fatalf("readonly bpm field should not focus, got %d", a.rpFocus)
 	}
 
-	// 难度数值字段：输入数字写回 Info.Levels
-	a.MouseDown(rp.boxes[11].L+10, rp.labelYs[11]+4, 0, 0)
-	if a.rpFocus != 11 {
-		t.Fatalf("hard focus=%d want 11", a.rpFocus)
+	// 谱面 offset 字段：默认 1500（当前难度谱面时间 0 对应的音频毫秒）；单击不编辑，双击进入文本编辑后提交 1777
+	if got := a.rpInputs[rpChartOffsetIdx].String(); got != "1500" {
+		t.Fatalf("chart offset field=%q want 1500", got)
 	}
-	for _, r := range "12" {
+	offBox := rp.boxes[rpChartOffsetIdx]
+	ox, oy := offBox.L+20, (offBox.T+offBox.B)/2
+	a.MouseDown(ox, oy, 0, 0)
+	a.MouseUp(ox, oy, 0, 0)
+	if a.rpFocus != -1 {
+		t.Fatalf("单击不应进入编辑: focus=%d", a.rpFocus)
+	}
+	a.MouseDown(ox, oy, 0, 0)
+	a.MouseUp(ox, oy, 0, 0)
+	if a.rpFocus != rpChartOffsetIdx {
+		t.Fatalf("双击后 chart offset focus=%d want %d", a.rpFocus, rpChartOffsetIdx)
+	}
+	for _, r := range "1777" {
 		a.Char(r)
 	}
+	if a.State.Lead != 1500 {
+		t.Fatalf("chart offset 提交前不应生效: %v", a.State.Lead)
+	}
 	a.KeyDown(vkReturn, 0)
-	if a.project.meta.Info.Levels == nil || a.project.meta.Info.Levels.Hard != 12 {
-		t.Fatalf("hard level=%v", a.project.meta.Info.Levels)
+	if a.rpFocus != -1 || a.State.Lead != 1777 {
+		t.Fatalf("chart offset commit focus=%d lead=%v want 1777", a.rpFocus, a.State.Lead)
+	}
+	if got := a.rpInputs[rpChartOffsetIdx].String(); got != "1777" {
+		t.Fatalf("chart offset field after commit=%q want 1777", got)
+	}
+	if !a.Undo() || a.State.Lead != 1500 {
+		t.Fatalf("undo chart offset: lead=%v want 1500", a.State.Lead)
+	}
+	if !a.Redo() || a.State.Lead != 1777 {
+		t.Fatalf("redo chart offset: lead=%v want 1777", a.State.Lead)
 	}
 }
 

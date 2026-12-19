@@ -390,6 +390,39 @@ func TestNudgeAndScroll(t *testing.T) {
 	}
 }
 
+func TestSetLeadShiftsBgmStart(t *testing.T) {
+	e, _ := newTestEngine(48000)
+	dec := makeDecoded(48000, 4.0, true)
+	e.SetAudio(PrepareDecoded(dec))
+	e.SetHitSound(chart.SideSound{})
+	// 谱面 offset 改成 500ms：谱面时间 0 对应音频 0.5s
+	e.SetLead(500)
+	if st := e.State(); st.LeadMS != 500 {
+		t.Fatalf("LeadMS got %v want 500", st.LeadMS)
+	}
+	e.Seek(0)
+	e.Play()
+	e.testRender(960)
+	fr := e.testRender(1)
+	want := dec.Channels[0][24000] // (0+500)ms = 0.5s → 24000
+	if math.Abs(float64(fr[0]-want)) > 1e-5 {
+		t.Fatalf("lead 起点 got %v want %v", fr[0], want)
+	}
+	// 播放中改 lead：Resync 后 BGM 按新 lead 起播
+	e.SetLead(1000)
+	e.Resync()
+	body := e.testRender(960 + 1)
+	y := dec.Channels[0][48000] // (0+1000)ms = 1.0s → 48000
+	if math.Abs(float64(body[960*2]-y)) > 1e-5 {
+		t.Fatalf("resync 后 lead 起点 got %v want %v", body[960*2], y)
+	}
+	// 越界钳制
+	e.SetLead(-50)
+	if got := e.State().LeadMS; got != 0 {
+		t.Fatalf("SetLead(-50) got %v want 0", got)
+	}
+}
+
 func TestGainSmoothing(t *testing.T) {
 	e, _ := newTestEngine(48000)
 	dec := makeDecoded(48000, 4.0, false) // 常量 0.5

@@ -68,6 +68,9 @@ type App struct {
 	menuHoverItm int
 	githubHover  bool
 	diffHover    int
+	diffDrag     *diffDragState   // 顶部难度页签按下/左右拖拽（调该难度的等级 1..12）
+	offDrag      *offsetDragState // 右侧栏「谱面 offset」字段拖拽调值
+	offClick     offsetClickInfo  // 上次在「谱面 offset」字段上按下的时间/位置（双击判定）
 
 	// P5 编辑交互（瞬时状态，不参与保存）
 	diffStore    map[chart.Difficulty]chartSnapshot
@@ -133,10 +136,10 @@ type App struct {
 	volDrag int // 0 无，1 音乐，2 打击音
 
 	// 右侧栏（歌曲信息 / 音频 / 偏移补偿）
-	rpInputs    []*textInput
-	rpFocus      int // -1 无焦点，否则 rpInputs 下标
+	rpInputs     []*textInput
+	rpFocus      int     // -1 无焦点，否则 rpInputs 下标
 	rpOffsetBase float64 // 聚焦偏移补偿前的值（Esc 取消时还原）
-	rpScroll    float32
+	rpScroll     float32
 	pendingAudio *pendingAudioLoad
 }
 

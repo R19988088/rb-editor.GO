@@ -52,6 +52,11 @@ var menuDefs = []menuDef{
 
 var diffLabels = []string{"Basic", "Medium", "Hard"}
 
+const (
+	diffTabPadX float32 = 10 // 难度页签左右内边距
+	diffTabGap  float32 = 6  // 难度名与 offset 数字之间的间距
+)
+
 type menuBtnGeom struct {
 	icon  string
 	label string
@@ -113,14 +118,17 @@ func (a *App) menuBarGeom(c *canvas) menuBarGeom {
 	ghW := 22 + 14 + 6 + ghTW
 	g.github = uiRect{L: x, T: btnY, R: x + ghW, B: btnY + btnH}
 
-	// 难度页签
+	// 难度页签：每个页签 = 难度名 + 该难度的等级数值（如「Hard 10」，1..12），左右拖拽调等级。
+	// 等级数值的宽度固定按两位数字（12）预留，拖拽时数字位数变化不会让页签左右抖动。
 	tabStyle := c.textStyle(11.5, 400, render.Hex(0x8b9bb2))
+	tabValStyle := c.monoStyle(10, 400, render.Hex(0x8b9bb2))
 	tabLH := c.lhText("Basic", 11.5, 400)
 	tabH := 10 + tabLH
+	tabValW := c.measure("12", tabValStyle)
 	tabW := make([]float32, len(diffLabels))
 	total := float32(0)
 	for i, d := range diffLabels {
-		tabW[i] = c.measure(d, tabStyle) + 28
+		tabW[i] = diffTabPadX + c.measure(d, tabStyle) + diffTabGap + tabValW + diffTabPadX
 		total += tabW[i]
 		if i > 0 {
 			total += 2
@@ -224,7 +232,8 @@ func (a *App) menuMouseDown(x, y float32) bool {
 			if r.contains(x, y) {
 				a.menuOpen = -1
 				a.menuHoverItm = -1
-				a.switchDifficulty(chart.Difficulty(diffLabels[i]))
+				// 按下先记起点：松手时没拖动才切难度，拖动了则是左右调该难度的等级
+				a.diffTabMouseDown(i, x)
 				return true
 			}
 		}
@@ -260,6 +269,8 @@ func (a *App) switchDifficulty(d chart.Difficulty) {
 		a.State.BPMEvents = []chart.BpmEvent{{Time: 0, Bpm: 150}}
 		a.State.FlyTime = 2400
 		a.State.Version = 13
+		a.State.Lead = chart.DefaultOffsetMS
+		a.applyLead()
 	}
 	a.State.Selected = nil
 	a.clip = nil

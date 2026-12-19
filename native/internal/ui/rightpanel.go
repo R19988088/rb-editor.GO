@@ -6,25 +6,26 @@ import (
 	"strings"
 
 	"rbeditor/internal/chart"
-	"rbeditor/internal/rb"
 	"rbeditor/internal/render"
 	"rbeditor/internal/win32"
 )
 
 // ── 右侧信息栏（原生版新增）──────────────────────────────────────────────
 //
-// 网页版没有这一列；用户要求单独在右侧放一列，用来直接编辑全部歌曲字段、谱面 BPM（当前难度
-// 时间 0 的初始 BPM）、音频路径与「偏移补偿」（原底部播放条的「延迟」移到这里并改名，
-// 默认 70 ms，给 App 用的补偿）。
+// 网页版没有这一列；用户要求单独在右侧放一列，用来直接编辑歌曲字段、谱面 BPM（当前难度
+// 时间 0 的初始 BPM）、谱面 offset（当前难度谱面时间 0 对应的音频毫秒，默认 1500）、
+// 音频路径与「偏移补偿」（原底部播放条的「延迟」移到这里并改名，默认 70 ms，给 App 用的补偿）。
+// 难度的三个等级（1..12）不在这里：直接在顶部难度页签上左右拖拽调整。
 
 const rbW float32 = 250
 
 const (
-	rpInfoCount  = 12 // 歌曲信息字段数（与歌曲信息弹窗一致）
-	rpBpmIdx     = 12 // 谱面 BPM 输入框下标（当前难度时间 0 的初始 BPM，可写，可撤销）
-	rpAudioIdx   = 13 // 音频路径输入框下标
-	rpOffsetIdx  = 14 // 偏移补偿输入框下标
-	rpInputCount = 15
+	rpInfoCount      = 7  // 歌曲信息字段数：ID / 曲名 / 曲名读音 / 作者名 / 作者读音 / 最低 BPM / 最高 BPM
+	rpBpmIdx         = 7  // 谱面 BPM 输入框下标（当前难度时间 0 的初始 BPM，可写，可撤销）
+	rpChartOffsetIdx = 8  // 谱面 offset 输入框下标（当前难度谱面时间 0 对应的音频毫秒，可写，可撤销）
+	rpAudioIdx       = 9  // 音频路径输入框下标
+	rpOffsetIdx      = 10 // 偏移补偿输入框下标
+	rpInputCount     = 11
 )
 
 type rpFieldDef struct {
@@ -40,39 +41,36 @@ var rpFieldDefs = []rpFieldDef{
 	{key: "id", label: "歌曲 ID", numeric: true},
 	{key: "title", label: "曲名"},
 	{key: "titleHira", label: "曲名读音"},
-	{key: "titleRoman", label: "曲名罗马字"},
 	{key: "artist", label: "作者名"},
 	{key: "artistHira", label: "作者读音"},
-	{key: "artistRoman", label: "作者罗马字"},
 	{key: "bpmMin", label: "最低 BPM", readonly: true},
 	{key: "bpmMax", label: "最高 BPM", readonly: true},
-	{key: "basic", label: "难度 Basic", numeric: true, textCol: render.Hex(0x4ade80), ringCol: render.Color{R: 0x4a, G: 0xde, B: 0x80, A: 0.38}},
-	{key: "medium", label: "难度 Medium", numeric: true, textCol: render.Hex(0xffc451), ringCol: render.Color{R: 0xff / 255.0, G: 0xc4 / 255.0, B: 0x51 / 255.0, A: 0.38}},
-	{key: "hard", label: "难度 Hard", numeric: true, textCol: render.Hex(0xff5c7a), ringCol: render.Color{R: 1, G: 0x5c / 255.0, B: 0x7a / 255.0, A: 0.38}},
 }
 
 const (
-	rpHintAudio  = "拖入音频文件，或输入路径后回车"
-	rpHintOffset = "给 App 用的偏移补偿，默认 70 ms"
-	rpHintBpm    = "当前难度时间 0 的初始 BPM，可撤销"
+	rpHintAudio       = "拖入音频文件，或输入路径后回车"
+	rpHintOffset      = "给 App 用的偏移补偿，默认 70 ms"
+	rpHintBpm         = "当前难度时间 0 的初始 BPM，可撤销"
+	rpHintChartOffset = "拖拽调数值，双击编辑，默认 1500"
 )
 
 // rpGeom 是右侧栏的布局（绘制与命中测试共用）。坐标为 CSS 逻辑像素。
 type rpGeom struct {
-	x, y, w, h                       float32
-	secX, secW                       float32
-	padTop, titleH, labelH, inputH   float32
-	rowStep                          float32
-	card1Y, card1H                   float32
-	cardBpmY, cardBpmH               float32
-	card2Y, card2H                   float32
-	card3Y, card3H                   float32
-	boxes                            [rpInputCount]render.Rect
-	labelYs                          [rpInputCount]float32
-	hintBpmY, hintAudioY, hintOffsetY float32
-	contentBottom                    float32 // 未滚动时最后一张卡片底边 y
-	maxScroll                        float32
-	hasScroll                        bool
+	x, y, w, h                                          float32
+	secX, secW                                          float32
+	padTop, titleH, labelH, inputH                      float32
+	rowStep                                             float32
+	card1Y, card1H                                      float32
+	cardBpmY, cardBpmH                                  float32
+	cardChartOffY, cardChartOffH                        float32
+	card2Y, card2H                                      float32
+	card3Y, card3H                                      float32
+	boxes                                               [rpInputCount]render.Rect
+	labelYs                                             [rpInputCount]float32
+	hintBpmY, hintChartOffsetY, hintAudioY, hintOffsetY float32
+	contentBottom                                       float32 // 未滚动时最后一张卡片底边 y
+	maxScroll                                           float32
+	hasScroll                                           bool
 }
 
 func (a *App) rpLayout(c *canvas) rpGeom {
@@ -85,16 +83,18 @@ func (a *App) rpLayout(c *canvas) rpGeom {
 
 	g.padTop = c.bw + 8
 	g.titleH = c.lhText("歌曲信息", 9.5, 700)
-	g.labelH = c.lhText("曲名罗马字", 10, 400)
+	g.labelH = c.lhText("曲名读音", 10, 400)
 	g.inputH = 27
 	g.rowStep = g.labelH + 2 + g.inputH + 3
 
 	// 先按「没有滚动条」估算高度（卡片高度与宽度无关）
 	c1Total := float32(rpInfoCount)*g.rowStep - 3
-	bodyCard := g.labelH + 2 + g.inputH + 3 + c.lhText("给 App 用的偏移补偿", 10, 400)
 	bodyBpm := g.labelH + 2 + g.inputH + 3 + c.lhText(rpHintBpm, 10, 400)
+	bodyChartOff := g.labelH + 2 + g.inputH + 3 + c.lhText(rpHintChartOffset, 10, 400)
+	bodyCard := g.labelH + 2 + g.inputH + 3 + c.lhText(rpHintOffset, 10, 400)
 	cardH1 := g.padTop + g.titleH + 8 + c1Total + g.padTop
 	cardHBpm := g.padTop + g.titleH + 8 + bodyBpm + g.padTop
+	cardHChartOff := g.padTop + g.titleH + 8 + bodyChartOff + g.padTop
 	cardH2 := g.padTop + g.titleH + 8 + bodyCard + g.padTop
 
 	g.hasScroll = false
@@ -103,12 +103,14 @@ func (a *App) rpLayout(c *canvas) rpGeom {
 		g.card1H = cardH1
 		g.cardBpmY = g.card1Y + cardH1 + tbCardGap
 		g.cardBpmH = cardHBpm
-		g.card2Y = g.cardBpmY + cardHBpm + tbCardGap
+		g.cardChartOffY = g.cardBpmY + cardHBpm + tbCardGap
+		g.cardChartOffH = cardHChartOff
+		g.card2Y = g.cardChartOffY + cardHChartOff + tbCardGap
 		g.card2H = cardH2
 		g.card3Y = g.card2Y + cardH2 + tbCardGap
 		g.card3H = cardH2
 		g.contentBottom = g.card3Y + cardH2
-		total := tbTopPad + cardH1 + tbCardGap + cardHBpm + tbCardGap + cardH2 + tbCardGap + cardH2 + tbTopPad
+		total := tbTopPad + cardH1 + tbCardGap + cardHBpm + tbCardGap + cardHChartOff + tbCardGap + cardH2 + tbCardGap + cardH2 + tbTopPad
 		if total > g.h {
 			g.maxScroll = total - g.h
 			g.hasScroll = true
@@ -137,7 +139,7 @@ func (a *App) rpLayout(c *canvas) rpGeom {
 	bx := g.secX + c.bw + 10
 	bw := g.secW - 2*c.bw - 20
 
-	// 歌曲信息 12 个字段
+	// 歌曲信息字段
 	bodyTop := g.card1Y + g.padTop + g.titleH + 8
 	for i := 0; i < rpInfoCount; i++ {
 		g.labelYs[i] = bodyTop + float32(i)*g.rowStep
@@ -145,10 +147,15 @@ func (a *App) rpLayout(c *canvas) rpGeom {
 		g.boxes[i] = rect(bx, by, bw, g.inputH)
 	}
 	// 谱面 BPM
-	bodyBpm = g.cardBpmY + g.padTop + g.titleH + 8
-	g.labelYs[rpBpmIdx] = bodyBpm
-	g.boxes[rpBpmIdx] = rect(bx, bodyBpm+g.labelH+2, bw, g.inputH)
-	g.hintBpmY = bodyBpm + g.labelH + 2 + g.inputH + 3
+	bodyBpmY := g.cardBpmY + g.padTop + g.titleH + 8
+	g.labelYs[rpBpmIdx] = bodyBpmY
+	g.boxes[rpBpmIdx] = rect(bx, bodyBpmY+g.labelH+2, bw, g.inputH)
+	g.hintBpmY = bodyBpmY + g.labelH + 2 + g.inputH + 3
+	// 谱面 offset
+	bodyChartOffY := g.cardChartOffY + g.padTop + g.titleH + 8
+	g.labelYs[rpChartOffsetIdx] = bodyChartOffY
+	g.boxes[rpChartOffsetIdx] = rect(bx, bodyChartOffY+g.labelH+2, bw, g.inputH)
+	g.hintChartOffsetY = bodyChartOffY + g.labelH + 2 + g.inputH + 3
 	// 音频
 	body2 := g.card2Y + g.padTop + g.titleH + 8
 	g.labelYs[rpAudioIdx] = body2
@@ -171,6 +178,8 @@ func (a *App) rpInitInputs() {
 	}
 	ins[rpBpmIdx] = newInput("", true)
 	ins[rpBpmIdx].maxLen = 12
+	ins[rpChartOffsetIdx] = newInput("", true)
+	ins[rpChartOffsetIdx].maxLen = 8
 	ins[rpAudioIdx] = newInput("", false)
 	ins[rpAudioIdx].maxLen = 500
 	ins[rpAudioIdx].placeholder = "拖入音频，或点此输入路径"
@@ -245,6 +254,8 @@ func (a *App) rpDesired(idx int) string {
 	case rpBpmIdx:
 		// 与舞台 BPM 线标签同一套数字格式；取当前难度时间 0 生效的 BPM
 		return formatBpm(chart.BpmAt(a.State.BPMEvents, 0))
+	case rpChartOffsetIdx:
+		return strconv.FormatFloat(math.Round(a.State.Lead), 'f', 0, 64)
 	case rpAudioIdx:
 		return a.project.audioPath
 	case rpOffsetIdx:
@@ -256,29 +267,13 @@ func (a *App) rpDesired(idx int) string {
 	case 2:
 		return optStr(info.TitleHira)
 	case 3:
-		return optStr(info.TitleRoman)
-	case 4:
 		return optStr(info.Artist)
-	case 5:
+	case 4:
 		return optStr(info.ArtistHira)
-	case 6:
-		return optStr(info.ArtistRoman)
-	case 7:
+	case 5:
 		return jsNum(a.liveBpmRange().Min)
-	case 8:
+	case 6:
 		return jsNum(a.liveBpmRange().Max)
-	}
-	lv := rb.Levels{}
-	if info.Levels != nil {
-		lv = *info.Levels
-	}
-	switch idx {
-	case 9:
-		return jsNum(lv.Basic)
-	case 10:
-		return jsNum(lv.Medium)
-	case 11:
-		return jsNum(lv.Hard)
 	}
 	return ""
 }
@@ -350,7 +345,28 @@ func (a *App) drawRightPanel(c *canvas) {
 		c.textLeft(rpHintBpm, box.L, g.hintBpmY, lh, hintSt)
 	})
 
-	// ── 3. 音频 ──
+	// ── 3. 谱面 offset（当前难度谱面时间 0 对应的音频毫秒，默认 1500；拖拽调值，双击编辑）──
+	a.tbSection(c, m, g.secX, g.cardChartOffY, g.cardChartOffH, "谱面 offset", g.padTop, g.titleH, func(bx, by, bw float32) {
+		box := g.boxes[rpChartOffsetIdx]
+		dragging := a.offDrag != nil && a.offDrag.dragging
+		lst := labelSt
+		if dragging {
+			lst.Color = render.Hex(0xffd27a)
+		}
+		c.drawTracked("谱面 offset", box.L, g.labelYs[rpChartOffsetIdx], g.labelH, lst, 0.4, 0)
+		edge := render.Color{}
+		if dragging {
+			edge = render.Color{R: 1, G: 0xc4 / 255.0, B: 0x51 / 255.0, A: 0.85}
+		}
+		a.drawInputEx(c, a.rpInputs[rpChartOffsetIdx], box, a.rpFocus == rpChartOffsetIdx, edge, render.Color{})
+		msSt := c.textStyle(10.5, 400, render.Hex(0x7d8ba2))
+		msSt.VAlign = 1
+		c.textLeft("ms", box.R+c.bw+4, box.T, box.H(), msSt)
+		lh := c.lhText(rpHintChartOffset, 10, 400)
+		c.textLeft(rpHintChartOffset, box.L, g.hintChartOffsetY, lh, hintSt)
+	})
+
+	// ── 4. 音频 ──
 	a.tbSection(c, m, g.secX, g.card2Y, g.card2H, "音频", g.padTop, g.titleH, func(bx, by, bw float32) {
 		box := g.boxes[rpAudioIdx]
 		c.drawTracked("音频路径", box.L, g.labelYs[rpAudioIdx], g.labelH, labelSt, 0.4, 0)
@@ -359,7 +375,7 @@ func (a *App) drawRightPanel(c *canvas) {
 		c.textLeft(rpHintAudio, box.L, g.hintAudioY, lh, hintSt)
 	})
 
-	// ── 4. 偏移补偿 ──
+	// ── 5. 偏移补偿 ──
 	a.tbSection(c, m, g.secX, g.card3Y, g.card3H, "偏移补偿", g.padTop, g.titleH, func(bx, by, bw float32) {
 		box := g.boxes[rpOffsetIdx]
 		c.drawTracked("偏移补偿", box.L, g.labelYs[rpOffsetIdx], g.labelH, labelSt, 0.4, 0)
@@ -416,6 +432,13 @@ func (a *App) rpCommitFocus() {
 			if rv := math.Round(v*1000) / 1000; rv > 0 {
 				a.setInitialBpm(rv)
 			}
+		}
+		in.SetText(a.rpDesired(idx))
+	case rpChartOffsetIdx:
+		// 谱面 offset：失焦/回车才生效（0..60000，取整到 ms，可撤销）
+		text := strings.TrimSpace(in.String())
+		if v, ok := parseJSNumber(text); ok {
+			a.setChartOffset(v)
 		}
 		in.SetText(a.rpDesired(idx))
 	case rpOffsetIdx:
@@ -501,34 +524,10 @@ func (a *App) rpAfterChange(idx int) {
 		info.TitleHira = &v
 	case 3:
 		v := text
-		info.TitleRoman = &v
+		info.Artist = &v
 	case 4:
 		v := text
-		info.Artist = &v
-	case 5:
-		v := text
 		info.ArtistHira = &v
-	case 6:
-		v := text
-		info.ArtistRoman = &v
-	case 9, 10, 11:
-		v, ok := parseNum()
-		if !ok {
-			return
-		}
-		lv := rb.Levels{}
-		if info.Levels != nil {
-			lv = *info.Levels
-		}
-		switch idx {
-		case 9:
-			lv.Basic = v
-		case 10:
-			lv.Medium = v
-		case 11:
-			lv.Hard = v
-		}
-		info.Levels = &lv
 	default:
 		return
 	}
@@ -554,6 +553,11 @@ func (a *App) rpMouseDown(x, y float32, mods uint32) bool {
 				if a.rpFocus >= 0 {
 					a.rpCommitFocus()
 				}
+				return true
+			}
+			if i == rpChartOffsetIdx && a.rpFocus != i {
+				// 谱面 offset：单击不编辑；按住左右拖拽调值，双击进入文本编辑
+				a.rpOffsetFieldDown(x, y)
 				return true
 			}
 			if a.rpFocus != i {

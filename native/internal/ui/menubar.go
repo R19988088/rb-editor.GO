@@ -93,13 +93,15 @@ func (a *App) drawMenuBar(c *canvas) {
 		}
 	}
 
-	// 难度页签
+	// 难度页签：难度名 + 该难度的等级数值（1..12，左右拖拽调整）
 	tabStyle := c.textStyle(11.5, 400, render.Hex(0x8b9bb2))
+	tabValStyle := c.monoStyle(10, 400, render.Hex(0x8b9bb2))
 	c.roundBoxBorder(g.tabContainer.L, g.tabContainer.T, g.tabContainer.w(), g.tabContainer.h(), 8,
 		render.Hex(0x101822), render.Hex(0x1f2a3b), c.bw)
 	for i, d := range g.tabLabels {
 		r := g.tabs[i]
 		active := string(a.State.Difficulty) == d
+		dragging := a.diffDrag != nil && a.diffDrag.dragging && a.diffDrag.idx == i
 		if active {
 			c.r.FillRoundedGradient(c.snapRect(r.L, r.T, r.w(), r.h()), 6, 6,
 				r.L, r.T, r.L, r.B,
@@ -113,12 +115,28 @@ func (a *App) drawMenuBar(c *canvas) {
 		st := tabStyle
 		if active {
 			st.Color = render.Hex(0xeef6ff)
-		} else if a.diffHover == i {
+		} else if a.diffHover == i || dragging {
 			st.Color = render.Hex(0xdce8f7)
 		}
-		st.Align = 1
+		// 等级数值：拖拽中金色高亮；当前难度亮蓝；其余按标签的明暗
+		vst := tabValStyle
+		switch {
+		case dragging:
+			vst.Color = render.Hex(0xffd27a)
+		case active:
+			vst.Color = render.Hex(0x8fd0ff)
+		case a.diffHover == i:
+			vst.Color = render.Hex(0x9db9d8)
+		default:
+			vst.Color = render.Hex(0x7793b3)
+		}
 		st.VAlign = 1
-		c.text(d, render.Rect{L: r.L, T: r.T + 5, R: r.R, B: r.B - 1}, st)
+		vst.VAlign = 1
+		nameW := c.measure(d, tabStyle)
+		valTxt := a.diffTabLevelText(d)
+		valW := c.measure(valTxt, tabValStyle)
+		c.text(d, render.Rect{L: r.L + diffTabPadX, T: r.T + 5, R: r.L + diffTabPadX + nameW, B: r.B - 1}, st)
+		c.text(valTxt, render.Rect{L: r.R - diffTabPadX - valW, T: r.T + 5, R: r.R - diffTabPadX, B: r.B - 1}, vst)
 	}
 
 	// 展开的菜单面板：绘制在最上层（脱离工具栏裁剪区）
