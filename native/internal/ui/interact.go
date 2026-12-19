@@ -683,6 +683,7 @@ func (a *App) MouseUp(x, y float32, button int, mods uint32) {
 		return
 	}
 	if a.demo != nil && a.demo.active {
+		a.demoMouseUp(x, y)
 		return
 	}
 	if a.modal != nil {

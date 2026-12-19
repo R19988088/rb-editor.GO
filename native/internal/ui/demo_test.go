@@ -3,6 +3,7 @@ package ui
 import (
 	"math"
 	"testing"
+	"time"
 
 	"rbeditor/internal/chart"
 	"rbeditor/internal/win32"
@@ -831,4 +832,163 @@ func TestDemoPocketConstant(t *testing.T) {
 			t.Fatalf("三圆圈 180° 关系不成立 x=%v: blue=(%v,%v) red(1−)=(%v,%v)", cx, bx, by, rx, ry)
 		}
 	}
+}
+
+// TestDemoSpeedControl 演示倍速：右侧 [−] x1.0 [+] 控件，1.0–3.0、0.1 步进（clamp 到边界），
+// 无音频墙钟路径的谱面时间按倍速推进。
+func TestDemoSpeedControl(t *testing.T) {
+	for _, tc := range []struct{ in, want float64 }{
+		{0.2, 1.0}, {1.0, 1.0}, {1.04, 1.0}, {1.05, 1.1}, {2.5, 2.5}, {2.54, 2.5},
+		{2.96, 3.0}, {3.0, 3.0}, {3.6, 3.0},
+	} {
+		if got := demoClampSpeed(tc.in); got != tc.want {
+			t.Fatalf("demoClampSpeed(%v)=%v want %v", tc.in, got, tc.want)
+		}
+	}
+
+	a := newFixTestApp(t)
+	a.State.Notes = demoTestNotes()
+	a.Render()
+	c := newCanvas(a, a.r)
+	btn := a.demoButtonRect(c)
+	clickAt(a, (btn.L+btn.R)/2, (btn.T+btn.B)/2)
+	d := a.demo
+	if d == nil || !d.active {
+		t.Fatalf("未进入演示")
+	}
+	if d.speed != 1.0 {
+		t.Fatalf("默认倍速=%v want 1.0", d.speed)
+	}
+	L := demoLayoutAt(c, d.two)
+	// 控件在右侧、竖排居中：整体在窗口右半区、贴右缘内 padX，且在场地可用区内
+	if L.spdDnBtn.L < c.w/2 || math.Abs(float64(L.spdUpBtn.R-(c.w-L.padX))) > 0.01 {
+		t.Fatalf("倍速控件未在右侧: dn=%+v up=%+v w=%v padX=%v", L.spdDnBtn, L.spdUpBtn, c.w, L.padX)
+	}
+	if L.spdDnBtn.T < L.areaTop || L.spdDnBtn.B > L.areaBot {
+		t.Fatalf("倍速控件超出场地可用区: %+v area=%v..%v", L.spdDnBtn, L.areaTop, L.areaBot)
+	}
+
+	cxUp, cy := (L.spdUpBtn.L+L.spdUpBtn.R)/2, (L.spdUpBtn.T+L.spdUpBtn.B)/2
+	cxDn := (L.spdDnBtn.L + L.spdDnBtn.R) / 2
+	for i := 0; i < 3; i++ {
+		clickAt(a, cxUp, cy)
+	}
+	if math.Abs(d.speed-1.3) > 1e-9 {
+		t.Fatalf("点 3 次 + 后倍速=%v want 1.3", d.speed)
+	}
+	for i := 0; i < 30; i++ {
+		clickAt(a, cxUp, cy)
+	}
+	if d.speed != 3.0 {
+		t.Fatalf("倍速上限=%v want 3.0", d.speed)
+	}
+	clickAt(a, cxDn, cy)
+	if math.Abs(d.speed-2.9) > 1e-9 {
+		t.Fatalf("点 1 次 − 后倍速=%v want 2.9", d.speed)
+	}
+	a.Render()
+	for i := 0; i < 30; i++ {
+		clickAt(a, cxDn, cy)
+	}
+	if d.speed != 1.0 {
+		t.Fatalf("倍速下限=%v want 1.0", d.speed)
+	}
+
+	// 墙钟路径（无音频）：lastTick 回拨 100ms → 谱面时间前进 dt·speed
+	d.phase = demoPlaying
+	d.now = 0
+	d.lastTick = time.Now().Add(-100 * time.Millisecond)
+	a.setDemoSpeed(2.5)
+	if d.speed != 2.5 {
+		t.Fatalf("倍速=%v want 2.5", d.speed)
+	}
+	a.Tick()
+	if d.now < 200 || d.now > 320 {
+		t.Fatalf("2.5x 墙钟 100ms 后 now=%v want≈250", d.now)
+	}
+	if a.engine != nil && a.engine.State().Playing { // 无音频时引擎不应被拉起
+		t.Fatalf("无音频不应启动引擎")
+	}
+	a.KeyDown(win32.VK_ESCAPE, 0)
+}
+
+// TestDemoSeekRewind 演示倒带：点/拖底部进度条跳到任意时间（重置连击/特效并按新时间重算已命中数），
+// ←/→ 每次 ±2s；结束态往回拖恢复播放。
+func TestDemoSeekRewind(t *testing.T) {
+	a := newFixTestApp(t)
+	a.State.Notes = demoTestNotes()
+	a.Render()
+	c := newCanvas(a, a.r)
+	btn := a.demoButtonRect(c)
+	clickAt(a, (btn.L+btn.R)/2, (btn.T+btn.B)/2)
+	d := a.demo
+	if d == nil || !d.active {
+		t.Fatalf("未进入演示")
+	}
+	L := demoLayoutAt(c, d.two)
+	cy := L.progY
+
+	// 点进度条 50% → 谱面时间≈2250ms，已命中数=该时刻前的事件数，不产生爆点特效
+	clickAt(a, L.progX+L.progW*0.5, cy)
+	if math.Abs(d.now-2250) > 1 {
+		t.Fatalf("点 50%% 进度条 now=%v want≈2250", d.now)
+	}
+	wantCombo := 0
+	for _, ev := range d.hits {
+		if ev.t <= d.now+0.001 {
+			wantCombo++
+		}
+	}
+	if d.combo != wantCombo || d.hitIdx != wantCombo || len(d.fx) != 0 || d.maxCombo != wantCombo {
+		t.Fatalf("倒带后结算: combo=%d idx=%d max=%d fx=%d want %d/0fx", d.combo, d.hitIdx, d.maxCombo, len(d.fx), wantCombo)
+	}
+	a.Render()
+
+	// 按住拖到 80% 再拖回 20%（MouseDown→MouseMove→MouseUp）
+	a.MouseDown(L.progX+L.progW*0.8, cy, 0, 0)
+	if !d.seekDrag {
+		t.Fatalf("按进度条应进入拖拉状态")
+	}
+	a.MouseMove(L.progX+L.progW*0.2, cy)
+	if math.Abs(d.now-900) > 1 {
+		t.Fatalf("拖到 20%% now=%v want≈900", d.now)
+	}
+	a.MouseUp(L.progX+L.progW*0.2, cy, 0, 0)
+	if d.seekDrag {
+		t.Fatalf("松手应结束拖拉")
+	}
+	at := d.now
+	a.MouseMove(L.progX+L.progW*0.9, cy)
+	if d.now != at {
+		t.Fatalf("松手后移动不应再跳转: %v → %v", at, d.now)
+	}
+
+	// ←/→ 退/进 2 秒（夹在 startMS..endMS）
+	a.KeyDown(win32.VK_RIGHT, 0)
+	if math.Abs(d.now-2900) > 1 {
+		t.Fatalf("→ 后 now=%v want≈2900", d.now)
+	}
+	a.KeyDown(win32.VK_LEFT, 0)
+	a.KeyDown(win32.VK_LEFT, 0)
+	if d.now != d.startMS {
+		t.Fatalf("← 两次应夹到起点: now=%v", d.now)
+	}
+	a.KeyDown(win32.VK_RIGHT, 0)
+	if math.Abs(d.now-2000) > 1 {
+		t.Fatalf("起点 → now=%v want 2000", d.now)
+	}
+
+	// 演奏完成后往回拖 → 回到播放态并继续
+	d.now = d.endMS
+	a.Tick()
+	if d.phase != demoFinished {
+		t.Fatalf("到终点应 finished: %v", d.phase)
+	}
+	a.Render()
+	clickAt(a, L.progX+L.progW*0.3, cy)
+	if d.phase != demoPlaying {
+		t.Fatalf("结束态倒带后应恢复播放: %v", d.phase)
+	}
+	a.Render()
+	a.KeyDown(win32.VK_ESCAPE, 0)
 }

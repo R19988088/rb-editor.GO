@@ -338,9 +338,11 @@ type demoState struct {
 	now      float64 // 当前谱面时间（ms）
 	savedNow float64 // 进入前的编辑器播放头（退出时还原）
 
-	useEngine bool // 时间由音频引擎驱动（有音频且起播成功）
+	useEngine bool    // 时间由音频引擎驱动（有音频且起播成功）
 	lastTick  time.Time
 	animT     float64 // 动画时钟（秒；暂停时不前进）
+	speed     float64 // 演示倍速 1.0–3.0（步进 0.1；UI 右侧调速控件）
+	seekDrag  bool    // 正在拖动底部进度条倒带/快进
 
 	notes  []demoObj
 	hits   []demoHitEv
@@ -353,6 +355,28 @@ type demoState struct {
 	lastHitAnim float64
 
 	hoverPause, hoverExit, hoverReplay, hoverBack bool
+	hoverSpdDn, hoverSpdUp                         bool
+}
+
+// 演示倍速范围：1.0–3.0，步进 0.1（用户需求：右侧切换，小数点后 1 位，如 x2.5）。
+const (
+	demoSpeedMin  = 1.0
+	demoSpeedMax  = 3.0
+	demoSpeedStep = 0.1
+)
+
+// demoClampSpeed 把倍速规整到 1.0–3.0、0.1 步进（按十分位取整，避免浮点漂移）。
+func demoClampSpeed(v float64) float64 {
+	t := math.Round(v * 10)
+	minT := math.Round(demoSpeedMin * 10)
+	maxT := math.Round(demoSpeedMax * 10)
+	if t < minT {
+		t = minT
+	}
+	if t > maxT {
+		t = maxT
+	}
+	return t / 10
 }
 
 // demoRng 是 APK 转换器实际使用的 RNG w.a（C0995a）：32 位 Mulberry32。
@@ -1064,15 +1088,16 @@ func (a *App) enterDemo() {
 
 	d := a.buildDemo()
 	d.savedNow = a.State.Now
+	d.speed = 1.0
 
 	if a.engine != nil {
 		if a.engine.State().Playing {
 			a.engine.Pause()
 		}
 		a.State.Playing = false
-		// 演示固定 1x 速度；其余（音量 / 延迟 / 谱面 offset / 打击音开关）沿用用户设置
+		// 演示从 1.0x 起步（右侧控件可调 1.0–3.0）；其余（音量 / 延迟 / 谱面 offset / 打击音开关）沿用用户设置
 		a.pushSettingsToEngine()
-		a.engine.SetRate(1)
+		a.engine.SetRate(d.speed)
 		a.engine.SetNotes(a.currentNotes())
 		if a.State.HasAudio {
 			a.engine.Seek(d.startMS)
@@ -1129,6 +1154,7 @@ func (a *App) restartDemo() {
 	// 这里只要工程有音频就重新尝试接管，保证「再看一遍」同样带 BGM 与打击音。
 	d.useEngine = false
 	if a.engine != nil && a.State.HasAudio {
+		a.engine.SetRate(d.speed)
 		a.engine.Seek(d.startMS)
 		a.engine.Play()
 		if st := a.engine.State(); st.Playing {
@@ -1168,6 +1194,84 @@ func (a *App) toggleDemoPause() {
 	}
 }
 
+// setDemoSpeed 调整演示倍速（1.0–3.0，0.1 步进）：有音频时同步给引擎（resync 后 BGM/时钟按新倍速走），
+// 无音频时 demoTick 的墙钟按 d.speed 推进谱面时间。
+func (a *App) setDemoSpeed(v float64) {
+	d := a.demo
+	if d == nil || !d.active {
+		return
+	}
+	v = demoClampSpeed(v)
+	if v == d.speed {
+		return
+	}
+	d.speed = v
+	if a.engine != nil {
+		a.engine.SetRate(v)
+	}
+}
+
+// demoSeek 把演示播放头跳到指定谱面时间（倒带 / 快进）：重置连击与特效，按新时间点重算已命中数
+// （不补放此前命中的爆点特效），并同步音频引擎（播放中从新位置续播，暂停中只移动位置）。
+func (a *App) demoSeek(t float64) {
+	d := a.demo
+	if d == nil || !d.active {
+		return
+	}
+	if t < d.startMS {
+		t = d.startMS
+	}
+	if t > d.endMS {
+		t = d.endMS
+	}
+	d.now = t
+	d.lastTick = time.Now()
+	d.hitIdx = 0
+	d.combo = 0
+	d.fx = d.fx[:0]
+	d.lastHitAnim = -10
+	for d.hitIdx < len(d.hits) && d.hits[d.hitIdx].t <= d.now+0.001 {
+		d.hitIdx++
+		d.combo++
+	}
+	d.maxCombo = d.combo
+	if d.phase == demoFinished && d.now < d.endMS {
+		d.phase = demoPlaying
+	}
+	if a.engine != nil && a.State.HasAudio && (d.phase == demoPlaying || d.phase == demoPaused) {
+		if d.phase == demoPlaying && !a.engine.State().Playing {
+			a.engine.SetRate(d.speed)
+			a.engine.Seek(d.now)
+			a.engine.Play()
+		} else {
+			a.engine.Seek(d.now) // 播放中：Seek 内部按新位置续播；暂停中：只移动位置
+		}
+		if d.phase == demoPlaying {
+			if a.engine.State().Playing {
+				d.useEngine = true
+				d.now = a.engine.NowMS()
+			} else {
+				d.useEngine = false
+			}
+		}
+	}
+}
+
+// demoProgressMsAt 把底部进度条上的 x 坐标换算成谱面时间（夹在 startMS..endMS）。
+func (a *App) demoProgressMsAt(L demoLayout, x float32) float64 {
+	d := a.demo
+	if d == nil || L.progW <= 0 {
+		return 0
+	}
+	f := float64((x - L.progX) / L.progW)
+	if f < 0 {
+		f = 0
+	} else if f > 1 {
+		f = 1
+	}
+	return d.startMS + (d.endMS-d.startMS)*f
+}
+
 // demoTick 由 16ms 定时器驱动（演示模式下接管 Tick）：推进谱面时间、结算自动命中、清理特效。
 func (a *App) demoTick() bool {
 	d := a.demo
@@ -1192,7 +1296,7 @@ func (a *App) demoTick() bool {
 				d.useEngine = false
 			}
 		} else {
-			d.now += dt
+			d.now += dt * d.speed
 		}
 		if d.now >= d.endMS {
 			d.now = d.endMS
@@ -1247,6 +1351,10 @@ func (a *App) demoKeyDown(vk uint32, mods uint32) bool {
 		a.toggleDemoPause()
 	case 'R':
 		a.restartDemo()
+	case win32.VK_LEFT:
+		a.demoSeek(d.now - 2000)
+	case win32.VK_RIGHT:
+		a.demoSeek(d.now + 2000)
 	}
 	return true
 }
@@ -1265,8 +1373,14 @@ func (a *App) demoMouseMove(x, y float32) {
 		return
 	}
 	L := a.demoLayoutNow()
+	if d.seekDrag {
+		a.demoSeek(a.demoProgressMsAt(L, x))
+		return
+	}
 	d.hoverPause = L.pauseBtn.contains(x, y)
 	d.hoverExit = L.exitBtn.contains(x, y)
+	d.hoverSpdDn = L.spdDnBtn.contains(x, y)
+	d.hoverSpdUp = L.spdUpBtn.contains(x, y)
 	d.hoverReplay = d.phase == demoFinished && L.replayBtn.contains(x, y)
 	d.hoverBack = d.phase == demoFinished && L.backBtn.contains(x, y)
 }
@@ -1277,6 +1391,16 @@ func (a *App) demoMouseLeave() {
 		return
 	}
 	d.hoverPause, d.hoverExit, d.hoverReplay, d.hoverBack = false, false, false, false
+	d.hoverSpdDn, d.hoverSpdUp = false, false
+}
+
+// demoMouseUp 松手：结束进度条倒带/快进拖动。
+func (a *App) demoMouseUp(x, y float32) {
+	d := a.demo
+	if d == nil {
+		return
+	}
+	d.seekDrag = false
 }
 
 func (a *App) demoMouseDown(x, y float32) {
@@ -1285,11 +1409,20 @@ func (a *App) demoMouseDown(x, y float32) {
 		return
 	}
 	L := a.demoLayoutNow()
+	if L.progHit.contains(x, y) {
+		d.seekDrag = true
+		a.demoSeek(a.demoProgressMsAt(L, x))
+		return
+	}
 	switch {
 	case L.exitBtn.contains(x, y):
 		a.exitDemo()
 	case L.pauseBtn.contains(x, y):
 		a.toggleDemoPause()
+	case L.spdDnBtn.contains(x, y):
+		a.setDemoSpeed(d.speed - demoSpeedStep)
+	case L.spdUpBtn.contains(x, y):
+		a.setDemoSpeed(d.speed + demoSpeedStep)
 	case d.phase == demoFinished && L.replayBtn.contains(x, y):
 		a.restartDemo()
 	case d.phase == demoFinished && L.backBtn.contains(x, y):
@@ -1314,6 +1447,12 @@ type demoLayout struct {
 	exitBtn   uiRect
 	replayBtn uiRect
 	backBtn   uiRect
+	spdDnBtn  uiRect // 右侧倍速控件：[−] 降 0.1
+	spdValBox uiRect //            中央倍速读数（x1.0）
+	spdUpBtn  uiRect //            [+] 升 0.1
+	progX     float32 // 底部进度条左端
+	progW     float32 // 底部进度条宽度
+	progHit   uiRect  // 进度条命中区（含上下留白，可点击/拖动倒带）
 }
 
 // view 返回该侧场地映射。单人（只有一侧有音符）时红蓝共用同一块正向场地。
@@ -1352,12 +1491,26 @@ func demoLayoutAt(c *canvas, twoPlayer bool) demoLayout {
 	}
 	L.progY = c.h - 40
 	L.hintY = c.h - 16
+	L.progX = L.padX + 70
+	L.progW = c.w - 2*L.padX - 140
+	if L.progW < 24 {
+		L.progW = 24
+	}
+	L.progHit = uiRect{L: L.progX - 8, T: L.progY - 12, R: L.progX + L.progW + 8, B: L.progY + 12}
 
 	// 顶栏右侧按钮：退出 / 暂停
 	const btnH float32 = 30
 	btnY := (L.topH - btnH) / 2
 	L.exitBtn = uiRect{L: c.w - L.padX - 104, T: btnY, R: c.w - L.padX, B: btnY + btnH}
 	L.pauseBtn = uiRect{L: L.exitBtn.L - 8 - 96, T: btnY, R: L.exitBtn.L - 8, B: btnY + btnH}
+
+	// 右侧倍速控件（贴右缘、场地垂直中点）：[− 0.1] [x1.0] [+ 0.1]，1.0–3.0
+	const spdH float32 = 36
+	spdR := c.w - L.padX
+	spdT := L.midY() - spdH/2
+	L.spdUpBtn = uiRect{L: spdR - 32, T: spdT, R: spdR, B: spdT + spdH}
+	L.spdValBox = uiRect{L: L.spdUpBtn.L - 4 - 52, T: spdT, R: L.spdUpBtn.L - 4, B: spdT + spdH}
+	L.spdDnBtn = uiRect{L: L.spdValBox.L - 4 - 32, T: spdT, R: L.spdValBox.L - 4, B: spdT + spdH}
 
 	// 结束卡片按钮（居中）
 	cx, cy := c.w/2, L.midY()
@@ -1509,20 +1662,15 @@ func (a *App) drawDemoCourt(c *canvas, L demoLayout, side chart.Side, withBg boo
 
 	// 上排三圆圈（.so topPocket，sceneElement=2）：固定在 court (demoTopX[i], demoYEndTop)，
 	// 素材取自 APK assets/official_skin/gm_parts1.png，按 frag shader pocket() 合成（ring
-	// 4,636–204,836 + 三角/横条 teamRect + 绿光晕 208,636–408,836）；朝向 θ=2π·frac(t/1s)，
-	// 对手侧（flipped）整枚再转 180°（.so：对手角 = θ+π、方向向量取负）。
+	// 4,636–204,836 + 三角/横条 teamRect + 绿光晕 208,636–408,836）。
+	// 朝向固定不随时间旋转（用户要求「绿球的圈不要旋转」）；只有 2P 镜像场随整块场地 180° 对调。
 	pocket := "parts/pocket_red"
 	if side == chart.SideBlue {
 		pocket = "parts/pocket_blue"
 	}
 	deg := float32(0)
-	if a.demo != nil {
-		f := a.demo.now / 1000
-		f -= math.Floor(f)
-		deg = float32(360 * f)
-	}
 	if v.flipped {
-		deg += 180
+		deg = 180
 	}
 	psz := float32(2 * demoPocketRadius * float64(v.runX()))
 	for i := 0; i < len(demoTopX); i++ {
@@ -1913,8 +2061,42 @@ func (a *App) drawDemoHUD(c *canvas, L demoLayout) {
 	a.drawDemoHudBtn(c, L.pauseBtn, pauseLabel, d.hoverPause, false)
 	a.drawDemoHudBtn(c, L.exitBtn, "退出 Esc", d.hoverExit, true)
 
+	// 右侧：倍速切换 [−] x1.0 [+]
+	a.drawDemoSpeed(c, L)
+
 	// 底部进度条
 	a.drawDemoProgress(c, L)
+}
+
+// drawDemoSpeed 画右侧倍速控件：标题「速度」、[−] / [+] 按钮与中央读数 x1.0（1.0–3.0，步进 0.1）。
+func (a *App) drawDemoSpeed(c *canvas, L demoLayout) {
+	d := a.demo
+	if d == nil {
+		return
+	}
+	stT := c.textStyle(11, 600, render.Hex(0x8b9db6))
+	stT.Align = 1
+	stT.VAlign = 1
+	c.text("速度", render.Rect{L: L.spdDnBtn.L, T: L.spdDnBtn.T - 26, R: L.spdUpBtn.R, B: L.spdDnBtn.T - 8}, stT)
+
+	canDn := d.speed > demoSpeedMin+1e-9
+	canUp := d.speed < demoSpeedMax-1e-9
+	a.drawDemoHudBtn(c, L.spdDnBtn, "-", d.hoverSpdDn && canDn, false)
+	a.drawDemoHudBtn(c, L.spdUpBtn, "+", d.hoverSpdUp && canUp, false)
+	if !canDn {
+		c.roundBox(L.spdDnBtn.L, L.spdDnBtn.T, L.spdDnBtn.w(), L.spdDnBtn.h(), 8, rgba(8, 12, 18, 0.55))
+	}
+	if !canUp {
+		c.roundBox(L.spdUpBtn.L, L.spdUpBtn.T, L.spdUpBtn.w(), L.spdUpBtn.h(), 8, rgba(8, 12, 18, 0.55))
+	}
+
+	c.roundBoxBorder(L.spdValBox.L, L.spdValBox.T, L.spdValBox.w(), L.spdValBox.h(), 8,
+		rgba(255, 196, 81, 0.10), rgba(255, 196, 81, 0.45), c.bw)
+	stV := c.monoStyle(14, 700, render.Hex(0xffe19a))
+	stV.Align = 1
+	stV.VAlign = 1
+	c.text("x"+strconv.FormatFloat(d.speed, 'f', 1, 64),
+		render.Rect{L: L.spdValBox.L, T: L.spdValBox.T, R: L.spdValBox.R, B: L.spdValBox.B}, stV)
 }
 
 func (a *App) drawDemoHudBtn(c *canvas, r uiRect, label string, hover, danger bool) {
@@ -1948,11 +2130,8 @@ func (a *App) drawDemoProgress(c *canvas, L demoLayout) {
 	stR.Align = 2
 	c.text(formatTime(d.endMS), render.Rect{L: c.w - L.padX - 80, T: centerY - lh/2, R: c.w - L.padX, B: centerY + lh/2}, stR)
 
-	bx := L.padX + 70
-	bw := c.w - 2*L.padX - 140
-	if bw < 24 {
-		bw = 24
-	}
+	bx := L.progX
+	bw := L.progW
 	frac := float32(0)
 	if d.endMS > d.startMS {
 		frac = float32((d.now - d.startMS) / (d.endMS - d.startMS))
@@ -1970,7 +2149,7 @@ func (a *App) drawDemoProgress(c *canvas, L demoLayout) {
 	stH := c.textStyle(10.5, 400, render.Hex(0x5f6f88))
 	stH.Align = 1
 	stH.VAlign = 1
-	c.text("空格 暂停 / 继续 · R 重播 · Esc 退出", render.Rect{L: c.w/2 - 200, T: L.hintY - 9, R: c.w/2 + 200, B: L.hintY + 9}, stH)
+	c.text("空格 暂停 / 继续 · R 重播 · Esc 退出 · 右侧调速 1.0–3.0x", render.Rect{L: c.w/2 - 260, T: L.hintY - 9, R: c.w/2 + 260, B: L.hintY + 9}, stH)
 }
 
 // drawDemoFinished 画演奏完成卡片：统计 + 「再看一遍」「返回编辑器」。
