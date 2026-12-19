@@ -55,6 +55,10 @@ APK `assets/official_skin/valanga/` 另有 `obj_bigbang_big_*`、`swich_long_bod
   - [x] 演示模式接入：场地背景 `gm_bg_classic_default`（cover 铺满 + 0.65 亮度遮罩）、口袋（gameskin 运行时烘焙替换旧 `parts/pocket_*`）、飞行/保持音符头与长按帽（`normalPuck`/`topPuck`/`slideHeadLeft|Straight|Right`/`longCapBracket`）、命中爆炸（`gm_red_classic`/`gm_blue_classic` 12×6 帧，按 `p=age/life → frame=int(p*24)`）
   - [x] 单测 `gameskin/skin_test.go`（加载 / 口袋红蓝差异 / 3 类 puck + 长按帽 / 特效 / 爆炸帧差异）、全量 `go test ./internal/audio/ ./internal/chart/ ./internal/rb/ ./internal/ui/ ./internal/gameskin/ -count=1` 全绿、`go vet` 无输出
   - [x] 构建 `native\build\RBEditor.exe`（12,321,280 B，SHA-256 `57A9A22CAEFE6E8602C4C68C4770F6A75A69E5D7ECA0A645C2C57FD7031CAAD6`）；`demo-shots.ps1` 重抓 `parity\p12\01..13`（03/04 背景与音符已换官方图集；06/08 爆炸为官方帧且无黑底方块）
+  - [x] **v2.0 阶段一修正（2026-12-19）**
+  - [x] **速度语义修正**：演示「速度」只改音符飞行速度——`demoTraj` 记录 `baseFly`，`setSpeed(s)` 令 `start = hit − baseFly/s`（`hit`、谱面时钟、BGM、打击音时刻均不变）；`demoTick` 墙钟改回 `now += dt`，`enterDemo/demoResumeEngine/demoSwitchDifficulty/restartDemo/demoSeek` 引擎 `SetRate` 全部固定 1.0，`setDemoSpeed` 只重算全部音符 `head.start`（`applyNoteSpeed`）；同轨间距随速度按倍率放大。
+  - [x] **上下留空 -20%**：`demoLayoutAt` 顶栏 `44→35.2`、`areaTop 46→36.8`、底栏 `56→44.8`（`progY=h−32`、`hintY=h−12.8`）；HUD 元素按 0.8 比例压紧（按钮高 26、徽标/标题/连击同步上移）。这些留空均为编辑器 UI 布局，不是 `.so` 反推场地常数（`.so` 的 Viewport/unit/主轨坐标/判定线 yEndTop 等一律未动）。
+  - [x] 测试更新：`TestDemoSpeedControl` 改为断言墙钟 1x、`hit` 不变、`start=hit−baseFly/speed`、同轨间距按倍率放大、1.0x 精确还原；`TestDemoPanelSwitch` 更新上下留空断言；全量测试与 `go vet` 全绿，重构建与重拍 `parity\p12\01..13`。
   - [ ] 长条（`ribbon()`：longHoldBeam/chainBeam/slideRibbon/verticalLongBeam/switchLong*）仍用矢量光带，待移植 dome+条带烘焙
   - [ ] 音符朝向（orientation 参数）与拖尾、`wallSpark`、`bigBangPuck`、`switchLongMarker` 等待 v2.2 对照 `buildSceneSnapshot` 接入
 - [ ] **v2.1 场地/判定线/背景 post**：`gm_frm_*` 边框、`judgmentLine` shader 公式、`shader_3/4` 背景 clear 混合
@@ -73,3 +77,4 @@ APK `assets/official_skin/valanga/` 另有 `obj_bigbang_big_*`、`swich_long_bod
 
 - 2026-12-19：创建文档；开始 v2.0（classic 素材入库 + `gameskin` 包 + 演示模式接入）。
 - 2026-12-19 v2.0 阶段一：8 张 classic 图集入 `native/internal/assets/gm/`；`internal/gameskin` 完成 `shader_2` 的 `sprite()/parts()/teamRect()` 采样与 pocket/puck/longCap/effect/explosion 烘焙公式；`ui/gm_demo.go` + `demo.go` 接入背景/口袋/音符头/长按帽/命中爆炸，旧 `parts/*` 保留回落；修复黑底不透明爆炸图集被误当 alpha 贴图的黑方块问题（纯加法层改为 `addRGB` + `alpha=max(rgb)`）；测试与截图全过。坑：`gm_red_classic/gm_blue_classic/gm_eff` 是 A=255 黑底图，必须按 shader 的 `vec4(rgb,0)` 加法语义处理，不能按 alpha 覆盖。
+- 2026-12-19 v2.0 阶段一修正：修复「速度」误用 `engine.SetRate` 导致整曲/音频变速的问题——歌曲与谱面时钟固定 1.0x，速度只作用于音符飞行（`start=hit−baseFly/speed`，间距按倍率放大）；演示面板上下留空各减 20%（顶 46→36.8、底 56→44.8，均属编辑器 UI 布局，未改 `.so` 场地常数）；构建 `RBEditor.exe` 12,322,304 B（SHA-256 `EEB567FEC7C6DC816E77E101E40E131BFB9C2558BB9D9CF6FE510F7B12B3D31F`），重拍 `parity\p12\01..13`。

@@ -283,7 +283,8 @@ type demoTraj struct {
 	yEnd       float64
 	c, p       float64 // C 与 P = 1 − 2C
 	u0, u1     float64 // 展开坐标（u1 已含镜像 + lane）
-	start, hit float64 // 起飞 / 命中时间（谱面 ms）
+	baseFly    float64 // 1.0x 时的基础飞行时长（ms），调速只改 start 不改 hit
+	start, hit float64 // 实际起飞 / 命中时间（谱面 ms）
 }
 
 // demoNode 是 slide 路径节点（归一化 x + 命中时间）。
@@ -895,7 +896,17 @@ func newDemoTraj(x0, x1 float64, lane int, top bool, start, hit float64) demoTra
 	if top {
 		yEnd = demoYEndTop
 	}
-	return demoTraj{x0: x0, x1: x1, yEnd: yEnd, c: c, p: p, u0: u0, u1: u1, start: start, hit: hit}
+	return demoTraj{x0: x0, x1: x1, yEnd: yEnd, c: c, p: p, u0: u0, u1: u1, baseFly: hit - start, start: start, hit: hit}
+}
+
+// setSpeed 按音符速度倍率重算起飞时刻：命中时刻 hit 与谱面/歌曲时钟不变，
+// 起飞 = hit − baseFly/speed。speed>1 时音符在轨道上飞得更快，同轨相邻音符的
+// 路径间距按 speed 放大（v1.13 的「整体加速」bug 修正：不再改音频/谱面播放速率）。
+func (t *demoTraj) setSpeed(speed float64) {
+	if speed <= 0 || t.baseFly <= 0 {
+		return
+	}
+	t.start = t.hit - t.baseFly/speed
 }
 
 // posAtK 是展开进度 k 处的位置（unclampedPositionAt，§4.4；k 越界夹到端点）。
@@ -1115,7 +1126,7 @@ func (a *App) enterDemo() {
 		a.State.Playing = false
 		// 演示从 1.0x 起步（右侧控件可调 1.0–3.0）；其余（音量 / 延迟 / 谱面 offset / 打击音开关）沿用用户设置
 		a.pushSettingsToEngine()
-		a.engine.SetRate(d.speed)
+		a.engine.SetRate(1.0) // 演示固定 1.0x 歌曲速度；右侧速度只作用于音符飞行速度
 		a.engine.SetNotes(a.currentNotes())
 		if a.State.HasAudio {
 			a.engine.Seek(d.startMS)
@@ -1160,7 +1171,7 @@ func (a *App) demoResumeEngine() {
 	if d == nil || a.engine == nil || !a.State.HasAudio {
 		return
 	}
-	a.engine.SetRate(d.speed)
+	a.engine.SetRate(1.0)
 	a.engine.Seek(d.now)
 	a.engine.Play()
 	if st := a.engine.State(); st.Playing {
@@ -1202,9 +1213,10 @@ func (a *App) demoSwitchDifficulty(diff chart.Difficulty) {
 	nd := a.buildDemo()
 	nd.savedNow = saved
 	nd.speed = speed
+	nd.applyNoteSpeed()
 	if a.engine != nil {
 		a.pushSettingsToEngine()
-		a.engine.SetRate(nd.speed)
+		a.engine.SetRate(1.0)
 		a.engine.SetNotes(a.currentNotes())
 		if a.State.HasAudio {
 			a.engine.Seek(nd.startMS)
@@ -1240,7 +1252,7 @@ func (a *App) restartDemo() {
 	// 这里只要工程有音频就重新尝试接管，保证「再看一遍」同样带 BGM 与打击音。
 	d.useEngine = false
 	if a.engine != nil && a.State.HasAudio {
-		a.engine.SetRate(d.speed)
+		a.engine.SetRate(1.0)
 		a.engine.Seek(d.startMS)
 		a.engine.Play()
 		if st := a.engine.State(); st.Playing {
@@ -1280,8 +1292,8 @@ func (a *App) toggleDemoPause() {
 	}
 }
 
-// setDemoSpeed 调整演示倍速（1.0–3.0，0.1 步进）：有音频时同步给引擎（resync 后 BGM/时钟按新倍速走），
-// 无音频时 demoTick 的墙钟按 d.speed 推进谱面时间。
+// setDemoSpeed 调整音符速度倍率（1.0–3.0，0.1 步进）：只改音符飞行速度/轨迹间距，
+// 不改歌曲播放速度、谱面时钟、BGM 与打击音时刻（引擎固定 1.0x）。
 func (a *App) setDemoSpeed(v float64) {
 	d := a.demo
 	if d == nil || !d.active {
@@ -1292,8 +1304,16 @@ func (a *App) setDemoSpeed(v float64) {
 		return
 	}
 	d.speed = v
-	if a.engine != nil {
-		a.engine.SetRate(v)
+	d.applyNoteSpeed()
+}
+
+// applyNoteSpeed 把 d.speed 应用到当前演示里所有音符轨迹（重新计算起飞时刻）。
+func (d *demoState) applyNoteSpeed() {
+	if d == nil {
+		return
+	}
+	for i := range d.notes {
+		d.notes[i].head.setSpeed(d.speed)
 	}
 }
 
@@ -1334,7 +1354,7 @@ func (a *App) demoSeek(t float64) {
 	}
 	if a.engine != nil && a.State.HasAudio && (d.phase == demoPlaying || d.phase == demoPaused) {
 		if d.phase == demoPlaying && !a.engine.State().Playing {
-			a.engine.SetRate(d.speed)
+			a.engine.SetRate(1.0)
 			a.engine.Seek(d.now)
 			a.engine.Play()
 		} else {
@@ -1390,7 +1410,7 @@ func (a *App) demoTick() bool {
 				d.useEngine = false
 			}
 		} else {
-			d.now += dt * d.speed
+			d.now += dt
 		}
 		if d.now >= d.endMS {
 			d.now = d.endMS
@@ -1604,10 +1624,17 @@ func demoLayoutAt(c *canvas, twoPlayer bool) demoLayout {
 	var L demoLayout
 	L.w, L.h = c.w, c.h
 	L.padX = float32(math.Max(26, math.Min(96, float64(c.w)*0.05)))
-	// 顶栏压紧（v1.13.0：用户要求顶部留空减少）：顶栏 44 + 与场地间距 2（原 58 + 8）。
-	L.topH = 44
-	L.areaTop = L.topH + 2
-	L.areaBot = c.h - 56
+	// 顶栏/底栏留空（编辑器 UI 布局，非 .so 反推场地几何）：按用户要求上下各减 20%。
+	// 原：topH=44、areaTop=topH+2、底栏 56（progY=h-40、hintY=h-16）。
+	// 现：topH=35.2、areaTop=36.8、底栏 44.8（progY=h-32、hintY=h-12.8）。
+	const (
+		demoTopH       float32 = 44 * 0.8
+		demoTopGap     float32 = 2 * 0.8
+		demoBottomBand float32 = 56 * 0.8
+	)
+	L.topH = demoTopH
+	L.areaTop = L.topH + demoTopGap
+	L.areaBot = c.h - demoBottomBand
 	if L.areaBot < L.areaTop+160 {
 		L.areaBot = L.areaTop + 160
 	}
@@ -1624,8 +1651,8 @@ func demoLayoutAt(c *canvas, twoPlayer bool) demoLayout {
 		L.courtR = makeDemoCourtView(chart.SideRed, 0, L.areaTop, c.w, h, false)
 		L.courtB = makeDemoCourtView(chart.SideBlue, 0, L.areaTop, c.w, h, false)
 	}
-	L.progY = c.h - 40
-	L.hintY = c.h - 16
+	L.progY = c.h - 32
+	L.hintY = c.h - 12.8
 	L.progX = L.padX + 70
 	L.progW = c.w - 2*L.padX - 140
 	if L.progW < 24 {
@@ -1633,8 +1660,8 @@ func demoLayoutAt(c *canvas, twoPlayer bool) demoLayout {
 	}
 	L.progHit = uiRect{L: L.progX - 8, T: L.progY - 12, R: L.progX + L.progW + 8, B: L.progY + 12}
 
-	// 顶栏右侧按钮：退出 / 暂停
-	const btnH float32 = 30
+	// 顶栏右侧按钮：退出 / 暂停（顶栏减 20% 后按钮高度 30→26，垂直居中）
+	const btnH float32 = 26
 	btnY := (L.topH - btnH) / 2
 	L.exitBtn = uiRect{L: c.w - L.padX - 104, T: btnY, R: c.w - L.padX, B: btnY + btnH}
 	L.pauseBtn = uiRect{L: L.exitBtn.L - 8 - 96, T: btnY, R: L.exitBtn.L - 8, B: btnY + btnH}
@@ -2226,8 +2253,8 @@ func (a *App) drawDemoHUD(c *canvas, L demoLayout) {
 		render.Stop{Pos: 1, Color: rgba(8, 12, 18, 0.74)})
 	c.r.FillRect(render.Rect{L: 0, T: c.snap(L.topH) - c.bw, R: c.w, B: c.snap(L.topH)}, render.Hex(0x1b283c))
 
-	// 左：AUTO 徽标 + 标题（topH=44，整体比 v1.12 上移 7px）
-	chip := render.Rect{L: L.padX, T: 10, R: L.padX + 46, B: 34}
+	// 左：AUTO 徽标 + 标题（顶栏 35.2，内容按 0.8 比例压紧）
+	chip := render.Rect{L: L.padX, T: 7, R: L.padX + 46, B: 29}
 	c.r.FillRoundedGradient(chip, 6, 6, chip.L, chip.T, chip.R, chip.B,
 		render.Stop{Pos: 0, Color: render.Hex(0xffc451)},
 		render.Stop{Pos: 1, Color: render.Hex(0xff8a4c)})
@@ -2240,11 +2267,11 @@ func (a *App) drawDemoHUD(c *canvas, L demoLayout) {
 	title := "游戏演示模式"
 	stTitle := c.textStyle(14, 700, render.Hex(0xeaf2fd))
 	stTitle.VAlign = 1
-	c.textLeft(title, tx, 4, 20, stTitle)
+	c.textLeft(title, tx, 1, 18, stTitle)
 	tw := c.measure(title, stTitle)
 	stSub := c.textStyle(12, 400, render.Hex(0x8b9db6))
 	stSub.VAlign = 1
-	c.textLeft("自动演奏 · "+d.title+" · "+d.diff, tx+tw+10, 20, 18, stSub)
+	c.textLeft("自动演奏 · "+d.title+" · "+d.diff, tx+tw+10, 15, 17, stSub)
 
 	// 中：连击
 	cx := c.w / 2
@@ -2253,20 +2280,20 @@ func (a *App) drawDemoHUD(c *canvas, L demoLayout) {
 		if dt := d.animT - d.lastHitAnim; dt >= 0 && dt < 0.16 {
 			pop = 1 + 0.30*float32(1-dt/0.16)
 		}
-		stNum := c.textStyle(26*pop, 800, render.Hex(0xffe19a))
+		stNum := c.textStyle(22*pop, 800, render.Hex(0xffe19a))
 		stNum.Align = 1
 		stNum.VAlign = 1
 		stNum.Tabular = true
-		c.text(strconv.Itoa(d.combo), render.Rect{L: cx - 120, T: -3, R: cx + 120, B: 32}, stNum)
-		stLbl := c.textStyle(9.5, 600, render.Hex(0xb3955a))
+		c.text(strconv.Itoa(d.combo), render.Rect{L: cx - 120, T: -2, R: cx + 120, B: 27}, stNum)
+		stLbl := c.textStyle(8.5, 600, render.Hex(0xb3955a))
 		stLbl.Align = 1
 		stLbl.VAlign = 1
-		c.text("COMBO", render.Rect{L: cx - 60, T: 30, R: cx + 60, B: 43}, stLbl)
+		c.text("COMBO", render.Rect{L: cx - 60, T: 26, R: cx + 60, B: 35}, stLbl)
 	} else {
-		stR := c.textStyle(13, 600, render.Hex(0x5f7391))
+		stR := c.textStyle(12, 600, render.Hex(0x5f7391))
 		stR.Align = 1
 		stR.VAlign = 1
-		c.text("READY", render.Rect{L: cx - 80, T: 3, R: cx + 80, B: 41}, stR)
+		c.text("READY", render.Rect{L: cx - 80, T: 2, R: cx + 80, B: 33}, stR)
 	}
 
 	// 右：按钮

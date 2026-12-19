@@ -834,7 +834,8 @@ func TestDemoPocketConstant(t *testing.T) {
 	}
 }
 
-// TestDemoSpeedControl 演示倍速：右侧水平滑块左右拖拽（1.0–3.0，0.1 吸附），无音频墙钟按倍速推进。
+// TestDemoSpeedControl 演示音符速度（v1.13.1 修正语义）：右侧水平滑块左右拖拽（1.0–3.0，0.1 吸附）；
+// 歌曲/谱面时钟保持 1.0x（不再整体加速），速度只让音符在轨道上飞得更快、同轨间距变大。
 func TestDemoSpeedControl(t *testing.T) {
 	for _, tc := range []struct{ in, want float64 }{
 		{0.2, 1.0}, {1.0, 1.0}, {1.04, 1.0}, {1.05, 1.1}, {2.5, 2.5}, {2.54, 2.5},
@@ -913,20 +914,69 @@ func TestDemoSpeedControl(t *testing.T) {
 	}
 	a.Render()
 
-	// 墙钟路径（无音频）：lastTick 回拨 100ms → 谱面时间前进 dt·speed
+	// 记录 1.0x 轨迹（hit / baseFly）
+	type trSnap struct{ start, hit, baseFly float64 }
+	snaps := make([]trSnap, len(d.notes))
+	for i, o := range d.notes {
+		snaps[i] = trSnap{o.head.start, o.head.hit, o.head.baseFly}
+		if o.head.baseFly <= 0 {
+			t.Fatalf("音符 %d baseFly=%v 应 >0", i, o.head.baseFly)
+		}
+	}
+
+	// 墙钟路径（无音频）：调速不改谱面/歌曲时钟，lastTick 回拨 100ms → 谱面只前进 ~100ms
 	d.phase = demoPlaying
 	d.now = 0
 	a.setDemoSpeed(2.5)
 	if d.speed != 2.5 {
-		t.Fatalf("倍速=%v want 2.5", d.speed)
+		t.Fatalf("速度=%v want 2.5", d.speed)
 	}
 	d.lastTick = time.Now().Add(-100 * time.Millisecond)
 	a.Tick()
-	if d.now < 200 || d.now > 320 {
-		t.Fatalf("2.5x 墙钟 100ms 后 now=%v want≈250", d.now)
+	if d.now < 70 || d.now > 150 {
+		t.Fatalf("2.5x 墙钟 100ms 后 now=%v want≈100（歌曲时钟保持 1x）", d.now)
 	}
 	if a.engine != nil && a.engine.State().Playing { // 无音频时引擎不应被拉起
 		t.Fatalf("无音频不应启动引擎")
+	}
+	if a.engine != nil {
+		if r := a.engine.State().Rate; math.Abs(r-1.0) > 1e-9 {
+			t.Fatalf("引擎 rate=%v want 1.0（速度只作用于音符）", r)
+		}
+	}
+
+	// 音符轨迹：hit 不变，start = hit − baseFly/speed
+	for i, o := range d.notes {
+		s := snaps[i]
+		if math.Abs(o.head.hit-s.hit) > 1e-9 {
+			t.Fatalf("音符 %d hit 被改: %v → %v", i, s.hit, o.head.hit)
+		}
+		want := s.hit - s.baseFly/2.5
+		if math.Abs(o.head.start-want) > 1e-9 {
+			t.Fatalf("音符 %d start=%v want %v（2.5x）", i, o.head.start, want)
+		}
+	}
+
+	// 轨道间距：同轨两颗音符在 1x 下的归一化 y 间距，2.5x 下放大 2.5 倍
+	t1 := newDemoTraj(0.5, 0.5, 0, false, 0, 1000)    // baseFly=1000
+	t2 := newDemoTraj(0.5, 0.5, 0, false, 400, 1400)  // 同轨晚 400ms 命中
+	at := 1100.0
+	_, y1a := t1.posAt(at)
+	_, y2a := t2.posAt(at)
+	gap1 := y2a - y1a
+	t1.setSpeed(2.5)
+	t2.setSpeed(2.5)
+	_, y1b := t1.posAt(at)
+	_, y2b := t2.posAt(at)
+	gap2 := y2b - y1b
+	if gap1 == 0 || math.Abs(math.Abs(gap2/gap1)-2.5) > 1e-9 {
+		t.Fatalf("同轨间距未按速度放大: 1x=%v 2.5x=%v ratio=%v", gap1, gap2, math.Abs(gap2/gap1))
+	}
+	// 回到 1.0x 应精确还原
+	t1.setSpeed(1.0)
+	t2.setSpeed(1.0)
+	if t1.start != 0 || t2.start != 400 {
+		t.Fatalf("1.0x 未还原 start: %v / %v", t1.start, t2.start)
 	}
 	a.KeyDown(win32.VK_ESCAPE, 0)
 }
@@ -1071,9 +1121,12 @@ func TestDemoPanelSwitch(t *testing.T) {
 		t.Fatalf("初始演示 diff=%q noteCount=%d want Basic/8", d.diff, d.noteCount)
 	}
 	L := demoLayoutAt(c, d.two)
-	// 顶部留空减少：topH 44 + 间距 2（旧 58 + 8）
-	if L.topH != 44 || L.areaTop != 46 {
-		t.Fatalf("顶部留空 topH=%v areaTop=%v want 44/46", L.topH, L.areaTop)
+	// 上下留空（编辑器 UI 布局，非 .so 场地常数）各减 20%：topH 44→35.2、areaTop 46→36.8、底栏 56→44.8
+	if math.Abs(float64(L.topH-44*0.8)) > 0.01 || math.Abs(float64(L.areaTop-46*0.8)) > 0.01 {
+		t.Fatalf("顶部留空 topH=%v areaTop=%v want 35.2/36.8", L.topH, L.areaTop)
+	}
+	if bot := c.h - L.areaBot; math.Abs(float64(bot-56*0.8)) > 0.01 {
+		t.Fatalf("底部留空=%v want 44.8", bot)
 	}
 	// 3 个难度按钮：位于右侧、一行排布、左→右排列
 	for i := 0; i < 3; i++ {
