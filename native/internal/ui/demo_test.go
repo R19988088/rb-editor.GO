@@ -266,8 +266,10 @@ func TestDemoBuildDeterministic(t *testing.T) {
 	}
 }
 
-// TestDemoViewportTwoPlayer 复刻 rbcore::makeViewport：单侧一块正向场；红蓝都有音符时上下分屏，
-// 上 = 2P 蓝（180° 镜像：判定线在 box 顶边、音符朝上飞），下 = 1P 红（正向：判定线在 box 底边）。
+// TestDemoViewportTwoPlayer 复刻 rbcore::makeViewport + buildSceneSnapshot（v1.11.0）：
+// 全场只有一块 Viewport、一次 glViewport(0,0,w,h)；makeViewport 的 ViewportMode(w0) 在反汇编里从未被读，
+// 没有「2P 镜像视口」。双人时红蓝共用同一块全屏场地（同一 box、同一 unit、与单人同尺度），2P 蓝方只是
+// 把同一份 court 坐标按 (1−x,1−y) 旋转 180° 叠画（.so：side==1 的音符/圆盘整体取 1−v）。
 func TestDemoViewportTwoPlayer(t *testing.T) {
 	c := &canvas{w: 1426.3, h: 868, bw: 1}
 	// 单人：红蓝共用同一块正向场地
@@ -278,19 +280,25 @@ func TestDemoViewportTwoPlayer(t *testing.T) {
 		single.courtR.dx != single.courtB.dx || single.courtR.dy != single.courtB.dy {
 		t.Fatalf("单侧场应为一块正向场地: R=%+v B=%+v", single.courtR, single.courtB)
 	}
-	// 双人：蓝在上、红在下，面积相等
+	// 双人：红蓝同一块全屏场地（box 完全重合、scale 与单人相同），仅蓝方 flipped
 	two := demoLayoutAt(c, true)
 	b, r := two.courtB, two.courtR
 	if !b.valid() || !r.valid() {
 		t.Fatalf("双人场地无效: B=%+v R=%+v", b, r)
 	}
 	if !b.flipped || r.flipped {
-		t.Fatalf("上=2P 镜像 flipped=%v，下=1P 正向 flipped=%v", b.flipped, r.flipped)
+		t.Fatalf("2P 蓝应 flipped=%v，1P 红应正向 flipped=%v", b.flipped, r.flipped)
 	}
-	if b.boxB > r.boxT+0.01 {
-		t.Fatalf("2P 蓝场应在 1P 红场上方: blue.boxB=%v red.boxT=%v", b.boxB, r.boxT)
+	if b.boxL != r.boxL || b.boxT != r.boxT || b.boxR != r.boxR || b.boxB != r.boxB {
+		t.Fatalf("2P 应与 1P 共用同一块全屏场地: blue box=(%v,%v,%v,%v) red box=(%v,%v,%v,%v)",
+			b.boxL, b.boxT, b.boxR, b.boxB, r.boxL, r.boxT, r.boxR, r.boxB)
 	}
-	// 2P：court.y=1 的判定线在 box 顶边（下方留 151 单位激光区），court.y=0 在下
+	if r.boxL != single.courtR.boxL || r.boxT != single.courtR.boxT ||
+		r.boxR != single.courtR.boxR || r.boxB != single.courtR.boxB ||
+		math.Abs(float64(b.unit-r.unit)) > 1e-6 || math.Abs(float64(b.unit-single.courtR.unit)) > 1e-6 {
+		t.Fatalf("2P 场地尺度应与单人一致: two unit=%v single unit=%v", b.unit, single.courtR.unit)
+	}
+	// 2P 蓝 = 同一场地 180° 旋转：x 反向、y 反向（判定线在 box 顶边，下方留 151 单位激光区）
 	if !(b.lineY(1) < b.lineY(0)) || r.lineY(1) <= r.lineY(0) {
 		t.Fatalf("y 方向: blue lineY(1)=%v lineY(0)=%v, red lineY(1)=%v lineY(0)=%v", b.lineY(1), b.lineY(0), r.lineY(1), r.lineY(0))
 	}
@@ -301,16 +309,20 @@ func TestDemoViewportTwoPlayer(t *testing.T) {
 	if math.Abs(float64(r.boxB-r.lineY(1)-laser)) > 0.05 {
 		t.Fatalf("红场判定线应在 box 底上 151u: got %v want %v", r.boxB-r.lineY(1), laser)
 	}
-	// 两块场地尺度一致：runway = 722u，宽 = 640u（或受高度限制）
-	if math.Abs(float64(b.unit-r.unit)) > 1e-6 || math.Abs(float64(b.runY()-r.runY())) > 1e-3 {
-		t.Fatalf("两块场地尺度应一致: unit %v/%v runY %v/%v", b.unit, r.unit, b.runY(), r.runY())
-	}
 	if math.Abs(float64(r.runY())-722*r.unit) > 1e-3 {
 		t.Fatalf("runway=%v want 722u=%v", r.runY(), 722*r.unit)
 	}
 	// 镜像场 x 反向：court.x=0 在右、1 在左
 	if !(b.xAt(0) > b.xAt(1)) || !(r.xAt(0) < r.xAt(1)) {
 		t.Fatalf("x 方向: blue x(0)=%v x(1)=%v, red x(0)=%v x(1)=%v", b.xAt(0), b.xAt(1), r.xAt(0), r.xAt(1))
+	}
+	// 180°：blue.pt(cx,cy) 恒等于 red.pt(1−cx, 1−cy)（x、y 同时翻，不是只翻 y）
+	for _, p := range [][2]float64{{0, 0}, {1, 1}, {0.11, 1 - 199.0/722.0}, {0.37, 0.5}, {0.89, 0.276}} {
+		bx, by := b.pt(p[0], p[1])
+		rx, ry := r.pt(1-p[0], 1-p[1])
+		if math.Abs(float64(bx-rx)) > 0.05 || math.Abs(float64(by-ry)) > 0.05 {
+			t.Fatalf("180° 关系不成立 court(%v,%v): blue=(%v,%v) red(1−)= (%v,%v)", p[0], p[1], bx, by, rx, ry)
+		}
 	}
 	// 2P 判定线 c=0.05625、主轨中心 7 条均落在 [C, 1−C] 内
 	for _, x := range demoMainX {
@@ -788,5 +800,35 @@ func TestDemoHoldBeam(t *testing.T) {
 	for _, now := range []float64{o.hitT - 50, o.hitT, tMid, o.endT - 1, o.endT} {
 		d.now = now
 		a.Render()
+	}
+}
+
+// TestDemoPocketConstant 上排三圆圈（.so topPocket，element=2）：半径 .rodata 0x123d18 = 0.05625，
+// radiusPx = r·vp.dx → 直径 0.1125·boxW；位置固定 court (demoTopX[i], demoYEndTop)，压在上排判定线上
+// （判定线内侧 199u：己方 boxB−151u−199u，对手翻转后 boxT+151u+199u）；x 取 0.11/0.5/0.89。
+func TestDemoPocketConstant(t *testing.T) {
+	if demoPocketRadius != 0.05625 {
+		t.Fatalf("demoPocketRadius=%v want 0.05625", demoPocketRadius)
+	}
+	c := &canvas{w: 1426.3, h: 868, bw: 1}
+	two := demoLayoutAt(c, true)
+	r, b := two.courtR, two.courtB
+	rz := 2 * demoPocketRadius * float64(r.runX())
+	if math.Abs(rz-0.1125*float64(r.runX())) > 1e-9 {
+		t.Fatalf("pocket 直径=%v want 0.1125·runX=%v", rz, 0.1125*float64(r.runX()))
+	}
+	u := float64(r.unit)
+	if want := float64(r.boxB) - (151+199)*u; math.Abs(float64(r.lineY(demoYEndTop))-want) > 0.05 {
+		t.Fatalf("红圈心应在判定线上方 199u: got %v want %v", r.lineY(demoYEndTop), want)
+	}
+	if want := float64(b.boxT) + (151+199)*u; math.Abs(float64(b.lineY(demoYEndTop))-want) > 0.05 {
+		t.Fatalf("蓝圈心应在顶边下 350u: got %v want %v", b.lineY(demoYEndTop), want)
+	}
+	for _, cx := range demoTopX {
+		bx, by := b.pt(cx, demoYEndTop)
+		rx, ry := r.pt(1-cx, 1-demoYEndTop)
+		if math.Abs(float64(bx-rx)) > 0.05 || math.Abs(float64(by-ry)) > 0.05 {
+			t.Fatalf("三圆圈 180° 关系不成立 x=%v: blue=(%v,%v) red(1−)=(%v,%v)", cx, bx, by, rx, ry)
+		}
 	}
 }

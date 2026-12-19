@@ -43,8 +43,9 @@ import (
 //
 // 即 court.y=1 是主判定线（在 box 底边上方 151·unit 的「laser」触控带之上），
 // court.y=0.137 起飞、向 y 增大方向（屏幕下方）飞行；TOP 音符终点 y = 1 − 199/722。
-// 2P（红蓝双侧都有音符）时上下分屏：1P 红在下（正向），2P 蓝在上（整体 180° 镜像：
-// 判定线在顶边、音符朝上飞）；绿球（TOP）从正中（spawnX = 0.5）斜飞到自己的 TOP 轨。
+// 2P（红蓝双侧都有音符）时仍是一块全屏 Viewport（.so：makeViewport 不读 ViewportMode，frame 只调一次
+// glViewport(0,0,w,h)）：1P 红正向，2P 蓝把同一份 court 坐标按 (1−x, 1−y) 旋转 180° 叠画（buildSceneSnapshot
+// 里 side==1 的音符/圆盘整体取 1−）；绿球（TOP）从正中（spawnX = 0.5）斜飞到自己的 TOP 轨。
 
 const (
 	demoH       = 722.0             // stageRunwayUnits：速度 1.0 → 1024 − 302
@@ -57,6 +58,12 @@ const (
 	demoRunwayRaw = 1024.0
 	demoLaserRaw  = 151.0 // effectivePlayerLaserInset：FullScreen 且无 offset 时恒为 151
 	demoLaserMin  = 151.0
+
+	// demoPocketRadius 上排三圆圈（.so topPocket，element=2）的半径（court x 单位）：
+	// buildSceneSnapshot 传 double 0.05625（.rodata 0x123d18），radiusPx = r·vp.dx，
+	// 所以屏幕直径 = 2·0.05625·runX = 0.1125·boxW。位置固定在 court (0.11/0.5/0.89, demoYEndTop)：
+	// y = 1 − 199/max(320, runway)，与上排判定线重合；中轨圆圈仅在谱面用到中上轨时发。
+	demoPocketRadius = 0.05625
 
 	// demoCurveMode / demoCurveV：JudgeEngine ctor 里 curve 取自设置（this+0x2c 档位、
 	// this+0x68 数值 v，范围 420..720 —— engine+0xd18 的初值就是 420）。应用实际传值未坐实，
@@ -1299,8 +1306,8 @@ type demoLayout struct {
 	areaTop   float32 // 场地可用区上沿（顶栏下方）
 	areaBot   float32 // 场地可用区下沿（进度条上方）
 	twoPlayer bool
-	courtR    demoCourtView // 1P 红：下方正向场
-	courtB    demoCourtView // 2P 蓝：上方 180° 镜像场（单侧时为正向下半场）
+	courtR    demoCourtView // 1P 红：正向场
+	courtB    demoCourtView // 2P 蓝：与 1P 同一块全屏场地；双人时 flipped=true（(1−x,1−y) 旋转 180°）
 	progY     float32
 	hintY     float32
 	pauseBtn  uiRect
@@ -1331,14 +1338,15 @@ func demoLayoutAt(c *canvas, twoPlayer bool) demoLayout {
 		L.areaBot = L.areaTop + 160
 	}
 	L.twoPlayer = twoPlayer
+	h := L.areaBot - L.areaTop
 	if twoPlayer {
-		// 2P 同屏：上下分屏——上 = 2P 蓝（镜像，判定线在顶边、音符朝上飞），下 = 1P 红（正向）。
-		rowGap := float32(math.Max(8, math.Min(18, float64(c.h)*0.012)))
-		rowH := (L.areaBot - L.areaTop - rowGap) / 2
-		L.courtB = makeDemoCourtView(chart.SideBlue, 0, L.areaTop, c.w, rowH, true)
-		L.courtR = makeDemoCourtView(chart.SideRed, 0, L.areaTop+rowH+rowGap, c.w, rowH, false)
+		// 2P 同屏（.so 实测）：全场只有一块 Viewport、一次 glViewport(0,0,w,h)——1P 红与 2P 蓝共用
+		// 同一块全屏场地、同一尺度（unit 与单人完全相同）；蓝方不是另一块小视口，而是把同一份
+		// court 坐标按 (1−x, 1−y) 画出来（buildSceneSnapshot 里 side==1 的音符/圆盘整体 180° 旋转：
+		// 判定线在顶边、TOP 圆盘在 y=199/runway、主轨左右对调）。等价于同一 box 的 180° 翻转视口。
+		L.courtR = makeDemoCourtView(chart.SideRed, 0, L.areaTop, c.w, h, false)
+		L.courtB = makeDemoCourtView(chart.SideBlue, 0, L.areaTop, c.w, h, true)
 	} else {
-		h := L.areaBot - L.areaTop
 		L.courtR = makeDemoCourtView(chart.SideRed, 0, L.areaTop, c.w, h, false)
 		L.courtB = makeDemoCourtView(chart.SideBlue, 0, L.areaTop, c.w, h, false)
 	}
@@ -1407,12 +1415,18 @@ func (a *App) drawDemo(c *canvas) {
 		render.Stop{Pos: 1, Color: render.Hex(0x05070c)},
 	)
 
-	// 2. 场地：双人上下分屏（上 2P 蓝·180° 镜像 / 下 1P 红·正向）；单人一块正向场
-	if d.two || d.hasBlue {
-		a.drawDemoCourt(c, L, chart.SideBlue)
-	}
-	if d.two || d.hasRed {
-		a.drawDemoCourt(c, L, chart.SideRed)
+	// 2. 场地（.so：全场只有一块 Viewport）——单人：一块正向场；双人：红蓝共用同一块全屏场地，
+	//    2P 蓝方把整块场地按 (1−x, 1−y) 旋转 180° 叠画在同一 box 上（底只铺一次）。
+	if d.two {
+		a.drawDemoCourt(c, L, chart.SideBlue, true)
+		a.drawDemoCourt(c, L, chart.SideRed, false)
+	} else {
+		if d.hasBlue {
+			a.drawDemoCourt(c, L, chart.SideBlue, true)
+		}
+		if d.hasRed {
+			a.drawDemoCourt(c, L, chart.SideRed, true)
+		}
 	}
 
 	// 3. 音符 / 命中特效
@@ -1435,7 +1449,7 @@ func (a *App) drawDemo(c *canvas) {
 
 // drawDemoCourt 画单侧场地（全部按 Viewport 的 court 坐标）：视口 box、7 条主轨、3 条 TOP 轨、
 // 上排判定金线（court.y = 1−199/722）、主判定线（court.y = 1）、侧别标签。
-func (a *App) drawDemoCourt(c *canvas, L demoLayout, side chart.Side) {
+func (a *App) drawDemoCourt(c *canvas, L demoLayout, side chart.Side, withBg bool) {
 	v := L.view(side)
 	if !v.valid() {
 		return
@@ -1447,11 +1461,13 @@ func (a *App) drawDemoCourt(c *canvas, L demoLayout, side chart.Side) {
 		label = "2P · 蓝"
 	}
 	box := render.Rect{L: v.boxL, T: v.boxT, R: v.boxR, B: v.boxB}
-	c.r.FillRoundedGradient(box, 14, 14, v.boxL, box.T, v.boxL, box.B,
-		render.Stop{Pos: 0, Color: render.Hex(0x0f1829)},
-		render.Stop{Pos: 1, Color: render.Hex(0x080c14)},
-	)
-	c.r.FillRoundedRing(box, 14, 14, c.bw, render.Hex(0x1d2c44))
+	if withBg {
+		c.r.FillRoundedGradient(box, 14, 14, v.boxL, box.T, v.boxL, box.B,
+			render.Stop{Pos: 0, Color: render.Hex(0x0f1829)},
+			render.Stop{Pos: 1, Color: render.Hex(0x080c14)},
+		)
+		c.r.FillRoundedRing(box, 14, 14, c.bw, render.Hex(0x1d2c44))
+	}
 	c.r.PushClip(box)
 
 	// 场地有效区：court.y ∈ [0,1] 的屏幕上下沿（镜像场里上下对调）
@@ -1490,6 +1506,38 @@ func (a *App) drawDemoCourt(c *canvas, L demoLayout, side chart.Side) {
 	// 上排判定线（金）
 	ty := v.lineY(demoYEndTop)
 	c.r.FillRect(render.Rect{L: v.boxL + 10, T: ty - 1, R: v.boxR - 10, B: ty + 1}, rgba(255, 196, 81, 0.42))
+
+	// 上排三圆圈（.so topPocket，sceneElement=2）：固定在 court (demoTopX[i], demoYEndTop)，
+	// 素材取自 APK assets/official_skin/gm_parts1.png，按 frag shader pocket() 合成（ring
+	// 4,636–204,836 + 三角/横条 teamRect + 绿光晕 208,636–408,836）；朝向 θ=2π·frac(t/1s)，
+	// 对手侧（flipped）整枚再转 180°（.so：对手角 = θ+π、方向向量取负）。
+	pocket := "parts/pocket_red"
+	if side == chart.SideBlue {
+		pocket = "parts/pocket_blue"
+	}
+	deg := float32(0)
+	if a.demo != nil {
+		f := a.demo.now / 1000
+		f -= math.Floor(f)
+		deg = float32(360 * f)
+	}
+	if v.flipped {
+		deg += 180
+	}
+	psz := float32(2 * demoPocketRadius * float64(v.runX()))
+	for i := 0; i < len(demoTopX); i++ {
+		px, py := v.pt(demoTopX[i], demoYEndTop)
+		if c.r != nil && c.r.HasImage(pocket) {
+			c.pushRotate(px, py, deg)
+			c.r.DrawImage(pocket, rect(-psz/2, -psz/2, psz, psz))
+			c.resetTransform()
+			continue
+		}
+		// 无渲染器（单测）时的矢量回退：细圆环 + 横条
+		c.circle(px, py, psz*0.5, accent)
+		c.circle(px, py, psz*0.5-c.bw*1.5, render.Hex(0x0b1220))
+		c.fill(px-psz*0.44, py-c.bw*1.5, psz*0.88, c.bw*3, accent)
+	}
 
 	// 主判定线（court.y = 1，发光）
 	jy := v.lineY(1)
