@@ -196,6 +196,7 @@ func (a *App) loadAssets() {
 		}
 		_ = a.r.AddImage(key, data)
 	}
+	demoInstallClearBg(a.r)
 }
 
 // canvas 是一帧绘制的轻量上下文。

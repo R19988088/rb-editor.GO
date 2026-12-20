@@ -270,3 +270,22 @@ func TestDemoFrameRingAlpha(t *testing.T) {
 		t.Fatalf("alpha(200)=%v should decay near 0", a)
 	}
 }
+
+// TestDemoClearZoneActive rbcore::ScoreState::clearZoneActive：10·(3·hit) ≥ 21·total（70% 权重）。
+func TestDemoClearZoneActive(t *testing.T) {
+	d := &demoState{noteCount: 10}
+	if d.clearZoneActive() {
+		t.Fatal("0 命中不应进入 clear zone")
+	}
+	d.hitIdx = 6 // 180 < 210
+	if d.clearZoneActive() {
+		t.Fatal("60% 不应进入 clear zone")
+	}
+	d.hitIdx = 7 // 210 >= 210
+	if !d.clearZoneActive() {
+		t.Fatal("70% 应进入 clear zone")
+	}
+	if (&demoState{}).clearZoneActive() {
+		t.Fatal("noteCount=0 不应进入")
+	}
+}

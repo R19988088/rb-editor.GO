@@ -1,12 +1,16 @@
 package ui
 
 import (
+	"bytes"
 	"fmt"
+	"image/color"
+	"image/png"
 	"math"
 	"sort"
 	"strconv"
 	"time"
 
+	"rbeditor/internal/assets"
 	"rbeditor/internal/chart"
 	"rbeditor/internal/gameskin"
 	"rbeditor/internal/render"
@@ -351,6 +355,7 @@ type demoState struct {
 	useEngine      bool // 时间由音频引擎驱动（有音频且起播成功）
 	lastTick       time.Time
 	animT          float64 // 动画时钟（秒；暂停时不前进）
+	clearMix       float64 // shader_3/4 clearState 过渡（0=default，1=clear；clearZoneActive 时按 1/s 上升）
 	speed          float64 // 演示倍速 1.0–3.0（步进 0.1；右侧滑块左右拖拽）
 	seekDrag       bool    // 正在按住进度条无级倒带/快进（期间时钟冻结，松手按原状态续播）
 	seekWasPlaying bool    // 按下进度条前处于播放态
@@ -1481,6 +1486,7 @@ func (a *App) restartDemo() {
 	d.hitIdx = 0
 	d.fx = d.fx[:0]
 	d.lastHitAnim = -10
+	d.clearMix = 0
 	d.lastTick = time.Now()
 	// 重播时重新起播音频：BGM 比谱面短时首次播放末尾已切到墙钟（useEngine=false），
 	// 这里只要工程有音频就重新尝试接管，保证「再看一遍」同样带 BGM 与打击音。
@@ -1577,6 +1583,11 @@ func (a *App) demoSeek(t float64) {
 		d.combo++
 	}
 	d.maxCombo = d.combo
+	if d.clearZoneActive() {
+		d.clearMix = 1
+	} else {
+		d.clearMix = 0
+	}
 	if d.seekDrag {
 		// 无级拖动中：时钟冻结（demoTick 不推进），只把引擎位置跟到新时间点（引擎此时已暂停），
 		// 指针左移右移都能逐像素精确跟手，松手由 demoMouseUp 决定是否续播。
@@ -1656,12 +1667,33 @@ func (a *App) demoTick() bool {
 			}
 		}
 		a.demoAdvanceHits()
+		// shader_4 clearMix：clearZoneActive 时以 1.0/s 上升，否则以 1.0/s 回到 0（.so frame 66b68–66c8c）。
+		target := 0.0
+		if d.clearZoneActive() {
+			target = 1
+		}
+		step := dt / 1000
+		if target > d.clearMix {
+			d.clearMix = math.Min(1, d.clearMix+step)
+		} else {
+			d.clearMix = math.Max(0, d.clearMix-step)
+		}
 		if d.phase == demoFinished {
 			// 演奏完成时 animT 停止，最后一批命中特效若不主动清掉会永远留在完成画面。
 			d.fx = d.fx[:0]
 		}
 	}
 	return true
+}
+
+// clearZoneActive 复刻 rbcore::ScoreState::clearZoneActive（.so 0x97c08）：
+// 自动演奏把每次命中按 JUST 计（权重 3），10·(3·已命中) ≥ 21·总判定数（即权重达到 70%）。
+// 另需 total!=0、模式==0、未失败；演示没有 miss/failed 分支。
+func (d *demoState) clearZoneActive() bool {
+	if d == nil || d.noteCount <= 0 {
+		return false
+	}
+	return 10*(3*d.hitIdx) >= 21*d.noteCount
 }
 
 // demoAdvanceHits 把已到点的命中事件一次性结算（连击 +1、出特效），并清掉过期特效。
@@ -2205,6 +2237,58 @@ func (a *App) drawDemoFrame(c *canvas, L demoLayout) {
 	c.r.DrawImage(key, rect(0, 0, w, h))
 }
 
+// demoInstallClearBg 预合成 shader_3 的 clear 背景：
+//
+//	clearSample = gm_bg_classic_clear
+//	comp.rgb = clamp(clearSample.rgb + default.rgb·(1−clearSample.a))
+//
+// 原始 PNG 为直通 alpha，D2D 标准混合不能直接做「加色 + 反向 alpha 遮罩」，
+// 所以启动时按 720×1024 像素算一次并注册为 gm/gm_bg_classic_clear_comp；
+// 运行时用 DrawImageOpacity(comp, clearMix) 与 default 交叉淡入（shader_4 clearMix）。
+func demoInstallClearBg(r *render.Renderer) {
+	if r == nil {
+		return
+	}
+	defData, err := assets.Read("gm/gm_bg_classic_default.png")
+	if err != nil {
+		return
+	}
+	clrData, err := assets.Read("gm/gm_bg_classic_clear.png")
+	if err != nil {
+		return
+	}
+	defIm, err := png.Decode(bytes.NewReader(defData))
+	if err != nil {
+		return
+	}
+	clrIm, err := png.Decode(bytes.NewReader(clrData))
+	if err != nil {
+		return
+	}
+	db, cb := defIm.Bounds(), clrIm.Bounds()
+	if db.Dx() != cb.Dx() || db.Dy() != cb.Dy() || db.Dx() <= 0 || db.Dy() <= 0 {
+		return
+	}
+	w, h := db.Dx(), db.Dy()
+	pix := make([]byte, w*h*4)
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			dc := color.NRGBAModel.Convert(defIm.At(db.Min.X+x, db.Min.Y+y)).(color.NRGBA)
+			cc := color.NRGBAModel.Convert(clrIm.At(cb.Min.X+x, cb.Min.Y+y)).(color.NRGBA)
+			ca := float64(cc.A) / 255
+			rr := float64(cc.R) + float64(dc.R)*(1-ca)
+			gg := float64(cc.G) + float64(dc.G)*(1-ca)
+			bb := float64(cc.B) + float64(dc.B)*(1-ca)
+			o := (y*w + x) * 4
+			pix[o+0] = uint8(math.Min(255, rr+0.5))
+			pix[o+1] = uint8(math.Min(255, gg+0.5))
+			pix[o+2] = uint8(math.Min(255, bb+0.5))
+			pix[o+3] = 255
+		}
+	}
+	r.PutImage("gm/gm_bg_classic_clear_comp", w, h, pix)
+}
+
 // drawDemoCourt 画单侧场地（全部按 Viewport 的 court 坐标）：视口 box、7 条主轨、3 条 TOP 轨、
 // 上排判定金线（court.y = 1−199/722）、主判定线（court.y = 1）、侧别标签。
 func (a *App) drawDemoCourt(c *canvas, L demoLayout, side chart.Side, withBg bool) {
@@ -2229,10 +2313,15 @@ func (a *App) drawDemoCourt(c *canvas, L demoLayout, side chart.Side, withBg boo
 			if iw > 0 && ih > 0 && bw > 0 && bh > 0 {
 				sc := math.Max(float64(bw)/float64(iw), float64(bh)/float64(ih))
 				dw, dh := float32(float64(iw)*sc), float32(float64(ih)*sc)
-				c.r.DrawImage("gm/gm_bg_classic_default", render.Rect{
+				dst := render.Rect{
 					L: box.L + (bw-dw)/2, T: box.T + (bh-dh)/2,
 					R: box.L + (bw+dw)/2, B: box.T + (bh+dh)/2,
-				})
+				}
+				c.r.DrawImage("gm/gm_bg_classic_default", dst)
+				// v3.0：clearState/clearMix —— 交叉淡入 shader_3 的 clear 合成背景。
+				if a.demo != nil && a.demo.clearMix > 0 && c.r.HasImage("gm/gm_bg_classic_clear_comp") {
+					c.r.DrawImageOpacity("gm/gm_bg_classic_clear_comp", dst, float32(math.Min(1, a.demo.clearMix)))
+				}
 				c.r.FillRect(box, rgba(0, 0, 0, 0.35))
 				// shader_3 内边框（classic theme=0）：edge=(136,188,235)/255，
 				// line = 1 − smoothstep(0.35, 1.5, min(inset.x, inset.y))，mix(ink, edge, line×0.72)。
