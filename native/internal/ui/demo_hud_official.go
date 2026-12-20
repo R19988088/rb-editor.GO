@@ -360,10 +360,44 @@ func drawDemoJRGauge(c *canvas, centerX, y, s float32, jrPercent float64, stock 
 	}
 }
 
-// drawDemoOfficialHud 在演示场地内绘制 .so 原版 HUD（v3.14）：
+// drawDemoWindowBar 绘制 FUN_0016a374 flags[0x10] 的判定窗口条（背景/宽窗/JUST 窗/中线）。
+func drawDemoWindowBar(c *canvas, g demoWindowBarGeom) {
+	if c == nil || c.r == nil || g.Bg.W <= 0 || g.Bg.H <= 0 {
+		return
+	}
+	c.roundBoxBorder(g.Bg.X, g.Bg.Y, g.Bg.W, g.Bg.H, g.BgRadius,
+		demoHudColor4(g.BgFill), demoHudColor4(g.Edge), g.BgStroke)
+	if g.Wide.W > 0 && g.Wide.H > 0 {
+		c.roundBoxBorder(g.Wide.X, g.Wide.Y, g.Wide.W, g.Wide.H, g.WideRadius,
+			demoHudColor4(g.WideFill), render.Color{}, 0)
+	}
+	if g.Just.W > 0 && g.Just.H > 0 {
+		c.roundBoxBorder(g.Just.X, g.Just.Y, g.Just.W, g.Just.H, g.JustRadius,
+			demoHudColor4(g.JustFill), render.Color{}, 0)
+	}
+	if g.Mid.W > 0 && g.Mid.H > 0 {
+		c.roundBoxBorder(g.Mid.X, g.Mid.Y, g.Mid.W, g.Mid.H, g.MidRadius,
+			demoHudColor4(g.MidFill), render.Color{}, 0)
+	}
+}
+
+// drawDemoRival 绘制 FUN_0016ed9c 的 "RIVAL" 标签与 P1−P2 分差文本。
+func drawDemoRival(c *canvas, g demoRivalGeom) {
+	if c == nil || c.r == nil || g.LabelText == "" {
+		return
+	}
+	drawOfficialGlyphText(c, g.LabelText, g.LabelX, g.LabelY, g.LabelCharStep, g.LabelCellH,
+		g.LabelColor[0], g.LabelColor[1], g.LabelColor[2], g.LabelColor[3])
+	drawOfficialGlyphText(c, g.DiffText, g.DiffX, g.DiffY, g.DiffCharStep, g.DiffCellH,
+		g.DiffColor[0], g.DiffColor[1], g.DiffColor[2], g.DiffColor[3])
+}
+
+// drawDemoOfficialHud 在演示场地内绘制 .so 原版 HUD（v3.15）：
 //   - 底部 1P CLEAR GAUGE（FUN_0016d668）；2P 时再加顶部 P2 CLEAR GAUGE；
 //   - 分数两行（FUN_0016c0e0）：P1 下、2P 时 P2 上；
-//   - JUST REFLEC GAUGE（FUN_0016e040）：P1 右侧粉紫，2P 时 P2 左侧青蓝。
+//   - JUST REFLEC GAUGE（FUN_0016e040）：P1 右侧粉紫，2P 时 P2 左侧青蓝；
+//   - 判定窗口条（flags[0x10]）：底部红色判定线正上方；
+//   - RIVAL 分差（flags[3] → FUN_0016ed9c）：2P 时显示 P1−P2。
 //
 // 注：.so 调度器 FUN_0016a374 在单人对战 CPU 时也画 P2 分数/槽；演示单人没有 CPU 对手数据，
 // 因此 P2 行仅在双人谱面（红蓝两侧都有音符）显示。
@@ -392,16 +426,24 @@ func (a *App) drawDemoOfficialHud(c *canvas, L demoLayout) {
 			demoGaugePercent(st.Hits[1], st.Total[1]))
 	}
 
-	// 2) 分数两行（FUN_0016c0e0）：默认 P2 青蓝 / P1 紫。
+	// 2) 判定窗口条（FUN_0016a374 flags[0x10]，Hard 67000/17000µs，其余 102000/34000µs）。
+	drawDemoWindowBar(c, demoWindowBarLayout(ax.CenterX, v.boxB, s, d.diff == "Hard"))
+
+	// 3) 分数两行（FUN_0016c0e0）：默认 P2 青蓝 / P1 紫。
 	p2Col, p1Col := demoScoreColors(false)
 	drawDemoScoreRow(c, demoScoreLayout(st.Score[0], ax.ScoreP1Y, ax.CenterX, viewW, s, false), p1Col)
 	if d.two {
 		drawDemoScoreRow(c, demoScoreLayout(st.Score[1], ax.ScoreP2Y, ax.CenterX, viewW, s, true), p2Col)
 	}
 
-	// 3) JUST REFLEC GAUGE（FUN_0016e040）：P1 粉紫 / P2 青蓝。
+	// 4) JUST REFLEC GAUGE（FUN_0016e040）：P1 粉紫 / P2 青蓝。
 	drawDemoJRGauge(c, ax.JRGaugeX1, ax.ScoreP1Y, s, st.JRPercent[0], st.JRStock[0], false, false)
 	if d.two {
 		drawDemoJRGauge(c, ax.JRGaugeX2, ax.ScoreP2Y, s, st.JRPercent[1], st.JRStock[1], true, true)
+	}
+
+	// 5) RIVAL 分差（FUN_0016ed9c）：2P 时 P1−P2。
+	if d.two {
+		drawDemoRival(c, demoRivalLayout(v.boxL, ax.ScoreP1Y, s, st.Score[0], st.Score[1]))
 	}
 }

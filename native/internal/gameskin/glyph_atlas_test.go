@@ -88,6 +88,31 @@ func TestBakeGlyphText(t *testing.T) {
 	}
 }
 
+// TestBakeGlyphTextSmallThinStroke v3.15：物理像素约 7×14 的小字号下，L 的细竖笔不能因
+// 单点采样漏掉（HUD RIVAL 标签曾显示成 "RIVA_"）；3×3 超采样后上半区必须有亮像素。
+func TestBakeGlyphTextSmallThinStroke(t *testing.T) {
+	w, h, pix := BakeGlyphText("L", 7.26, 13.44, 1, 1, 1, 1, 1)
+	if w < 1 || h < 14 {
+		t.Fatalf("尺寸异常 %dx%d", w, h)
+	}
+	topLit, botLit := 0, 0
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			if pix[(y*w+x)*4+3] == 0 {
+				continue
+			}
+			if y < h/2 {
+				topLit++
+			} else {
+				botLit++
+			}
+		}
+	}
+	if topLit == 0 || botLit == 0 {
+		t.Fatalf("L 字形亮像素缺失: top=%d bot=%d", topLit, botLit)
+	}
+}
+
 // TestGlyphAtlasPreview 生成图集与文字样张，供人工核对（可用 SHOT_GLYPH_PREVIEW=0 跳过）。
 func TestGlyphAtlasPreview(t *testing.T) {
 	if os.Getenv("SHOT_GLYPH_PREVIEW") == "0" {

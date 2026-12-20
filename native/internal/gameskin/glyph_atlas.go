@@ -278,26 +278,35 @@ func BakeGlyphText(text string, charStep, cellH float32, r, g, b, a float32, pix
 			}
 			cellCol, cellRow := idx%GlyphAtlasCol, idx/GlyphAtlasCol
 			for dy := 0; dy < H; dy++ {
-				py := (float32(dy) + 0.5) / ch
-				if py < 0.01 {
-					py = 0.01
-				} else if py > 0.99 {
-					py = 0.99
-				}
-				ty := float64((float32(cellRow)+py)*GlyphCellH) - 0.5
 				for dx := 0; dx < qw; dx++ {
 					x := qx0 + dx
 					if x < 0 || x >= W {
 						continue
 					}
-					px := (float32(dx) + 0.5) / float32(qw)
-					if px < 0.01 {
-						px = 0.01
-					} else if px > 0.99 {
-						px = 0.99
+					// 3×3 超采样：小字号（如 HUD 的 RIVAL / 11s 标签）单点采样会漏掉
+					// 细竖笔（L 的竖线），改按像素覆盖面积累积图集 alpha。
+					var cov float32
+					const ss = 3
+					for sy := 0; sy < ss; sy++ {
+						py := (float32(dy) + (float32(sy)+0.5)/ss) / ch
+						if py < 0.01 {
+							py = 0.01
+						} else if py > 0.99 {
+							py = 0.99
+						}
+						ty := float64((float32(cellRow)+py)*GlyphCellH) - 0.5
+						for sx := 0; sx < ss; sx++ {
+							px := (float32(dx) + (float32(sx)+0.5)/ss) / float32(qw)
+							if px < 0.01 {
+								px = 0.01
+							} else if px > 0.99 {
+								px = 0.99
+							}
+							tx := float64((float32(cellCol)+px)*GlyphCellW) - 0.5
+							cov += sampleAtlasAlpha(atlas, tx, ty)
+						}
 					}
-					tx := float64((float32(cellCol)+px)*GlyphCellW) - 0.5
-					cov := sampleAtlasAlpha(atlas, tx, ty)
+					cov /= ss * ss
 					if cov <= 0 {
 						continue
 					}
@@ -305,7 +314,7 @@ func BakeGlyphText(text string, charStep, cellH float32, r, g, b, a float32, pix
 					out[off] = pr
 					out[off+1] = pg
 					out[off+2] = pb
-					out[off+3] = byte(float32(cov)*pa*255.0 + 0.5)
+					out[off+3] = byte(cov*pa*255.0 + 0.5)
 				}
 			}
 		}
