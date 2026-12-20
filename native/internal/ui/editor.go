@@ -443,7 +443,7 @@ func (a *App) patchPlace(patch chart.PlacementPatch) {
 		return
 	}
 	touchesSpeed := patch.Num != nil
-	touchesNote := patch.Vo != nil || patch.Random != nil || touchesSpeed
+	touchesNote := patch.Vo != nil || patch.Random != nil || patch.JustReflec != nil || touchesSpeed
 	if !touchesNote {
 		return
 	}
@@ -458,8 +458,8 @@ func (a *App) patchPlace(patch chart.PlacementPatch) {
 		if !set[n.ID] {
 			continue
 		}
-		if patch.Vo != nil || patch.Random != nil {
-			*n = chart.ApplyPlacementToNote(*n, chart.NotePlacementPatch{Vo: patch.Vo, Random: patch.Random})
+		if patch.Vo != nil || patch.Random != nil || patch.JustReflec != nil {
+			*n = chart.ApplyPlacementToNote(*n, chart.NotePlacementPatch{Vo: patch.Vo, Random: patch.Random, JustReflec: patch.JustReflec})
 		}
 		if patch.Num != nil {
 			n.Fly = chart.Num(chart.FractionToMs(*patch.Num, den, chart.BpmAt(a.State.BPMEvents, n.Time)))

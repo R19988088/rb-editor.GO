@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"rbeditor/internal/chart"
+	"rbeditor/internal/gameskin"
 	"rbeditor/internal/win32"
 )
 
@@ -299,19 +300,34 @@ func TestDemoViewportTwoPlayer(t *testing.T) {
 		math.Abs(float64(b.unit-r.unit)) > 1e-6 || math.Abs(float64(b.unit-single.courtR.unit)) > 1e-6 {
 		t.Fatalf("2P 场地尺度应与单人一致: two unit=%v single unit=%v", b.unit, single.courtR.unit)
 	}
-	// 2P 蓝 = 同一场地 180° 旋转：x 反向、y 反向（判定线在 box 顶边，下方留 151 单位激光区）
+	// 2P 蓝 = 同一场地 180° 旋转：x 反向、y 反向（判定线在 box 顶边）
 	if !(b.lineY(1) < b.lineY(0)) || r.lineY(1) <= r.lineY(0) {
 		t.Fatalf("y 方向: blue lineY(1)=%v lineY(0)=%v, red lineY(1)=%v lineY(0)=%v", b.lineY(1), b.lineY(0), r.lineY(1), r.lineY(0))
 	}
-	laser := float32(demoLaserRaw) * float32(b.unit)
+	// v3.10：不裁掉上下，保留完整 640×1024 box，只把上下激光留白从 151u 缩到 demoLaserDemo=72u，
+	// 中间 runway 722u→880u（上下留白仍在，中间判定线距离拉大）。
+	laser := float32(demoLaserDemo) * float32(r.unit)
 	if math.Abs(float64(b.lineY(1)-(b.boxT+laser))) > 0.05 {
-		t.Fatalf("蓝场判定线应在 box 顶下 151u: got %v want %v", b.lineY(1), b.boxT+laser)
+		t.Fatalf("蓝场判定线应在 box 顶下 %vu: got %v want %v", demoLaserDemo, b.lineY(1), b.boxT+laser)
 	}
 	if math.Abs(float64(r.boxB-r.lineY(1)-laser)) > 0.05 {
-		t.Fatalf("红场判定线应在 box 底上 151u: got %v want %v", r.boxB-r.lineY(1), laser)
+		t.Fatalf("红场判定线应在 box 底上 %vu: got %v want %v", demoLaserDemo, r.boxB-r.lineY(1), laser)
 	}
-	if math.Abs(float64(r.runY())-722*r.unit) > 1e-3 {
-		t.Fatalf("runway=%v want 722u=%v", r.runY(), 722*r.unit)
+	if math.Abs(float64(r.lineY(0)-(r.boxT+laser))) > 0.05 || math.Abs(float64(b.lineY(0)-(b.boxB-laser))) > 0.05 {
+		t.Fatalf("起飞边应距对侧 box 边 %vu: red y0=%v boxT=%v; blue y0=%v boxB=%v", demoLaserDemo, r.lineY(0), r.boxT, b.lineY(0), b.boxB)
+	}
+	if math.Abs(float64(r.runY())-demoRunway*r.unit) > 1e-3 {
+		t.Fatalf("runway=%v want %vu=%v", r.runY(), demoRunway, demoRunway*r.unit)
+	}
+	if !(demoLaserDemo > 0 && demoLaserDemo < demoLaserRaw) || !(demoRunway > 722 && demoRunway < demoRefH) {
+		t.Fatalf("比例调节应保留上下留白并放大中间: laser=%v runway=%v", demoLaserDemo, demoRunway)
+	}
+	if math.Abs(float64(r.boxB-r.boxT)-demoRefH*r.unit) > 0.05 || math.Abs(float64(r.boxR-r.boxL)-demoRefW*r.unit) > 0.05 {
+		t.Fatalf("场地 box 应保持 640×1024 原比例: box=%vx%v unit=%v", r.boxR-r.boxL, r.boxB-r.boxT, r.unit)
+	}
+	// 高度受限窗口下 box 仍铺满 areaTop..areaBot
+	if math.Abs(float64(r.boxT-single.areaTop)) > 0.05 || math.Abs(float64(r.boxB-single.areaBot)) > 0.05 {
+		t.Fatalf("场地 box 应铺满可用高度: box=%v..%v area=%v..%v", r.boxT, r.boxB, single.areaTop, single.areaBot)
 	}
 	// 镜像场 x 反向：court.x=0 在右、1 在左
 	if !(b.xAt(0) > b.xAt(1)) || !(r.xAt(0) < r.xAt(1)) {
@@ -632,6 +648,17 @@ func TestDemoChainGroupSharedDraw(t *testing.T) {
 	for seed := 1; seed <= 20; seed++ {
 		a.State.RandSeed = seed
 		d := a.buildDemo()
+		// 自动演奏链组连线：相邻音符按 hitT 升序两两成对。
+		if len(d.chains) != 2 {
+			t.Fatalf("chains=%d want 2", len(d.chains))
+		}
+		for i, pr := range d.chains {
+			wantA, wantB := float64(1000+i*800), float64(1800+i*800)
+			if d.notes[pr[0]].hitT != wantA || d.notes[pr[1]].hitT != wantB {
+				t.Fatalf("chain[%d] = %.0f→%.0f want %.0f→%.0f", i,
+					d.notes[pr[0]].hitT, d.notes[pr[1]].hitT, wantA, wantB)
+			}
+		}
 		var gx [3]float64
 		gi := 0
 		for _, o := range d.notes {
@@ -718,8 +745,8 @@ func TestDemoVoVertical(t *testing.T) {
 	}
 }
 
-// TestDemoRandomFallback 随机轨（y0 lane=−2）：随机布局分配段落（0x043b–0x08f8）尚未复刻，
-// 演示模式暂按编辑轨道落点（demoMainX[clamp(Lane)]）、不折返，属已知差异。
+// TestDemoRandomFallback 随机轨（y0 lane=−2）：0x043b–0x08f8 随机布局分配已复刻，
+// 不再回退到编辑轨道；单音质量情况下等价于 rng.pick(7) 抽主轨中心。
 func TestDemoRandomFallback(t *testing.T) {
 	a := newFixTestApp(t)
 	a.State.Version = 14
@@ -729,11 +756,37 @@ func TestDemoRandomFallback(t *testing.T) {
 	a.State.RandSeed = 4
 	d := a.buildDemo()
 	o := d.notes[0]
-	if o.head.x1 != demoMainX[3] {
-		t.Fatalf("随机轨回退落点 x1=%v want %v", o.head.x1, demoMainX[3])
+	// Mulberry32(4) 第一次 pick(7) → 6 → demoMainX[6]=0.8889（与编辑 Lane=3 的 0.5 不同）
+	want := demoMainX[6]
+	if math.Abs(o.head.x1-want) > 1e-12 {
+		t.Fatalf("随机轨落点 x1=%v want %v", o.head.x1, want)
 	}
 	if math.Abs(o.head.u1-demoClamp01((o.head.x1-demoCurve)/(1-2*demoCurve))) > 1e-12 {
 		t.Fatalf("随机轨无父不应折返")
+	}
+	// 多颗同刻随机轨：掩码互斥，不能落同一轨
+	a.State.Notes = []chart.MNote{
+		{ID: "a", Side: chart.SideRed, Lane: 3, Time: 1000, Kind: chart.KindNote, Random: chart.Bool(true)},
+		{ID: "b", Side: chart.SideRed, Lane: 3, Time: 1000, Kind: chart.KindNote, Random: chart.Bool(true)},
+		{ID: "c", Side: chart.SideRed, Lane: 3, Time: 1000, Kind: chart.KindNote, Random: chart.Bool(true)},
+	}
+	a.State.RandSeed = 9
+	dd := a.buildDemo()
+	seen := map[float64]bool{}
+	for _, no := range dd.notes {
+		ok := false
+		for _, x := range demoMainX {
+			if math.Abs(no.head.x1-x) < 1e-12 {
+				ok = true
+			}
+		}
+		if !ok {
+			t.Fatalf("随机轨不在主轨中心表: x1=%v", no.head.x1)
+		}
+		if seen[no.head.x1] {
+			t.Fatalf("同刻随机轨撞轨: x1=%v", no.head.x1)
+		}
+		seen[no.head.x1] = true
 	}
 }
 
@@ -806,7 +859,7 @@ func TestDemoHoldBeam(t *testing.T) {
 
 // TestDemoPocketConstant 上排三圆圈（.so topPocket，element=2）：半径 .rodata 0x123d18 = 0.05625，
 // radiusPx = r·vp.dx → 直径 0.1125·boxW；位置固定 court (demoTopX[i], demoYEndTop)，压在上排判定线上
-// （判定线内侧 199u：己方 boxB−151u−199u，对手翻转后 boxT+151u+199u）；x 取 0.11/0.5/0.89。
+// （判定线内侧 199u：v3.10 保留上下 72u 留白，红方 lineY(1)−199u、蓝方翻转后 lineY(1)+199u）；x 取 0.11/0.5/0.89。
 func TestDemoPocketConstant(t *testing.T) {
 	if demoPocketRadius != 0.05625 {
 		t.Fatalf("demoPocketRadius=%v want 0.05625", demoPocketRadius)
@@ -819,11 +872,11 @@ func TestDemoPocketConstant(t *testing.T) {
 		t.Fatalf("pocket 直径=%v want 0.1125·runX=%v", rz, 0.1125*float64(r.runX()))
 	}
 	u := float64(r.unit)
-	if want := float64(r.boxB) - (151+199)*u; math.Abs(float64(r.lineY(demoYEndTop))-want) > 0.05 {
+	if want := float64(r.lineY(1)) - 199*u; math.Abs(float64(r.lineY(demoYEndTop))-want) > 0.05 {
 		t.Fatalf("红圈心应在判定线上方 199u: got %v want %v", r.lineY(demoYEndTop), want)
 	}
-	if want := float64(b.boxT) + (151+199)*u; math.Abs(float64(b.lineY(demoYEndTop))-want) > 0.05 {
-		t.Fatalf("蓝圈心应在顶边下 350u: got %v want %v", b.lineY(demoYEndTop), want)
+	if want := float64(b.lineY(1)) + 199*u; math.Abs(float64(b.lineY(demoYEndTop))-want) > 0.05 {
+		t.Fatalf("蓝圈心应在判定线下方 199u: got %v want %v", b.lineY(demoYEndTop), want)
 	}
 	for _, cx := range demoTopX {
 		bx, by := b.pt(cx, demoYEndTop)
@@ -1198,6 +1251,129 @@ func TestDemoPanelSwitch(t *testing.T) {
 }
 
 // TestDemoFxExpiresAndPauseClears 命中特效按 animT 0.46s 过期；暂停时清空，结束后绘制层也不残留。
+
+// TestDemoJustReflecGoldNote 金色普通音符（isJustReflec）：演示固定选圆形 goldPuck（与编辑器
+// 预览 justreflec_* 一致，即使同时带 VO 也不变心形金盘），命中时金爆/左右滑光刃 + JUST REFLEC +10
+// 奖励分，seek/restart 正确重置/重算。
+func TestDemoJustReflecGoldNote(t *testing.T) {
+	if got := gmObjElement(&demoObj{kind: demoObjNote, jreflec: true, top: false}); got != gameskin.GoldPuck {
+		t.Fatalf("jreflec normal element=%v want GoldPuck", got)
+	}
+	if got := gmObjElement(&demoObj{kind: demoObjNote, jreflec: true, vert: true}); got != gameskin.GoldPuck {
+		t.Fatalf("jreflec vertical element=%v want GoldPuck（金色音符保持圆形）", got)
+	}
+	if got := gmObjElement(&demoObj{kind: demoObjNote, jreflec: true, top: true}); got != gameskin.TopPuck {
+		t.Fatalf("jreflec top should fall back TopPuck, got %v", got)
+	}
+
+	a := newFixTestApp(t)
+	a.State.Notes = []chart.MNote{{
+		ID: "jr1", Side: chart.SideRed, Lane: 2, Time: 1000, Kind: chart.KindNote,
+		JustReflec: chart.Bool(true),
+	}}
+	a.Render()
+	c := newCanvas(a, a.r)
+	btn := a.demoButtonRect(c)
+	clickAt(a, (btn.L+btn.R)/2, (btn.T+btn.B)/2)
+	d := a.demo
+	if d == nil || !d.active || len(d.notes) != 1 || len(d.hits) != 1 {
+		t.Fatalf("进入演示失败: %+v", d)
+	}
+	if !d.notes[0].jreflec {
+		t.Fatalf("demoObj 未带上 jreflec: %+v", d.notes[0])
+	}
+	el := gmObjElement(&d.notes[0])
+	if el != gameskin.GoldPuck && el != gameskin.VerticalGoldPuck {
+		t.Fatalf("金色音符元素=%v", el)
+	}
+	if !d.hits[0].jreflec || !d.hits[0].gold {
+		t.Fatalf("命中事件未标记 JustReflec/金色: %+v", d.hits[0])
+	}
+
+	d.animT = 1
+	d.now = d.hits[0].t + 0.01
+	a.demoAdvanceHits()
+	if d.jrCount != 1 || d.jrBonus != demoJustReflecBonus {
+		t.Fatalf("jrCount=%d jrBonus=%d want 1/%d", d.jrCount, d.jrBonus, demoJustReflecBonus)
+	}
+	if len(d.fx) != 1 || !d.fx[0].jreflec {
+		t.Fatalf("命中特效未带 jreflec: %+v", d.fx)
+	}
+
+	// 倒带回首/拖过命中点：奖励计数随之重置/重算。
+	a.demoSeek(0)
+	if d.jrCount != 0 || d.jrBonus != 0 {
+		t.Fatalf("倒带未重置: %d/%d", d.jrCount, d.jrBonus)
+	}
+	a.demoSeek(d.hits[0].t + 0.01)
+	if d.jrCount != 1 || d.jrBonus != demoJustReflecBonus {
+		t.Fatalf("seek 越过后未重算: %d/%d", d.jrCount, d.jrBonus)
+	}
+	a.restartDemo()
+	if d.jrCount != 0 || d.jrBonus != 0 {
+		t.Fatalf("restart 未重置: %d/%d", d.jrCount, d.jrBonus)
+	}
+}
+
+// TestDemoSimAndTargetMatchEditor 编辑器预览里的两类金色标记必须带进自动演奏：
+//   - 同时押(sim)：编辑器用 rb.MarkSim 动态计算（工程里不一定存 sim 字段）；
+//   - 反射源(Links.From)：编辑器 targets[l.From] 让该音符显示金球，演示用 GoldPuck。
+func TestDemoSimAndTargetMatchEditor(t *testing.T) {
+	a := newFixTestApp(t)
+	a.State.Version = 14
+	a.State.Notes = []chart.MNote{
+		{ID: "s1", Side: chart.SideRed, Lane: 0, Time: 1000, Kind: chart.KindNote},
+		{ID: "s2", Side: chart.SideRed, Lane: 4, Time: 1000, Kind: chart.KindNote},
+		{ID: "src", Side: chart.SideRed, Lane: 2, Time: 1600, Kind: chart.KindNote},
+		{ID: "tg", Side: chart.SideRed, Lane: 5, Time: 2200, Kind: chart.KindNote},
+	}
+	a.State.Links = []chart.Link{{From: "src", To: "tg"}}
+	d := a.buildDemo()
+	simCount, targetIndex, plainIndex := 0, -1, -1
+	for i := range d.notes {
+		o := &d.notes[i]
+		if o.id == "s1" || o.id == "s2" {
+			if !o.sim {
+				t.Fatalf("同时押 %s 未能在演示中标记 sim", o.id)
+			}
+			simCount++
+		}
+		if o.id == "src" {
+			targetIndex = i
+			if !o.target {
+				t.Fatalf("反射源 src 未标记 target")
+			}
+		}
+		if o.id == "tg" {
+			plainIndex = i
+			if o.target {
+				t.Fatalf("反射子音符 tg 不应标记 target（编辑器只给 Links.From 金球）")
+			}
+		}
+	}
+	if simCount != 2 {
+		t.Fatalf("同时押音符数=%d want 2", simCount)
+	}
+	if targetIndex < 0 || plainIndex < 0 {
+		t.Fatalf("未找到 src/tg: %d/%d", targetIndex, plainIndex)
+	}
+	if got := gmObjElement(&d.notes[targetIndex]); got != gameskin.GoldPuck {
+		t.Fatalf("反射源元素=%v want GoldPuck", got)
+	}
+	if got := gmObjElement(&d.notes[plainIndex]); got == gameskin.GoldPuck {
+		t.Fatalf("反射子音符不应是 GoldPuck")
+	}
+	foundGold := false
+	for _, h := range d.hits {
+		if h.t == 1600 && h.gold {
+			foundGold = true
+		}
+	}
+	if !foundGold {
+		t.Fatalf("反射源命中事件未标记金色特效")
+	}
+}
+
 func TestDemoFxExpiresAndPauseClears(t *testing.T) {
 	a := newFixTestApp(t)
 	a.demo = &demoState{

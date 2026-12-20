@@ -149,7 +149,7 @@ func (a *App) gmDrawRibbon(c *canvas, el gameskin.Element, blue bool, variant ui
 
 // gmObjElement 按演示音符类型映射到 .so 的 sceneElement：
 // 普通→normalPuck(8)、上排→topPuck(9)、长按→longCapBracket(15)、slide→slideHead*(24..26)；
-// vertical（a842c csel）→ verticalPuck(21)，JustReflec/金色→goldPuck(10) / verticalGoldPuck(22)。
+// vertical（a842c csel）→ verticalPuck(21)；JustReflec/金色（o.jreflec 且非 TOP）→ goldPuck(10)。
 func gmObjElement(o *demoObj) gameskin.Element {
 	switch o.kind {
 	case demoObjLong:
@@ -167,6 +167,12 @@ func gmObjElement(o *demoObj) gameskin.Element {
 			}
 		}
 		return gameskin.SlideHeadStraight
+	}
+	if (o.jreflec || o.target) && !o.top {
+		// JustReflec / 反射目标金色音符固定用圆形 goldPuck(10)：与编辑器预览的
+		// justreflec_* / target_* 贴图一致。编辑器里勾选 VO 后放置的金色音符可能同时带
+		// vo=true，若照 .so a842c 选 verticalGoldPuck(22) 会变成心形金盘，和预览不一致。
+		return gameskin.GoldPuck
 	}
 	if o.vert {
 		return gameskin.VerticalPuck
@@ -471,10 +477,9 @@ func demoLongCapDeg(L demoLayout, o *demoObj, k float64) float32 {
 // angleDeg：长按帽的屏幕旋转角（由 demoLongCapDeg 算出，切线 − π/2）；其它音符忽略该参数。
 // 朝向已按 .so buildSceneSnapshot 对齐：
 //   - normalPuck / topPuck / slideHead*：场景实例 angle = side==1 ? π : 0（蓝方整体旋转 180°）；
-//   - longCapBracket：angle = 轨迹切线 − π/2（帽子宽边垂直于光带），并同时发大帽(0/2)
-//     与括号(1/3)两层（variant +2 表示 TOP 长按）；蓝方/镜像场由屏幕切线自动带出朝向；
-//   - 蓝方长按在 .so 里 angle 也是 π 基底，但非 vertical 长按由切线覆盖（已在 demoLongCapDeg 中
-//     通过屏幕坐标翻转体现）；vertical 长按本例不出现。
+//   - 长按头 longCapBracket(15) variant 0/2（带音符+底弧，TOP=2）或 verticalLongCap(23)：
+//     angle = 轨迹切线 − π/2（a9924）；长按尾是单独的 longCapBracket variant 1/3 拱形
+//     （a9838，见 gmDrawLongTail），两者是 .so 在尾/头两个不同位置发的两层。
 func (a *App) gmDrawNoteHead(c *canvas, o *demoObj, cx, cy, sz, opacity, angleDeg float32) bool {
 	if c.r == nil {
 		return false
@@ -487,32 +492,21 @@ func (a *App) gmDrawNoteHead(c *canvas, o *demoObj, cx, cy, sz, opacity, angleDe
 	px := gmBakePx(c, sz)
 	el := gmObjElement(o)
 	if el == gameskin.LongCapBracket {
-		// .so 同一位置依次发 bracket（variant 1 / TOP=3）与大帽（variant 0 / TOP=2）。
-		br := uint32(1)
+		// .so helper a9924（头端）：longCapBracket(15) variant 0/2 或 verticalLongCap(23) variant 0。
 		capEl := el
 		capVar := uint32(0)
 		if o.top {
-			br = 3
 			capVar = 2
 		}
 		if o.vert {
 			// .so helper a9924：LiveNote+0x7c!=0 → csel w1=23 (verticalLongCap)，variant 0。
-			// 括号层仍是 longCapBracket(15)，两层角度相同（a9838 / a9924）。
 			capEl = gameskin.VerticalLongCap
-		}
-		spr := sk.LongCap(el, blue, br, px)
-		if spr == nil {
-			return false
-		}
-		key := fmt.Sprintf("cap/%d/%d/%d/%d", el, b2i(blue), br, px)
-		if !a.gmDrawSpriteRot(c, key, spr, cx, cy, sz, sz, opacity, angleDeg) {
-			return false
 		}
 		capSp := sk.LongCap(capEl, blue, capVar, px)
 		if capSp == nil {
 			return false
 		}
-		key = fmt.Sprintf("cap/%d/%d/%d/%d", capEl, b2i(blue), capVar, px)
+		key := fmt.Sprintf("cap/%d/%d/%d/%d", capEl, b2i(blue), capVar, px)
 		return a.gmDrawSpriteRot(c, key, capSp, cx, cy, sz, sz, opacity, angleDeg)
 	}
 	sp := sk.Puck(el, blue, px)
@@ -529,6 +523,32 @@ func (a *App) gmDrawNoteHead(c *canvas, o *demoObj, cx, cy, sz, opacity, angleDe
 	}
 	key := fmt.Sprintf("puck/%d/%d/%d", el, b2i(blue), px)
 	return a.gmDrawSpriteRot(c, key, sp, cx, cy, sz, sz, opacity, rot)
+}
+
+// gmDrawLongTail 画长按尾端的拱形帽：.so helper a9838 在尾点固定发
+// longCapBracket(15) variant 1（TOP=3），无音符、只有拱环；vertical 长按的尾帽
+// 也是 longCapBracket(15)（只有头端 a9924 才切到 verticalLongCap(23)）。
+// 角度同样取轨迹切线 − π/2，和头端一致，拱口朝向光带内部。
+func (a *App) gmDrawLongTail(c *canvas, o *demoObj, cx, cy, sz, opacity, angleDeg float32) bool {
+	if c.r == nil {
+		return false
+	}
+	sk := a.gmSkin()
+	if sk == nil {
+		return false
+	}
+	blue := o.side == chart.SideBlue
+	px := gmBakePx(c, sz)
+	br := uint32(1)
+	if o.top {
+		br = 3
+	}
+	spr := sk.LongCap(gameskin.LongCapBracket, blue, br, px)
+	if spr == nil {
+		return false
+	}
+	key := fmt.Sprintf("tail/%d/%d/%d", b2i(blue), br, px)
+	return a.gmDrawSpriteRot(c, key, spr, cx, cy, sz, sz, opacity, angleDeg)
 }
 
 func b2i(v bool) int {

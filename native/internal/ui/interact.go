@@ -419,12 +419,14 @@ func (a *App) fieldMouseDown(g stageGeom, mx, my float32, mods uint32) {
 		a.clearSelection()
 		newID := newNoteID()
 		isTop := hit.kind == "top"
-		isRandom := chart.RandomEnabled(a.State.Place, isTop)
-		vo := !isTop && a.State.Place.Vo
+		just := !isTop && a.State.Place.JustReflec
+		isRandom := !just && chart.RandomEnabled(a.State.Place, isTop)
+		vo := !isTop && (a.State.Place.Vo || isRandom)
 		a.addNote(chart.MNote{
 			ID: newID, Side: hit.side, Lane: float64(hit.lane), Top: chart.Bool(isTop),
 			Time: t, Kind: chart.KindNote, Random: chart.Bool(isRandom), Vo: chart.Bool(vo),
-			Fly: chart.Num(chart.FractionToMs(a.State.Place.Num, a.State.Place.Den, chart.BpmAt(a.State.BPMEvents, t))),
+			JustReflec: chart.Bool(just),
+			Fly:        chart.Num(chart.FractionToMs(a.State.Place.Num, a.State.Place.Den, chart.BpmAt(a.State.BPMEvents, t))),
 		})
 		a.hold = &holdRef{id: newID, startTime: t}
 

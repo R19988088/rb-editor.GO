@@ -13,6 +13,7 @@ import (
 	"rbeditor/internal/assets"
 	"rbeditor/internal/chart"
 	"rbeditor/internal/gameskin"
+	"rbeditor/internal/rb"
 	"rbeditor/internal/render"
 	"rbeditor/internal/win32"
 )
@@ -39,30 +40,35 @@ import (
 //   - 主轨长按：与前后最近命中时刻差 ≥180ms 时 bounces 随机取 {−1,0,+1}，否则 0；
 //   - slide（C0 kind 2..4）：isVertical → spawnX = laneX、lane = 0，垂直直落。
 //
-// 场地坐标 → 屏幕像素 一并照 rbcore::Viewport 复刻（makeViewport / courtToScreen）：
+// 场地坐标 → 屏幕像素 照 rbcore::Viewport 复刻（makeViewport / courtToScreen），
+// 但演示模式自 v3.10 起按用户要求调节上下留白比例：不裁掉上下（box 仍 640×1024），
+// 把上下激光带从官方 151u 缩到 demoLaserDemo=72u，中间 runway 由 722u 拉大到 880u：
 //
-//	unit    = min(W/640, H/1024)            （FullScreen，无系统栏内缩，速度 1x）
-//	boxW    = unit·640，boxH = H            （宽屏时场地居中留黑，竖屏铺满）
-//	runway  = 1024 − 302 = 722              （stageRunwayUnits）
+//	unit    = min(W/640, H/1024)            （与官方 FullScreen 相同）
+//	boxW    = unit·640，boxH = unit·1024
 //	屏幕 x  = boxLeft + court.x · boxW
-//	屏幕 y  = boxBottom − unit·(laserInset + runway) + court.y · unit·runway   （laserInset = 151）
+//	屏幕 y  = boxBottom − unit·(72 + 880) + court.y · unit·880   （红正向；蓝 flipped 为 (1−x,1−y)）
 //
-// 即 court.y=1 是主判定线（在 box 底边上方 151·unit 的「laser」触控带之上），
-// court.y=0.137 起飞、向 y 增大方向（屏幕下方）飞行；TOP 音符终点 y = 1 − 199/722。
+// 即 court.y=1 是主判定线（在 box 底边上方 72·unit 留白带之上），
+// court.y≈0.1125 起飞、向 y 增大方向（屏幕下方）飞行；TOP 音符终点 y = 1 − 199/880（距判定线仍 199u）。
+// 官方 .so 的 151u/722u 常量保留在 demoLaserRaw 注释与测试对照中，轨迹公式不依赖 runway 绝对数值。
 // 2P（红蓝双侧都有音符）时仍是一块全屏 Viewport（.so：makeViewport 不读 ViewportMode，frame 只调一次
 // glViewport(0,0,w,h)）：1P 红正向，2P 蓝把同一份 court 坐标按 (1−x, 1−y) 旋转 180° 叠画（buildSceneSnapshot
 // 里 side==1 的音符/圆盘整体取 1−）；绿球（TOP）从正中（spawnX = 0.5）斜飞到自己的 TOP 轨。
 
 const (
-	demoH       = 722.0             // stageRunwayUnits：速度 1.0 → 1024 − 302
-	demoYStart  = 99.0 / demoH      // 起飞点 y ≈ 0.1371
-	demoYEndTop = 1.0 - 199.0/demoH // 上排音符终点 y ≈ 0.7244
+	demoH       = demoRunway        // 演示 runway 单位数（v3.10：880；起落点距两端仍为 99u / 199u）
+	demoYStart  = 99.0 / demoH      // 起飞点 y ≈ 0.1125
+	demoYEndTop = 1.0 - 199.0/demoH // 上排音符终点 y ≈ 0.7739
 	demoLaneW   = 7.0 / 54.0        // 主轨宽度（归一化；相邻中心距同为 7/54）
 
-	demoRefW      = 640.0  // Viewport 参考宽（court 单位）
-	demoRefH      = 1024.0 // Viewport 参考高（court 单位）
-	demoRunwayRaw = 1024.0
-	demoLaserRaw  = 151.0 // effectivePlayerLaserInset：FullScreen 且无 offset 时恒为 151
+	demoRefW = 640.0  // Viewport 参考宽（court 单位）
+	demoRefH = 1024.0 // 完整场地参考高（保留官方上下留白带，不裁掉）
+	// v3.10：用户澄清不是砍掉上下，而是调节比例——上下激光留白带保留但缩窄（151u→72u），
+	// 中间有效 runway 由 722u 拉大到 880u（1024−2×72），场地整体仍按 640×1024 原比例显示。
+	demoLaserDemo = 72.0
+	demoRunway    = demoRefH - 2*demoLaserDemo // 880u
+	demoLaserRaw  = 151.0                      // 官方 effectivePlayerLaserInset（仅文档/对照保留）
 	demoLaserMin  = 151.0
 
 	// demoPocketRadius 上排三圆圈（.so topPocket，element=2）的半径（court x 单位）：
@@ -120,8 +126,11 @@ type demoCourtView struct {
 	dx, dy                 float64
 }
 
-// makeDemoCourtView 复刻 rbcore::makeViewport(mode=FullScreen, W=w, H=h, insets=0,
-// container 默认值, speed=1, !special, offset=0)：返回一块 w×h 区域内的场地映射。
+// makeDemoCourtView 生成演示用场地映射（640×1024 完整比例，不裁掉上下，只调节比例）：
+// 上下各保留 demoLaserDemo=72u 留白带（官方 151u 的一半不到），中间 court 有效 runway=880u
+// （官方 722u → 880u，中间判定线距离拉大约 +22%；场地整体尺寸/横向比例与官方 1024 一致）。
+// 蓝方仍是同一 box 的 180° 翻转（红 y=0/1 对应 box 顶下 72u / 底上 72u，蓝恰好相反）。
+// demoYStart=99/880、demoYEndTop=1−199/880 仍保证起落点距两端判定线 99u / 199u。
 func makeDemoCourtView(side chart.Side, areaX, areaY, w, h float32, flipped bool) demoCourtView {
 	v := demoCourtView{side: side, flipped: flipped}
 	if w <= 0 || h <= 0 {
@@ -132,24 +141,17 @@ func makeDemoCourtView(side chart.Side, areaX, areaY, w, h float32, flipped bool
 		return v
 	}
 	boxW := unit * demoRefW
-	boxH := math.Max(float64(h), unit*demoRefH)
-	// makeViewport：refH = max(H/unit, 1024) → boxH = max(H, 1024·unit)；H 不足时 box 垂直居中。
+	boxH := unit * demoRefH
 	boxL := float64(areaX) + (float64(w)-boxW)*0.5
 	boxT := float64(areaY) + (float64(h)-boxH)*0.5
 	boxR, boxB := boxL+boxW, boxT+boxH
 
-	// effectivePlayerLaserInset(refH, false, offset=0)：min(max(0.5·refH − 310, 151), 151) = 151。
-	refH := boxH / unit
-	laser := math.Max(0.5*refH-310.0, demoLaserMin)
-	if laser > demoLaserRaw {
-		laser = demoLaserRaw
-	}
-	runway := demoRunwayRaw - 302.0 // 722
-
+	laser := demoLaserDemo
+	runway := demoRunway
 	v.boxL, v.boxT, v.boxR, v.boxB = float32(boxL), float32(boxT), float32(boxR), float32(boxB)
 	v.unit = unit
 	if flipped {
-		// 180° 旋转：court.x=0 在 box 右缘，court.y=0 在下方、y=1 判定线贴近 box 顶边。
+		// 180° 旋转：court.x=0 在 box 右缘，court.y=0 在下方、y=1 判定线距 box 顶 72u。
 		v.x0, v.dx = boxR, -boxW
 		v.y0, v.dy = boxT+unit*(laser+runway), -unit*runway
 	} else {
@@ -300,19 +302,22 @@ type demoNode struct {
 
 // demoObj 是一个演示音符（普通 / 长按 / slide 头）。
 type demoObj struct {
-	kind   demoObjKind
-	side   chart.Side
-	top    bool
-	vert   bool
-	sim    bool
-	asset  string  // 音符贴图名（parts/*）
-	size   float32 // 贴图基准尺寸（36 / 34）
-	head   demoTraj
-	hitT   float64
-	endT   float64 // 长按尾 / slide 末节点时间
-	longMs float64
-	nodes  []demoNode // slide 路径（含头）
-	hx, hy float64    // 头部命中点（归一化）
+	kind    demoObjKind
+	id      string // 源音符 ID（用于链组/连线映射）
+	side    chart.Side
+	top     bool
+	vert    bool
+	sim     bool
+	jreflec bool    // JustReflec 金色普通音符（可左右滑加分）
+	target  bool    // 反射源（Links 的 From 端点）：编辑器显示金色 target_* 球，演示用 GoldPuck 同款金色
+	asset   string  // 音符贴图名（parts/*）
+	size    float32 // 贴图基准尺寸（36 / 34）
+	head    demoTraj
+	hitT    float64
+	endT    float64 // 长按尾 / slide 末节点时间
+	longMs  float64
+	nodes   []demoNode // slide 路径（含头）
+	hx, hy  float64    // 头部命中点（归一化）
 
 	// v2.3：.so buildSceneSnapshot 长按/滑条按住环（holdJudgmentRing 16 / slideHoldRing 34）
 	// 的每音符随机装饰（a6adc/a6ae0 存 [sp+0x2ac]/[sp+0x2b0]）：
@@ -325,17 +330,19 @@ type demoObj struct {
 type demoHitEv struct {
 	t, x, y float64
 	side    chart.Side
-	gold    bool // 上排 / slide → 金色特效
+	gold    bool // 上排 / slide / JustReflec → 金色特效
+	jreflec bool // JustReflec 金色普通音符：命中时左右滑加 10 奖励分
 	small   bool // 长按尾 / slide 中间节点 → 小特效、不弹 JUST
 }
 
 // demoFx 是一次命中特效（按动画时钟 animT 播放）。
 type demoFx struct {
-	t0    float64
-	x, y  float64
-	side  chart.Side
-	gold  bool
-	small bool
+	t0      float64
+	x, y    float64
+	side    chart.Side
+	gold    bool
+	jreflec bool
+	small   bool
 }
 
 type demoState struct {
@@ -362,14 +369,18 @@ type demoState struct {
 	speedDrag      bool    // 正在左右拖拽右侧速度滑块
 
 	notes  []demoObj
+	chains [][2]int // 连锁音符相邻对（按 hitT 升序，索引指向 notes；自动演奏连线用）
 	hits   []demoHitEv
 	hitIdx int
 	fx     []demoFx
+	jrfx   []demoJrFx       // v3.11：JustReflec 命中后的横滑 + 攻击对方加速球（见 demo_jr.go）
 	bpms   []chart.BpmEvent // v2.6：按时间升序的 BPM 事件（.so 判定线 glowStrength 按拍脉冲）
 
 	combo       int
 	maxCombo    int
 	noteCount   int
+	jrCount     int // JustReflec 命中次数
+	jrBonus     int // JustReflec 奖励分（官方每次 +10）
 	lastHitAnim float64
 
 	hoverPause, hoverExit, hoverReplay, hoverBack bool
@@ -383,6 +394,10 @@ const (
 	demoSpeedMax  = 3.0
 	demoSpeedStep = 0.1
 )
+
+// Just Reflec 奖励分：ReflecBeat 官方规则为每次 JUST REFLEC +10 分
+// （普通 JUST +3，额外奖励 +10）。
+const demoJustReflecBonus = 10
 
 // demoClampSpeed 把倍速规整到 1.0–3.0、0.1 步进（按十分位取整，避免浮点漂移）。
 func demoClampSpeed(v float64) float64 {
@@ -644,6 +659,372 @@ func demoBuildConv(notes []chart.MNote, st *State) []demoConvNote {
 	return cv
 }
 
+// demoLaneSpan 是 y0.b() 写入轨道占用表的半开区间：b 已含 +5ms 余量。
+type demoLaneSpan struct{ a, b int64 }
+
+// demoAssignRandomLanes 复刻 y1.y0.a() 0x021c–0x08f8：
+//   - 0x021c–0x028b：链组内显式 laneIdx 向整组传播（首成员为上排的组跳过）；
+//   - 0x02e2–0x043b：生成主/上排序列、每音结束时刻、固定轨 slide 占轨区间；
+//   - 0x043b–0x08f8：按 650/500/150/117/220/116ms 阈值与 7 轨掩码给随机轨抽签并写回 laneIdx。
+//
+// 随机抽取用与 dex 相同的 rng（w.C0995a.b(int[],int) = pick）。
+func demoAssignRandomLanes(notes []chart.MNote, cv []demoConvNote, order []int, groups [][]int, groupOf []int, rng *demoRng) {
+	n := len(order)
+	// 0x021c–0x028b：组内 laneIdx 传播
+	for _, mem := range groups {
+		if len(mem) == 0 {
+			continue
+		}
+		firstLane := cv[order[mem[0]]].lane
+		if firstLane >= 7 && firstLane < 10 {
+			continue
+		}
+		li := -1
+		for _, p := range mem {
+			if v := cv[order[p]].laneIdx; v >= 0 {
+				li = v
+				break
+			}
+		}
+		if li >= 0 {
+			for _, p := range mem {
+				cv[order[p]].laneIdx = li
+			}
+		}
+	}
+	hit := make([]int64, n)
+	end := make([]int64, n)
+	for i, gi := range order {
+		h := int64(cv[gi].hit)
+		hit[i] = h
+		e := h
+		switch notes[gi].Kind {
+		case chart.KindSlide:
+			// y0.a：取 SOP 末点时间（C1.m.w0 = 列表末元素）；为空则回到命中时刻
+			if m := len(notes[gi].SlidePath); m > 0 {
+				e = int64(math.Round(notes[gi].SlidePath[m-1].Time))
+			}
+		case chart.KindLong:
+			e = h + int64(cv[gi].longMs)
+		}
+		end[i] = e
+	}
+	mainIdx := make([]int, 0, n)
+	mainCum := make([]int64, 0, n)
+	topIdx := make([]int, 0, n)
+	topCum := make([]int64, 0, n)
+	var laneNotes [7][]int
+	var laneSpans [7][]demoLaneSpan
+	addSpan := func(l0, l1 int, a, b int64) {
+		if l0 < 0 {
+			l0 = 0
+		}
+		if l1 > 6 {
+			l1 = 6
+		}
+		if l0 > l1 {
+			return
+		}
+		b += 5 // y0.b()：r9 += 5
+		for l := l0; l <= l1; l++ {
+			laneSpans[l] = append(laneSpans[l], demoLaneSpan{a: a, b: b})
+		}
+	}
+	mainMax, topMax := int64(math.MinInt64), int64(math.MinInt64)
+	for i, gi := range order {
+		lane := cv[gi].lane
+		if lane >= 7 && lane < 10 {
+			if end[i] > topMax {
+				topMax = end[i]
+			}
+			topIdx = append(topIdx, i)
+			topCum = append(topCum, topMax)
+		} else {
+			if end[i] > mainMax {
+				mainMax = end[i]
+			}
+			mainIdx = append(mainIdx, i)
+			mainCum = append(mainCum, mainMax)
+		}
+		li := cv[gi].laneIdx
+		if li < 0 {
+			continue
+		}
+		if notes[gi].Kind == chart.KindSlide {
+			prevLane, prevT := li, hit[i]
+			if len(notes[gi].SlidePath) == 0 {
+				addSpan(prevLane, prevLane, prevT, prevT)
+			} else {
+				for _, sp := range notes[gi].SlidePath {
+					nl := prevLane
+					if rl := int(math.Round(sp.Lane)); rl >= 0 && rl < 7 {
+						nl = 6 - rl
+					}
+					lo, hi := prevLane, nl
+					if lo > hi {
+						lo, hi = hi, lo
+					}
+					pt := int64(math.Round(sp.Time))
+					addSpan(lo, hi, prevT, pt)
+					prevLane = nl
+					prevT = pt
+				}
+			}
+		} else {
+			laneNotes[li] = append(laneNotes[li], i)
+		}
+	}
+	spanMax := [7][]int64{}
+	for l := 0; l < 7; l++ {
+		sp := laneSpans[l]
+		sort.SliceStable(sp, func(a, b int) bool { return sp[a].a < sp[b].a })
+		pm := make([]int64, len(sp))
+		mx := int64(math.MinInt64)
+		for i := range sp {
+			if sp[i].b > mx {
+				mx = sp[i].b
+			}
+			pm[i] = mx
+		}
+		spanMax[l] = pm
+	}
+	var laneCursor [7]int
+	laneEnd := [7]int64{}
+	for l := range laneEnd {
+		laneEnd[l] = math.MinInt64
+	}
+	tieLanes := make([]int, 7)
+	tieFiltered := make([]int, 7)
+	absInt := func(v int) int {
+		if v < 0 {
+			return -v
+		}
+		return v
+	}
+	for mi := 0; mi < len(mainIdx); mi++ {
+		j := mainIdx[mi]
+		hitJ := hit[j]
+		winEnd := mi + 1
+		if groupOf[j] == 0 { // 非链组：窗口延伸到 hit+5ms 内的下一主轨音符
+			for winEnd < len(mainIdx) && hit[mainIdx[winEnd]] <= hitJ+5 {
+				winEnd++
+			}
+		}
+		occupied, freeLane, freeCount := 0, -1, 0
+		for k := mi; k < winEnd; k++ {
+			o := mainIdx[k]
+			ol := cv[order[o]].laneIdx
+			if groupOf[o] == 0 {
+				freeCount++
+				if ol >= 0 {
+					freeLane = ol
+				}
+			}
+			if ol >= 0 {
+				occupied |= 1 << uint(ol)
+				if notes[order[o]].Kind != chart.KindSlide {
+					if v := end[o] + 5; v > laneEnd[ol] {
+						laneEnd[ol] = v
+					}
+				}
+			}
+		}
+		lastWin := mainIdx[winEnd-1]
+		for l := 0; l < 7; l++ {
+			for laneCursor[l] < len(laneNotes[l]) && laneNotes[l][laneCursor[l]] <= lastWin {
+				laneCursor[l]++
+			}
+		}
+		for k := mi; k < winEnd; k++ {
+			j = mainIdx[k]
+			hitJ = hit[j]
+			if cv[order[j]].laneIdx >= 0 {
+				continue
+			}
+			g := groupOf[j]
+			var group []int
+			ref := j
+			if g > 0 {
+				group = groups[g-1]
+				ref = group[len(group)-1] // C1.m.v0 = 末元素
+			}
+			refEnd := end[ref]
+			thr := int64(117)
+			if refEnd > hit[ref] {
+				thr = 150
+			}
+			winStart := hitJ - 650
+			winA := refEnd + thr
+			winB := winA + 500
+			loMain := sort.Search(k, func(x int) bool { return mainCum[x] >= winStart })
+			var bonusMask, nearMask, midMask uint32
+			for t := loMain; t < len(mainIdx); t++ {
+				o := mainIdx[t]
+				if hit[o] > winB {
+					break
+				}
+				if notes[order[o]].Kind == chart.KindSlide {
+					continue
+				}
+				ol := cv[order[o]].laneIdx
+				if ol < 0 {
+					continue
+				}
+				if g > 0 && groupOf[o] == g {
+					continue
+				}
+				otherEnd := end[o]
+				othr := int64(117)
+				if otherEnd > hit[o] {
+					othr = 150
+				}
+				otherLimit := otherEnd + othr + 500
+				if otherLimit < hitJ {
+					continue
+				}
+				bit := uint32(1) << uint(ol)
+				if hit[o] <= winB && hitJ <= otherLimit {
+					nearMask |= bit
+				}
+				if hit[o] <= refEnd+220 && hitJ <= otherEnd+220 {
+					midMask |= bit
+				}
+				if hit[o] <= winA && hitJ <= otherEnd+othr {
+					bonusMask |= bit
+					nearMask |= (bit >> 1) | (bit << 1)
+				}
+			}
+			isLongJ := end[j] > hitJ
+			thr2 := int64(116)
+			if thr == 150 {
+				thr2 = 150
+			}
+			limitTop := refEnd + thr2
+			loTop := sort.Search(len(topCum), func(x int) bool { return topCum[x] >= hitJ-116 })
+			var topLaneMask uint32
+			lastTopLane := -1
+			for t := loTop; t < len(topIdx); t++ {
+				tj := topIdx[t]
+				if hit[tj] > limitTop {
+					break
+				}
+				if end[tj]+116 < hitJ {
+					continue
+				}
+				tl := 9 - cv[order[tj]].lane // 0..2
+				nearMask |= uint32(1) << uint(tl*3)
+				if isLongJ && hit[tj] <= refEnd {
+					if lastTopLane < 0 {
+						lastTopLane = tl
+					}
+					topLaneMask |= 1 << uint(tl)
+				}
+			}
+			if topLaneMask == 7 && lastTopLane >= 0 {
+				topLaneMask &^= 1 << uint(lastTopLane)
+			}
+			for tl := 0; tl < 3; tl++ {
+				if topLaneMask&(1<<uint(tl)) != 0 {
+					base := uint32(1) << uint(tl*3)
+					nearMask |= (base >> 1) | (base << 1)
+				}
+			}
+			laneMask := nearMask & 0x7f
+			special := freeCount == 2 && g == 0 && freeLane >= 0
+			if occupied == 0x7f { // 三轨以上同时占满时清空掩码（y0 L6e7）
+				occupied = 0
+			}
+			bestTime := int64(math.MaxInt64)
+			bestScore := 4
+			bestCnt := 0
+			for c := 0; c < 7; c++ {
+				bit := uint32(1) << uint(c)
+				if uint32(occupied)&bit != 0 {
+					continue
+				}
+				laneTime := int64(math.MinInt64)
+				if laneEnd[c] >= hitJ {
+					laneTime = laneEnd[c]
+				}
+				sp := laneSpans[c]
+				lo := sort.Search(len(sp), func(x int) bool { return sp[x].a > refEnd })
+				prevEnd := int64(math.MinInt64)
+				if lo > 0 {
+					prevEnd = spanMax[c][lo-1]
+				}
+				if prevEnd < hitJ {
+					prevEnd = math.MinInt64
+				}
+				scoreTime := laneTime
+				if prevEnd > scoreTime {
+					scoreTime = prevEnd
+				}
+				if laneCursor[c] < len(laneNotes[c]) {
+					if ni := laneNotes[c][laneCursor[c]]; hit[ni] <= refEnd {
+						if v := end[ni] + 5; v > scoreTime {
+							scoreTime = v
+						}
+					}
+				}
+				base := 1
+				if special && absInt(c-freeLane) < 2 {
+					base = 0
+				}
+				score := base
+				switch {
+				case scoreTime != math.MinInt64:
+					score = 4
+				case bonusMask&bit != 0:
+					score = 3
+				case midMask&bit != 0:
+					score = 2
+				case laneMask&bit != 0:
+					score = 1
+				}
+				if scoreTime < bestTime || (scoreTime == bestTime && score < bestScore) {
+					bestTime = scoreTime
+					bestScore = score
+					bestCnt = 0
+				}
+				if scoreTime == bestTime && score == bestScore {
+					tieLanes[bestCnt] = c
+					bestCnt++
+				}
+			}
+			chosen := 0
+			if bestCnt <= 0 {
+				chosen = rng.pick(7)
+			} else if special && bestCnt > 1 {
+				fc := 0
+				for x := 0; x < bestCnt; x++ {
+					if absInt(tieLanes[x]-freeLane) >= 2 {
+						tieFiltered[fc] = tieLanes[x]
+						fc++
+					}
+				}
+				if fc > 0 {
+					chosen = tieFiltered[rng.pick(fc)]
+				} else {
+					chosen = tieLanes[rng.pick(bestCnt)]
+				}
+			} else {
+				chosen = tieLanes[rng.pick(bestCnt)]
+			}
+			if g == 0 {
+				cv[order[j]].laneIdx = chosen
+			} else {
+				for _, mem := range group {
+					cv[order[mem]].laneIdx = chosen
+				}
+			}
+			occupied |= 1 << uint(chosen)
+			if refEnd > laneEnd[chosen] {
+				laneEnd[chosen] = refEnd
+			}
+		}
+	}
+}
+
 // demoPlanSide 对一侧（1P 红 / 2P 蓝）的已排序音符列表复刻 y1.y0.a() 的主算法
 // （权威 pc：链构建 0x00ab–0x0193、分组 0x0195–0x021c、override 0x0914–0x0968、
 // spawn/抽签/override 0x09a3–0x0a77、bounces 0x0aa5–0x0ada）+ .so LiveNote ctor。
@@ -743,6 +1124,8 @@ func demoPlanSide(notes []chart.MNote, cv []demoConvNote, order []int, version i
 			groupOf[p] = g + 1
 		}
 	}
+	// 0x021c–0x08f8：链组 laneIdx 传播 + 随机轨（lane=−2）布局分配；写回 cv[].laneIdx。
+	demoAssignRandomLanes(notes, cv, order, groups, groupOf, rng)
 	// over[g]（0x0914–0x0968）：组内音符依次扫描，纵向 → 该音符主轨中心；否则
 	// 「上排 && parentId ≥ 0」→ 0.5；后写覆盖先写。NaN = 未覆盖。
 	nan := math.NaN()
@@ -806,9 +1189,9 @@ func demoPlanSide(notes []chart.MNote, cv []demoConvNote, order []int, version i
 		} else {
 			li := cv[gi].laneIdx
 			if li < 0 {
-				// 随机轨（y0 lane=−2）：真机由 y0.a 0x043b–0x08f8 的随机布局分配算法抽轨；
-				// 该段尚未复刻，这里暂按编辑轨道落点（已知差异，见反推文档 §13.7）。
-				li = demoClampInt(int(math.Round(notes[gi].Lane)), 0, len(demoMainX)-1)
+				// 随机轨已在 demoAssignRandomLanes（y0.a 0x043b–0x08f8）写回 laneIdx；
+				// 这里仅作异常谱面的防御性兜底。
+				li = 0
 			}
 			x1 = demoMainX[demoClampInt(li, 0, len(demoMainX)-1)]
 		}
@@ -971,11 +1354,13 @@ func (a *App) buildDemo() *demoState {
 		flyDefault = 2400
 	}
 	rng := &demoRng{s: uint32(st.RandSeed)}
-	notes := st.Notes
-	// 反射目标（links 的 to 端点）用 target 贴图（noteAsset isTarget）。
+	// 同时押(sim) 与编辑器预览一致：编辑器用 rb.MarkSim 动态标出同侧同刻 ≥2 个音符；
+	// 工程里不一定持久化 "sim" 字段，演示若直接读 n.IsSim() 会漏掉外圈金环。
+	notes := rb.MarkSim(st.Notes)
+	// 反射源（Links 的 From 端点）用 target 贴图（与编辑器 notes.go: targets[l.From]=true 完全一致）。
 	targets := make(map[string]bool, len(st.Links))
 	for _, lk := range st.Links {
-		targets[lk.To] = true
+		targets[lk.From] = true
 	}
 	// 双人（红蓝两侧都有音符）→ 2P 同屏上下分屏。
 	hasRed, hasBlue := false, false
@@ -1033,6 +1418,7 @@ func (a *App) buildDemo() *demoState {
 			// x0（spawnX）/ x1（laneX）/ 折返 lane / top 已由 demoPlanSide 按 y1.y0.a() +
 			// .so LiveNote ctor 的完整规则统一算出（链组抽签缓存、纵向直落、override、bounces）。
 			asset, size := noteAsset(n, targets[n.ID])
+			jreflec := n.IsJustReflec()
 			switch {
 			case n.Kind == chart.KindLong:
 				longMs := n.GetLongTime()
@@ -1042,7 +1428,7 @@ func (a *App) buildDemo() *demoState {
 				tr := newDemoTraj(x0, x1, lane, top, hit-fly, hit)
 				hx := demoClamp(x1, tr.c, 1-tr.c)
 				d.notes = append(d.notes, demoObj{
-					kind: demoObjLong, side: side, top: top, vert: plan.vert, sim: n.IsSim(), asset: asset, size: size,
+					kind: demoObjLong, id: n.ID, side: side, top: top, vert: plan.vert, sim: n.IsSim(), asset: asset, size: size,
 					head: tr, hitT: hit, endT: hit + longMs, longMs: longMs, hx: hx, hy: tr.yEnd,
 				})
 				d.hits = append(d.hits, demoHitEv{t: hit, x: hx, y: tr.yEnd, side: side, gold: top})
@@ -1063,20 +1449,42 @@ func (a *App) buildDemo() *demoState {
 					last = tk
 				}
 				d.notes = append(d.notes, demoObj{
-					kind: demoObjSlide, side: side, vert: true, sim: n.IsSim(), asset: asset, size: size,
+					kind: demoObjSlide, id: n.ID, side: side, vert: true, sim: n.IsSim(), asset: asset, size: size,
 					head: tr, hitT: hit, endT: last, nodes: nodes, hx: hx, hy: 1.0,
 				})
 				for k, nd := range nodes {
 					d.hits = append(d.hits, demoHitEv{t: nd.t, x: nd.x, y: 1.0, side: side, gold: true, small: k > 0})
 				}
 			default:
+				target := !top && targets[n.ID]
 				tr := newDemoTraj(x0, x1, lane, top, hit-fly, hit)
 				hx := demoClamp(x1, tr.c, 1-tr.c)
 				d.notes = append(d.notes, demoObj{
-					kind: demoObjNote, side: side, top: top, vert: plan.vert, sim: n.IsSim(), asset: asset, size: size,
+					kind: demoObjNote, id: n.ID, side: side, top: top, vert: plan.vert, sim: n.IsSim(), jreflec: jreflec, target: target, asset: asset, size: size,
 					head: tr, hitT: hit, endT: hit, hx: hx, hy: tr.yEnd,
 				})
-				d.hits = append(d.hits, demoHitEv{t: hit, x: hx, y: tr.yEnd, side: side, gold: top})
+				d.hits = append(d.hits, demoHitEv{t: hit, x: hx, y: tr.yEnd, side: side, gold: top || jreflec || target, jreflec: jreflec})
+			}
+		}
+	}
+
+	// 链组连线：把 st.Chains 每组按 hitT 升序排成相邻对，存 notes 索引；
+	// 自动演奏时按当前时间算两端位置画 chainBeam(6)（编辑器预览里的绿色/红蓝连线）。
+	if len(st.Chains) > 0 {
+		byID := make(map[string]int, len(d.notes))
+		for i := range d.notes {
+			byID[d.notes[i].id] = i
+		}
+		for _, group := range st.Chains {
+			idx := make([]int, 0, len(group))
+			for _, id := range group {
+				if k, ok := byID[id]; ok {
+					idx = append(idx, k)
+				}
+			}
+			sort.SliceStable(idx, func(i, j int) bool { return d.notes[idx[i]].hitT < d.notes[idx[j]].hitT })
+			for i := 0; i+1 < len(idx); i++ {
+				d.chains = append(d.chains, [2]int{idx[i], idx[i+1]})
 			}
 		}
 	}
@@ -1483,8 +1891,11 @@ func (a *App) restartDemo() {
 	d.now = d.startMS
 	d.combo = 0
 	d.maxCombo = 0
+	d.jrCount = 0
+	d.jrBonus = 0
 	d.hitIdx = 0
 	d.fx = d.fx[:0]
+	d.jrfx = d.jrfx[:0]
 	d.lastHitAnim = -10
 	d.clearMix = 0
 	d.lastTick = time.Now()
@@ -1519,6 +1930,7 @@ func (a *App) toggleDemoPause() {
 		d.phase = demoPaused
 		// 暂停时清空命中特效，避免暂停遮罩下半透明的爆炸/JUST 永久冻在屏幕上。
 		d.fx = d.fx[:0]
+		d.jrfx = d.jrfx[:0]
 	case demoPaused:
 		d.phase = demoPlaying
 		d.lastTick = time.Now()
@@ -1576,9 +1988,16 @@ func (a *App) demoSeek(t float64) {
 	d.lastTick = time.Now()
 	d.hitIdx = 0
 	d.combo = 0
+	d.jrCount = 0
+	d.jrBonus = 0
 	d.fx = d.fx[:0]
+	d.jrfx = d.jrfx[:0]
 	d.lastHitAnim = -10
 	for d.hitIdx < len(d.hits) && d.hits[d.hitIdx].t <= d.now+0.001 {
+		if d.hits[d.hitIdx].jreflec {
+			d.jrCount++
+			d.jrBonus += demoJustReflecBonus
+		}
 		d.hitIdx++
 		d.combo++
 	}
@@ -1681,6 +2100,7 @@ func (a *App) demoTick() bool {
 		if d.phase == demoFinished {
 			// 演奏完成时 animT 停止，最后一批命中特效若不主动清掉会永远留在完成画面。
 			d.fx = d.fx[:0]
+			d.jrfx = d.jrfx[:0]
 		}
 	}
 	return true
@@ -1710,7 +2130,17 @@ func (a *App) demoAdvanceHits() {
 			d.maxCombo = d.combo
 		}
 		d.lastHitAnim = d.animT
-		d.fx = append(d.fx, demoFx{t0: d.animT, x: ev.x, y: ev.y, side: ev.side, gold: ev.gold, small: ev.small})
+		if ev.jreflec {
+			d.jrCount++
+			d.jrBonus += demoJustReflecBonus
+			// v3.11：JustReflec 命中 → 金色音符横滑 + 攻击对方加速球（.so launchJrChildren/横滑）
+			dir := demoJrFlickDir(ev.x, d.jrCount)
+			d.jrfx = append(d.jrfx, demoJrFx{
+				t0: d.animT, x: ev.x, y: ev.y, side: ev.side, dir: dir,
+				targetX: demoClamp(ev.x, demoCurve, 1-demoCurve), seed: uint32(d.jrCount)*2654435761 + 1,
+			})
+		}
+		d.fx = append(d.fx, demoFx{t0: d.animT, x: ev.x, y: ev.y, side: ev.side, gold: ev.gold, jreflec: ev.jreflec, small: ev.small})
 	}
 	if len(d.fx) > 0 {
 		out := d.fx[:0]
@@ -1720,6 +2150,15 @@ func (a *App) demoAdvanceHits() {
 			}
 		}
 		d.fx = out
+	}
+	if len(d.jrfx) > 0 {
+		out := d.jrfx[:0]
+		for _, f := range d.jrfx {
+			if d.animT-f.t0 < demoJrLife {
+				out = append(out, f)
+			}
+		}
+		d.jrfx = out
 	}
 }
 
@@ -2002,6 +2441,69 @@ func demoRGBA(side chart.Side, gold bool, alpha float32) render.Color {
 }
 
 // drawDemo 绘制整个游戏演示画面（演示模式下取代编辑器界面）。
+// drawDemoChainStroke 画编辑器同款圆角连线（上排绿色/红蓝队伍色，非官方光带）。
+func drawDemoChainStroke(c *canvas, ax, ay, bx, by float32, col, glow render.Color) {
+	dx, dy := bx-ax, by-ay
+	length := float32(math.Hypot(float64(dx), float64(dy)))
+	if length < 1 {
+		length = 1
+	}
+	angle := float32(math.Atan2(float64(dy), float64(dx)) * 180 / math.Pi)
+	midX, midY := (ax+bx)/2, (ay+by)/2
+	c.pushRotate(midX, midY, angle)
+	c.r.FillRoundedRect(render.Rect{L: -length/2 - 2, T: -4, R: length/2 + 2, B: 4}, 4, 4, glow)
+	c.r.FillRoundedRect(render.Rect{L: -length / 2, T: -1.8, R: length / 2, B: 1.8}, 1.8, 1.8, col)
+	c.resetTransform()
+}
+
+// drawDemoChains 按 Chain 组画相邻音符之间的连线：
+//   - 下排（非 TOP）：官方 gm_parts1 chainBeam(6) 红/蓝渐变光带（加法发光，无端帽）；
+//   - 上排（TOP）：官方素材只有红/蓝 chainBeam，沿用编辑器预览的绿色连线；
+//   - 两端位置随当前时间移动：未命中取飞行轨迹当前位置，已命中一端钉在判定点，
+//     后一个音符也过线后该段消失（和编辑器里音符过判定线后的表现一致）。
+func (a *App) drawDemoChains(c *canvas, L demoLayout, t float64) {
+	d := a.demo
+	if d == nil || c.r == nil || len(d.chains) == 0 {
+		return
+	}
+	anchor := func(o *demoObj) (float32, float32) {
+		v := L.view(o.side)
+		if t <= o.hitT {
+			x, y := o.head.posAt(t)
+			return v.pt(x, y)
+		}
+		return v.pt(o.hx, o.hy)
+	}
+	for _, pr := range d.chains {
+		oa, ob := &d.notes[pr[0]], &d.notes[pr[1]]
+		if oa.side != ob.side || t > ob.hitT {
+			continue
+		}
+		ax, ay := anchor(oa)
+		bx, by := anchor(ob)
+		if math.Hypot(float64(bx-ax), float64(by-ay)) < 1 {
+			continue
+		}
+		if oa.top || ob.top {
+			drawDemoChainStroke(c, ax, ay, bx, by,
+				rgba(140, 230, 90, 0.95), rgba(120, 220, 80, 0.22))
+			continue
+		}
+		sz := L.noteSize(oa.side, oa.size)
+		blue := oa.side == chart.SideBlue
+		c.r.SetAdditive(true)
+		ok := a.gmDrawRibbon(c, gameskin.ChainBeam, blue, 0, ax, ay, bx, by, sz*0.24, 1, false, false)
+		c.r.SetAdditive(false)
+		if !ok {
+			col, glow := rgba(255, 70, 110, 0.95), rgba(255, 60, 100, 0.22)
+			if blue {
+				col, glow = rgba(80, 175, 255, 0.95), rgba(70, 160, 255, 0.22)
+			}
+			drawDemoChainStroke(c, ax, ay, bx, by, col, glow)
+		}
+	}
+}
+
 func (a *App) drawDemo(c *canvas) {
 	d := a.demo
 	if d == nil {
@@ -2032,9 +2534,11 @@ func (a *App) drawDemo(c *canvas) {
 	// 2.4 判定线（.so 元素 5，a63a4–a64d8）：红 y=1 / 蓝 y=0，glowStrength 按拍脉冲。
 	a.drawDemoJudgmentLines(c, L)
 
-	// 3. 音符 / 命中特效
+	// 3. 音符 / 命中特效 / 官方游戏内 HUD（.so FUN_0016d668 CLEAR GAUGE）
 	a.drawDemoObjects(c, L)
+	a.drawDemoJRFx(c, L)
 	a.drawDemoFx(c, L)
+	a.drawDemoOfficialHud(c, L)
 
 	// 4. 暂停遮罩（压在场地之上、HUD 之下，按钮保持可读）
 	if d.phase == demoPaused {
@@ -2597,8 +3101,10 @@ func (a *App) drawDemoObjects(c *canvas, L demoLayout) {
 	// （buildSceneSnapshot a8c18–a8d44：末段可见时在尾端点发 15；[sp+0x3c] 且 [sp+0x2c4] 亮时再发 35）。
 	a.drawDemoSlideTails(c, L, t)
 
-	// 1.5 无链组连线：.so v1.2.0 buildSceneSnapshot 的 26 处场景发射里没有任何 chainBeam(6)，
-	// shader_2 仅保留分支；链组只参与 y0.a 随机轨布局，不再绘制音符间连线。
+	// 1.5 链组连线：.so buildSceneSnapshot 不直接发 chainBeam(6)，但编辑器/官方素材都有
+	// 「连锁音符相连」视觉；按 Chain 组相邻音符实时位置画连线（下排用官方 ChainBeam 光带，
+	// 上排官方素材无绿色变体，沿用编辑器同款绿线）。
+	a.drawDemoChains(c, L, t)
 
 	// 2. 长按：头—尾连续光带（沿折返轨迹）+ 尾珠（未命中时也画，整条光带拖着头飞）
 	for i := range d.notes {
@@ -2610,6 +3116,9 @@ func (a *App) drawDemoObjects(c *canvas, L demoLayout) {
 
 	// 2.5 wallSpark(12)：起飞 220ms 的 NoteBorn 光球（variant0）与撞墙 130ms 的星芒（variant1）
 	a.drawDemoWallFx(c, L, t)
+
+	// 2.6 JustReflec 金色音符的 jrAttack(11) 光弧 + jrSparkle(20) 60Hz 星芒拖尾
+	a.drawDemoJRTrail(c, L, t)
 
 	// 3. 飞行中的音符头
 	for i := range d.notes {
@@ -2746,7 +3255,7 @@ func (a *App) drawDemoFly(c *canvas, L demoLayout, o *demoObj) {
 	x, y := o.head.posAt(d.now)
 	sx, sy := v.pt(x, y)
 	sz := L.noteSize(o.side, o.size)
-	r, g, b := demoRGB(o.side, o.top)
+	r, g, b := demoRGB(o.side, o.top || o.jreflec || o.target)
 	ang := float32(0)
 	if o.kind == demoObjLong {
 		ang = demoLongCapDeg(L, o, o.head.kAt(d.now))
@@ -2773,9 +3282,10 @@ func (a *App) drawDemoFly(c *canvas, L demoLayout, o *demoObj) {
 		a.gmDrawSlideSop(c, o, sx, sy, sz, 1)
 	}
 	if o.sim {
-		if !a.gmDrawSimBurst(c, o, sx, sy, sz, 1) {
-			c.drawSimRing(sx, sy, sz*1.72)
-		}
+		a.gmDrawSimBurst(c, o, sx, sy, sz, 1)
+		// 同时押金环：再叠编辑器同款 parts/ring_gold（62/36 = 1.722×音符直径），
+		// 与谱面预览的金色放射光环一致，避免官方 chordSunburst 在缩小后只像淡光晕。
+		c.drawSimRing(sx, sy, sz*1.722)
 	}
 }
 
@@ -2802,9 +3312,8 @@ func (a *App) drawDemoHold(c *canvas, L demoLayout, o *demoObj) {
 		c.r.DrawImage(o.asset, rect(sx-hs/2, jy-hs/2, hs, hs))
 	}
 	if o.sim {
-		if !a.gmDrawSimBurst(c, o, sx, jy, hs, 1) {
-			c.drawSimRing(sx, jy, hs*1.72)
-		}
+		a.gmDrawSimBurst(c, o, sx, jy, hs, 1)
+		c.drawSimRing(sx, jy, hs*1.722)
 	}
 	// .so buildSceneSnapshot 长按辅助 a939c（a9928–a9a4c）：按住态（state==1）先按闪烁位
 	// 叠 longTailFlare(35)（a99c0，半径 = 音符半径 × 1.6129、角度同长按帽切线角），
@@ -2908,7 +3417,8 @@ func (a *App) drawDemoHoldBeam(c *canvas, L demoLayout, o *demoObj, t float64) {
 			c.r.DrawLine(ax, ay, bx, by, rgba(255, 255, 255, 0.20+0.42*f), sz*0.16, render.CapRound, render.DashSolid)
 		}
 	}
-	// 尾珠：长按的另一半（t → hit+longMs 时与判定点上的头合一）
+	// 尾端帽：.so helper a9838 在尾点发 longCapBracket(15 variant 1/TOP=3) 拱环，
+	// 不再画 normalPuck 尾珠（之前把尾帽误当成和头帽同位置的第二层，导致自动演奏缺长按尾巴）。
 	tx, ty := pts[0].x, pts[0].y
 	sx, sy := v.pt(tx, ty)
 	tsz := sz * 0.74
@@ -2918,27 +3428,8 @@ func (a *App) drawDemoHoldBeam(c *canvas, L demoLayout, o *demoObj, t float64) {
 	if c.r != nil {
 		c.r.SetAdditive(false)
 	}
-	// v2.0：尾珠也用官方图集音符头（普通/上排），无皮肤时回落旧贴图。
-	tailDrawn := false
-	if c.r != nil {
-		if sk := a.gmSkin(); sk != nil {
-			el := gameskin.NormalPuck
-			if o.top {
-				el = gameskin.TopPuck
-			}
-			bpx := gmBakePx(c, tsz)
-			blueTail := o.side == chart.SideBlue
-			if sp := sk.Puck(el, blueTail, bpx); sp != nil {
-				key := "puck/" + strconv.Itoa(int(el)) + "/" + strconv.Itoa(b2i(blueTail)) + "/" + strconv.Itoa(bpx)
-				rot := float32(0)
-				if blueTail {
-					rot = 180 // .so 蓝方音符头实例 angle = π
-				}
-				tailDrawn = a.gmDrawSpriteRot(c, key, sp, sx, sy, tsz, tsz, 1, rot)
-			}
-		}
-	}
-	if !tailDrawn {
+	tailAng := demoLongCapDeg(L, o, kTail)
+	if !a.gmDrawLongTail(c, o, sx, sy, sz, 1, tailAng) {
 		c.r.DrawImage(o.asset, rect(sx-tsz/2, sy-tsz/2, tsz, tsz))
 	}
 }
@@ -2958,17 +3449,18 @@ func (a *App) drawDemoFx(c *canvas, L demoLayout) {
 		v := L.view(f.side)
 		x, y := v.pt(f.x, f.y)
 		base := float32(0.058) * v.runX()
-		r, g, b := demoRGB(f.side, f.gold)
+		r, g, b := demoRGB(f.side, f.gold || f.jreflec)
 		fade := (1 - p) * (1 - p)
 
 		// v2.0：命中爆炸优先用 gm_red_classic / gm_blue_classic 的 12×6 帧图
 		// （shader_2 explosion()：frame = clamp(int(glowStrength·24),0,23)）。
 		// v2.1：explosion 输出 alpha=0 → 加法混合；回退矢量也走加法发光。
+		// JustReflec 不走红/蓝 explosion，改画 gold 扩散光环 + chordSunburst 金爆（见下）。
 		if c.r != nil {
 			c.r.SetAdditive(true)
 		}
 		gmFx := false
-		if c.r != nil {
+		if c.r != nil && !f.jreflec {
 			if sk := a.gmSkin(); sk != nil {
 				frame := int(p * 24)
 				if frame > 23 {
@@ -2999,6 +3491,22 @@ func (a *App) drawDemoFx(c *canvas, L demoLayout) {
 			c.r.StrokeEllipse(x, y, rr*1.18, rr*1.18, rgba(r, g, b, 0.55*fade), 3.6*(1-p)+0.6, render.DashSolid)
 		}
 
+		// Just Reflec：先叠一层金色 chordSunburst 爆发环（与编辑器同押/金色光环同一素材），
+		// 再向左右两侧滑出光刃（自动演奏同时演示两个可滑方向）。
+		if f.jreflec && c.r != nil {
+			ease := float32(1 - (1-p)*(1-p))
+			if sk := a.gmSkin(); sk != nil {
+				diam := base * (2.8 + 3.4*ease)
+				bpx := gmBakePx(c, diam)
+				blue := f.side == chart.SideBlue
+				if sp := sk.Effect(gameskin.ChordSunburst, blue, 0, bpx); sp != nil {
+					key := "fx/" + strconv.Itoa(int(gameskin.ChordSunburst)) + "/" + strconv.Itoa(b2i(blue)) + "/0/" + strconv.Itoa(bpx)
+					a.gmDraw(c, key, sp, rect(x-diam/2, y-diam/2, diam, diam), fade)
+				}
+			}
+		}
+		// Just Reflec 的单方向横滑金盘 + 攻击对方加速球改由 drawDemoJRFx（demo_jr.go）绘制。
+
 		if c.r != nil {
 			c.r.SetAdditive(false)
 		}
@@ -3015,15 +3523,22 @@ func (a *App) drawDemoFx(c *canvas, L demoLayout) {
 			st := c.textStyle(12.5, 800, render.Hex(0xffe38a))
 			st.Align = 1
 			st.VAlign = 1
+			label := "JUST"
+			halfW := float32(40)
+			if f.jreflec {
+				label = "JUST REFLEC +10"
+				halfW = 92
+				st.Size = 14
+			}
 			ty := y - base*0.55 - p*26
-			box := render.Rect{L: x - 40, T: ty - 10, R: x + 40, B: ty + 10}
+			box := render.Rect{L: x - halfW, T: ty - 11, R: x + halfW, B: ty + 11}
 			sh := st
 			sh.Color = render.Color{R: 0, G: 0, B: 0, A: 0.55 * ta}
 			for _, o := range [][2]float32{{-1, 0}, {1, 0}, {0, -1}, {0, 1}} {
-				c.r.Text("JUST", render.Rect{L: box.L + o[0], T: box.T + o[1], R: box.R + o[0], B: box.B + o[1]}, sh)
+				c.r.Text(label, render.Rect{L: box.L + o[0], T: box.T + o[1], R: box.R + o[0], B: box.B + o[1]}, sh)
 			}
 			st.Color = render.Color{R: 1, G: 0.89, B: 0.54, A: ta}
-			c.r.Text("JUST", box, st)
+			c.r.Text(label, box, st)
 		}
 	}
 }
@@ -3071,7 +3586,11 @@ func (a *App) drawDemoHUD(c *canvas, L demoLayout) {
 	tw := c.measure(title, stTitle)
 	stSub := c.textStyle(12, 400, render.Hex(0x8b9db6))
 	stSub.VAlign = 1
-	c.textLeft("自动演奏 · "+d.title+" · "+d.diff, tx+tw+10, 15, 17, stSub)
+	sub := "自动演奏 · " + d.title + " · " + d.diff
+	if d.jrBonus > 0 {
+		sub += " · JustReflec " + strconv.Itoa(d.jrCount) + " 次 +" + strconv.Itoa(d.jrBonus)
+	}
+	c.textLeft(sub, tx+tw+10, 15, 17, stSub)
 
 	// 中：连击
 	cx := c.w / 2
@@ -3277,6 +3796,14 @@ func (a *App) drawDemoFinished(c *canvas, L demoLayout) {
 	stS.VAlign = 1
 	c.text("最大连击 "+strconv.Itoa(d.maxCombo)+"  ·  音符 "+strconv.Itoa(d.noteCount)+"  ·  自动演奏",
 		render.Rect{L: cx - 210, T: y + 98, R: cx + 210, B: y + 126}, stS)
+
+	if d.jrCount > 0 {
+		stJR := c.textStyle(12.5, 700, render.Hex(0xffd77a))
+		stJR.Align = 1
+		stJR.VAlign = 1
+		c.text("Just Reflec "+strconv.Itoa(d.jrCount)+" 次  ·  奖励分 +"+strconv.Itoa(d.jrBonus),
+			render.Rect{L: cx - 210, T: y + 126, R: cx + 210, B: y + 146}, stJR)
+	}
 
 	a.drawDemoBigBtn(c, L.replayBtn, "再看一遍  R", d.hoverReplay, true)
 	a.drawDemoBigBtn(c, L.backBtn, "返回编辑器  Esc", d.hoverBack, false)

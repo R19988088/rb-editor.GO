@@ -6,29 +6,31 @@ import (
 
 // 放置参数：下落时间（分数形式 n/d）/ 入场（voFlag）/ 随机轨道。
 type Placement struct {
-	Num    float64 `json:"num"`
-	Den    float64 `json:"den"`
-	Vo     bool    `json:"vo"`
-	Random bool    `json:"random"`
+	Num        float64 `json:"num"`
+	Den        float64 `json:"den"`
+	Vo         bool    `json:"vo"`
+	Random     bool    `json:"random"`
+	JustReflec bool    `json:"justReflec"`
 }
 
 // PlacementPatch 是工具栏对放置参数的一次改动（nil 字段 = 未改动）。
 type PlacementPatch struct {
-	Num    *float64 `json:"num,omitempty"`
-	Den    *float64 `json:"den,omitempty"`
-	Vo     *bool    `json:"vo,omitempty"`
-	Random *bool    `json:"random,omitempty"`
+	Num        *float64 `json:"num,omitempty"`
+	Den        *float64 `json:"den,omitempty"`
+	Vo         *bool    `json:"vo,omitempty"`
+	Random     *bool    `json:"random,omitempty"`
+	JustReflec *bool    `json:"justReflec,omitempty"`
 }
 
 const (
-	DEFAULTNUM      = 5.0
-	DEFAULTDEN      = 4.0
-	MINNUM          = 1.0
-	MAXNUM          = 999.0
-	MINDEN          = 1.0
-	MAXDEN          = 64.0
-	SPEEDDRAGPX     = 40.0
-	SPEEDDRAGSTEP   = 0.5
+	DEFAULTNUM    = 5.0
+	DEFAULTDEN    = 4.0
+	MINNUM        = 1.0
+	MAXNUM        = 999.0
+	MINDEN        = 1.0
+	MAXDEN        = 64.0
+	SPEEDDRAGPX   = 40.0
+	SPEEDDRAGSTEP = 0.5
 )
 
 // SpeedDens 是分音下拉框的可选分母。
@@ -158,6 +160,16 @@ func PatchPlacement(p Placement, patch PlacementPatch) Placement {
 	}
 	if patch.Random != nil {
 		next.Random = *patch.Random
+		if *patch.Random {
+			next.JustReflec = false
+		}
+	}
+	if patch.JustReflec != nil {
+		next.JustReflec = *patch.JustReflec
+		if *patch.JustReflec {
+			// 金色 JustReflec 是普通直落音符，不能与随机轨道同时开启。
+			next.Random = false
+		}
 	}
 	if patch.Den != nil && patch.Num == nil && p.Den > 0 && *patch.Den > 0 {
 		next.Num = round3((p.Num * *patch.Den) / p.Den)
@@ -178,13 +190,14 @@ func RandomEnabled(p Placement, top bool) bool {
 
 // NotePlacementPatch 是对音符应用放置改动的补丁。
 type NotePlacementPatch struct {
-	Vo     *bool
-	Random *bool
+	Vo         *bool
+	Random     *bool
+	JustReflec *bool
 }
 
 // ApplyPlacementToNote 对已选音符应用同一条规则（返回副本；没有相关字段时原样返回）。
 func ApplyPlacementToNote(note MNote, patch NotePlacementPatch) MNote {
-	if patch.Vo == nil && patch.Random == nil {
+	if patch.Vo == nil && patch.Random == nil && patch.JustReflec == nil {
 		return note
 	}
 	next := note
@@ -193,6 +206,15 @@ func ApplyPlacementToNote(note MNote, patch NotePlacementPatch) MNote {
 	}
 	if patch.Random != nil {
 		next.Random = Bool(*patch.Random)
+		if *patch.Random {
+			next.JustReflec = Bool(false)
+		}
+	}
+	if patch.JustReflec != nil {
+		next.JustReflec = Bool(*patch.JustReflec)
+		if *patch.JustReflec {
+			next.Random = Bool(false)
+		}
 	}
 	if patch.Vo != nil && !*patch.Vo {
 		next.Random = Bool(false)
@@ -202,6 +224,10 @@ func ApplyPlacementToNote(note MNote, patch NotePlacementPatch) MNote {
 	}
 	if next.IsRandom() {
 		next.Vo = Bool(true)
+	}
+	if !next.IsJustReflec() {
+		// 长按 / 滑条 / 上排音符没有 JustReflec 语义，避免残留脏标志。
+		next.JustReflec = nil
 	}
 	return next
 }

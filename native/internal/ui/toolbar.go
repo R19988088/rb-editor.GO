@@ -27,10 +27,10 @@ type tbDims struct {
 	miniH, speedH               float32
 	h1, h2, h3, h4, h5, h6      float32
 	// 拍号卡（选中小节线时出现在工具栏顶部）
-	hasMeter     bool
-	lhMeterLbl   float32
-	meterInH     float32
-	hMeter       float32
+	hasMeter   bool
+	lhMeterLbl float32
+	meterInH   float32
+	hMeter     float32
 }
 
 // tbDims 计算所有工具栏卡片的内部尺寸与高度；绘制、布局、命中测试均复用同一份数值，
@@ -53,7 +53,7 @@ func (a *App) tbDims(c *canvas) tbDims {
 
 	d.h1 = d.padTop + d.titleH + 8 + d.quantH + d.padTop
 	d.h2 = d.padTop + d.titleH + 8 + d.segH + d.padTop
-	d.h3 = d.padTop + d.titleH + 8 + tbCheckH + tbRowGap + d.miniH + d.padTop
+	d.h3 = d.padTop + d.titleH + 8 + 2*tbCheckH + 2*tbRowGap + d.miniH + d.padTop
 	d.h4 = d.padTop + d.titleH + 8 + d.lhSub + 6 + d.speedH + 20 + tbCheckH + d.padTop
 	// 显示：三行复选框之间留固定 8px 间距
 	d.h5 = d.padTop + d.titleH + 8 + (3*tbCheckH + 2*tbRowGap) + d.padTop
@@ -265,7 +265,8 @@ func (a *App) drawToolbar(c *canvas) {
 	// ── 3. 轨道 ──
 	a.tbSection(c, m, secX, y, h3, "轨道", padTop, titleH, func(bx, by, bw float32) {
 		a.drawCheck(c, a.State.Place.Random, "随机轨道", bx, by)
-		mbY := by + tbCheckH + tbRowGap
+		a.drawCheck(c, a.State.Place.JustReflec, "Just Reflec 金色音符", bx, by+tbCheckH+tbRowGap)
+		mbY := by + 2*(tbCheckH+tbRowGap)
 		c.roundBoxBorder(bx, mbY, bw, miniH, 7,
 			render.Color{R: 70.0 / 255, G: 140.0 / 255, B: 1, A: 0.1},
 			render.Color{R: 80.0 / 255, G: 160.0 / 255, B: 1, A: 0.32}, c.bw)

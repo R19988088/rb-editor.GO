@@ -46,21 +46,25 @@ type NoteRaw struct {
 // MNote 是编辑器内部的音符模型。可选字段用指针表示「JS 里是否存在该属性」，
 // 以便 JSON 序列化时与上游保持同样的字段有无。
 type MNote struct {
-	ID        string       `json:"id"`
-	Side      Side         `json:"side"`
-	Lane      float64      `json:"lane"`
-	Top       *bool        `json:"top,omitempty"`
-	Time      float64      `json:"time"`
-	Kind      NoteKind     `json:"kind"`
-	LongTime  *float64     `json:"longTime,omitempty"`
-	Sim       *bool        `json:"sim,omitempty"`
-	Random    *bool        `json:"random,omitempty"`
-	Vo        *bool        `json:"vo,omitempty"`
-	Fly       *float64     `json:"fly,omitempty"`
-	Plain     *bool        `json:"plain,omitempty"`
-	SlideTo   *SlidePoint  `json:"slideTo,omitempty"`
-	SlidePath []SlidePoint `json:"slidePath,omitempty"`
-	Raw       *NoteRaw     `json:"raw,omitempty"`
+	ID       string   `json:"id"`
+	Side     Side     `json:"side"`
+	Lane     float64  `json:"lane"`
+	Top      *bool    `json:"top,omitempty"`
+	Time     float64  `json:"time"`
+	Kind     NoteKind `json:"kind"`
+	LongTime *float64 `json:"longTime,omitempty"`
+	Sim      *bool    `json:"sim,omitempty"`
+	Random   *bool    `json:"random,omitempty"`
+	Vo       *bool    `json:"vo,omitempty"`
+	Fly      *float64 `json:"fly,omitempty"`
+	Plain    *bool    `json:"plain,omitempty"`
+	// JustReflec 是金色普通音符标志：官方 chart JSON 字段名为 isJustReflec
+	//（v1.2.0 so 解析器把它存入 runtime LiveNote+0x78，buildSceneSnapshot 据此选
+	// goldPuck(10) / verticalGoldPuck(22)）。仅普通击打音符有效（非 top / 长按 / 滑条）。
+	JustReflec *bool        `json:"isJustReflec,omitempty"`
+	SlideTo    *SlidePoint  `json:"slideTo,omitempty"`
+	SlidePath  []SlidePoint `json:"slidePath,omitempty"`
+	Raw        *NoteRaw     `json:"raw,omitempty"`
 }
 
 // IsTop 对应 TS 里 !!n.top。
@@ -77,6 +81,14 @@ func (n *MNote) IsPlain() bool { return n.Plain != nil && *n.Plain }
 
 // IsSim 对应 !!n.sim。
 func (n *MNote) IsSim() bool { return n.Sim != nil && *n.Sim }
+
+// IsJustReflec 对应 !!n.isJustReflec（金色普通音符）。
+func (n *MNote) IsJustReflec() bool {
+	if n == nil || n.Kind != KindNote || n.IsTop() {
+		return false
+	}
+	return n.JustReflec != nil && *n.JustReflec
+}
 
 // GetLongTime 对应 n.longTime ?? 0。
 func (n *MNote) GetLongTime() float64 {

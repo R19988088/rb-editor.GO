@@ -123,7 +123,12 @@ func (a *App) toolbarClick(x, y float32) {
 		a.patchPlace(chart.PlacementPatch{Random: &v})
 		return
 	}
-	mbY := by + tbCheckH + tbRowGap
+	if inRect(x, y, bx, by+tbCheckH+tbRowGap, checkHitWidth(a, c, "Just Reflec 金色音符"), tbCheckH) {
+		v := !a.State.Place.JustReflec
+		a.patchPlace(chart.PlacementPatch{JustReflec: &v})
+		return
+	}
+	mbY := by + 2*(tbCheckH+tbRowGap)
 	if inRect(x, y, bx, mbY, bw, miniH) {
 		a.reshuffle()
 		return

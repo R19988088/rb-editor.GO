@@ -190,6 +190,14 @@ func noteAsset(n *chart.MNote, isTarget bool) (name string, size float32) {
 		}
 		return "parts/top_red", 34
 	}
+	if n.IsJustReflec() {
+		// 金色普通音符（Just Reflec）：使用 gm_parts1 官方 goldPuck(10) 裁出的
+		// 圆盘贴图（与演示 GoldPuck 同一素材），不要用旧 VO 心形金盘。
+		if blue {
+			return "parts/justreflec_blue", 36
+		}
+		return "parts/justreflec_red", 36
+	}
 	if isTarget {
 		if n.IsVo() || n.IsRandom() || n.IsPlain() {
 			if blue {
@@ -292,26 +300,28 @@ func (a *App) drawNoteGlyph(c *canvas, v *noteView, n *chart.MNote, cx, cy float
 func longColors(n *chart.MNote) (stops []render.Stop, inset, outer render.Color) {
 	if n.IsTop() {
 		return []render.Stop{
-				{Pos: 0, Color: rgba(150, 235, 90, 0.32)},
-				{Pos: 0.18, Color: rgba(110, 215, 50, 0.70)},
-				{Pos: 0.55, Color: rgba(150, 240, 100, 0.55)},
-				{Pos: 1, Color: rgba(110, 215, 50, 0.76)},
-			}, rgba(150, 240, 110, 0.32), rgba(100, 210, 60, 0.55)
+			// 顶部不透明度保持与 18% 处接近：尾盖贴图是空心拱环，
+			// 若首段过淡，拱环内部会露出底色，看起来像尾巴缺一块贴图。
+			{Pos: 0, Color: rgba(150, 235, 90, 0.60)},
+			{Pos: 0.18, Color: rgba(110, 215, 50, 0.70)},
+			{Pos: 0.55, Color: rgba(150, 240, 100, 0.55)},
+			{Pos: 1, Color: rgba(110, 215, 50, 0.76)},
+		}, rgba(150, 240, 110, 0.32), rgba(100, 210, 60, 0.55)
 	}
 	if n.Side == chart.SideBlue {
 		return []render.Stop{
-				{Pos: 0, Color: rgba(110, 185, 255, 0.30)},
-				{Pos: 0.18, Color: rgba(80, 165, 255, 0.66)},
-				{Pos: 0.55, Color: rgba(130, 200, 255, 0.52)},
-				{Pos: 1, Color: rgba(80, 165, 255, 0.72)},
-			}, rgba(120, 190, 255, 0.30), rgba(80, 150, 255, 0.55)
+			{Pos: 0, Color: rgba(110, 185, 255, 0.60)},
+			{Pos: 0.18, Color: rgba(80, 165, 255, 0.66)},
+			{Pos: 0.55, Color: rgba(130, 200, 255, 0.52)},
+			{Pos: 1, Color: rgba(80, 165, 255, 0.72)},
+		}, rgba(120, 190, 255, 0.30), rgba(80, 150, 255, 0.55)
 	}
 	return []render.Stop{
-			{Pos: 0, Color: rgba(255, 110, 155, 0.30)},
-			{Pos: 0.18, Color: rgba(255, 92, 142, 0.66)},
-			{Pos: 0.55, Color: rgba(255, 128, 170, 0.52)},
-			{Pos: 1, Color: rgba(255, 92, 142, 0.72)},
-		}, rgba(255, 130, 170, 0.30), rgba(255, 80, 130, 0.55)
+		{Pos: 0, Color: rgba(255, 110, 155, 0.60)},
+		{Pos: 0.18, Color: rgba(255, 92, 142, 0.66)},
+		{Pos: 0.55, Color: rgba(255, 128, 170, 0.52)},
+		{Pos: 1, Color: rgba(255, 92, 142, 0.72)},
+	}, rgba(255, 130, 170, 0.30), rgba(255, 80, 130, 0.55)
 }
 
 func (a *App) drawLongNote(c *canvas, v *noteView, n *chart.MNote) {
