@@ -269,8 +269,7 @@ func (a *App) switchDifficulty(d chart.Difficulty) {
 		a.State.BPMEvents = []chart.BpmEvent{{Time: 0, Bpm: 150}}
 		a.State.FlyTime = 2400
 		a.State.Version = 13
-		a.State.Lead = chart.DefaultOffsetMS
-		a.applyLead()
+		a.State.NoteOffset = chart.DefaultNoteOffset
 	}
 	a.State.Selected = nil
 	a.clip = nil

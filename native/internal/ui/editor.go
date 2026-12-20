@@ -15,14 +15,14 @@ import (
 // ── 撤销 / 重做 ─────────────────────────────────────────────────────────
 
 type chartSnapshot struct {
-	Notes     []chart.MNote
-	Chains    [][]string
-	BPMEvents []chart.BpmEvent
-	Meters    []chart.MeterEvent
-	Links     []chart.Link
-	FlyTime   float64
-	Version   float64
-	OffsetMS  float64 // 谱面 offset：谱面时间 0 对应的音频毫秒（默认 1500）
+	Notes      []chart.MNote
+	Chains     [][]string
+	BPMEvents  []chart.BpmEvent
+	Meters     []chart.MeterEvent
+	Links      []chart.Link
+	FlyTime    float64
+	Version    float64
+	NoteOffset float64 // 谱面 offset：音符区域起点（判定线）距舞台底部高度（px，默认 62）
 }
 
 type historyState struct {
@@ -92,14 +92,14 @@ func cloneGroups(src [][]string) [][]string {
 
 func (a *App) snapshot() chartSnapshot {
 	return chartSnapshot{
-		Notes:     cloneNotes(a.State.Notes),
-		Chains:    cloneGroups(a.State.Chains),
-		BPMEvents: append([]chart.BpmEvent(nil), a.State.BPMEvents...),
-		Meters:    append([]chart.MeterEvent(nil), a.State.Meters...),
-		Links:     append([]chart.Link(nil), a.State.Links...),
-		FlyTime:   a.State.FlyTime,
-		Version:   a.State.Version,
-		OffsetMS:  a.State.Lead,
+		Notes:      cloneNotes(a.State.Notes),
+		Chains:     cloneGroups(a.State.Chains),
+		BPMEvents:  append([]chart.BpmEvent(nil), a.State.BPMEvents...),
+		Meters:     append([]chart.MeterEvent(nil), a.State.Meters...),
+		Links:      append([]chart.Link(nil), a.State.Links...),
+		FlyTime:    a.State.FlyTime,
+		Version:    a.State.Version,
+		NoteOffset: a.State.NoteOffset,
 	}
 }
 
@@ -111,8 +111,7 @@ func (a *App) restore(s chartSnapshot) {
 	a.State.Links = append([]chart.Link(nil), s.Links...)
 	a.State.FlyTime = s.FlyTime
 	a.State.Version = s.Version
-	a.State.Lead = s.OffsetMS
-	a.applyLead()
+	a.State.NoteOffset = s.NoteOffset
 }
 
 func (a *App) hist() *historyState {

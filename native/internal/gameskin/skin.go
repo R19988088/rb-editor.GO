@@ -525,6 +525,32 @@ func (s *Skin) Effect(el Element, blue bool, variant uint32, d int) *Sprite {
 	})
 }
 
+// NoteBorn 对应 shader_2 wallSpark(12) 的 spriteVariant=0 分支（a719c）：
+// gmParts2 的 149×138 光球（红 415,760–564,898 / 蓝 619,760–768,898），
+// 绘制尺寸 diameter × diameter·(138/149)，shader 输出 .rgb → 加法发光。
+func (s *Skin) NoteBorn(blue bool, d int) *Sprite {
+	if d < 1 {
+		d = 1
+	}
+	return s.cached(fmt.Sprintf("born/%d/%d", b2i(blue), d), func() *Sprite {
+		sp := newSprite(d, d)
+		df := float64(d)
+		rect := teamRect(blue, [4]float64{415, 760, 564, 898}, [4]float64{619, 760, 768, 898})
+		sizeY := df * 138.0 / 149.0
+		for y := 0; y < d; y++ {
+			for x := 0; x < d; x++ {
+				px := float64(x) + 0.5 - df/2
+				py := float64(y) + 0.5 - df/2
+				r, g, b, al := s.parts2.sample(rect, px, py, df, sizeY)
+				var a acc
+				a.add(r, g, b, al, 1)
+				a.finish(sp, x, y)
+			}
+		}
+		return sp
+	})
+}
+
 // Explosion 对应 explosion()：explosionRed/Blue 的 12×6 帧图（帧步距 85、帧 84）。
 // frame = clamp(int(glowStrength*24),0,23)，row = (2-variant)*2 + frame/12。
 func (s *Skin) Explosion(blue bool, variant uint32, frame, d int) *Sprite {

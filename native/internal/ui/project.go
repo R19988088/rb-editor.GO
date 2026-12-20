@@ -79,21 +79,15 @@ func (a *App) pushSettingsToEngine() {
 	a.engine.SetDelay(int(math.Round(a.State.Delay)))
 	a.engine.SetRate(a.State.Rate)
 	a.engine.SetHitSound(sideSoundOf(a.State.HitSound))
-	a.engine.SetLead(a.State.Lead)
+	// 音频时间轴固定使用客户端提前量 1500 ms；谱面 offset 只是编辑器布局参数，不进音频引擎。
+	a.engine.SetLead(audio.ClientLeadMS)
 }
 
-// refreshDuration 按音频原始总长与当前难度的谱面 offset 重算时间轴总时长（无音频时不改）。
+// refreshDuration 按音频原始总长重算时间轴总时长（无音频时不改）。
+// 音频时间轴固定 = AudioMS − audio.ClientLeadMS，不受谱面 offset（音符区域起点）影响。
 func (a *App) refreshDuration() {
 	if a.State.AudioMS > 0 {
-		a.State.Duration = math.Max(0, a.State.AudioMS-a.State.Lead)
-	}
-}
-
-// applyLead 把当前谱面 offset 同步到引擎并重算时长（不记撤销、不改 Dirty）。
-func (a *App) applyLead() {
-	a.refreshDuration()
-	if a.engine != nil {
-		a.engine.SetLead(a.State.Lead)
+		a.State.Duration = math.Max(0, a.State.AudioMS-audio.ClientLeadMS)
 	}
 }
 
@@ -106,47 +100,47 @@ func (a *App) exportBaseDurationMs() float64 {
 	return a.State.Duration
 }
 
-// diffOffsetValue 返回某个难度当前的谱面 offset（时间 0 对应的音频毫秒）。
+// diffOffsetValue 返回某个难度当前的谱面 offset（音符区域起点距舞台底部高度，px）。
 func (a *App) diffOffsetValue(d chart.Difficulty) float64 {
 	if d == a.State.Difficulty {
-		return a.State.Lead
+		return a.State.NoteOffset
 	}
 	if s, ok := a.diffStore[d]; ok {
-		return s.OffsetMS
+		return s.NoteOffset
 	}
-	return chart.DefaultOffsetMS
+	return chart.DefaultNoteOffset
 }
 
-// setDifficultyOffset 设置某个难度的谱面 offset（0..60000，取整到 ms）。
+// setDifficultyOffset 设置某个难度的谱面 offset（音符区域起点高度，24..420 px，取整到 1px）。
+// 只影响编辑器里音符区域（音符 / 网格 / 判定线）的纵向位置，不碰音频与导出。
 // 拖拽顶部难度页签时调用；当前难度进撤销栈由调用方负责。
 func (a *App) setDifficultyOffset(d chart.Difficulty, v float64) {
-	v = chart.ClampOffset(v)
+	v = chart.ClampNoteOffset(v)
 	if d == a.State.Difficulty {
-		if a.State.Lead == v {
+		if a.State.NoteOffset == v {
 			return
 		}
-		a.State.Lead = v
+		a.State.NoteOffset = v
 		a.State.Dirty = true
-		a.applyLead()
 		return
 	}
 	s, ok := a.diffStore[d]
 	if !ok {
 		s = snapshotOfChart(chart.EmptyChart(150))
 	}
-	if s.OffsetMS == v {
+	if s.NoteOffset == v {
 		return
 	}
-	s.OffsetMS = v
+	s.NoteOffset = v
 	a.diffStore[d] = s
 	a.State.Dirty = true
 }
 
-// setChartOffset 在右侧栏「谱面 offset」输入框提交时调用：把当前难度的谱面 offset 设为 v
-// （0..60000，取整到 ms），整次提交记一步可撤销的编辑。
+// setChartOffset 在右侧栏「谱面 offset」输入框提交时调用：把当前难度的音符区域起点高度设为 v
+// （24..420 px，取整到 1px），整次提交记一步可撤销的编辑。
 func (a *App) setChartOffset(v float64) {
-	v = chart.ClampOffset(v)
-	if a.State.Lead == v {
+	v = chart.ClampNoteOffset(v)
+	if a.State.NoteOffset == v {
 		return
 	}
 	a.touch("rpoffset", true)
@@ -205,18 +199,18 @@ func snapshotOfChart(c *chart.ChartData) chartSnapshot {
 		c = chart.EmptyChart(150)
 	}
 	return chartSnapshot{
-		Notes:     cloneNotes(c.Notes),
-		Chains:    cloneGroups(c.Chains),
-		BPMEvents: append([]chart.BpmEvent(nil), c.BpmEvents...),
-		Meters:    append([]chart.MeterEvent(nil), c.Meters...),
-		Links:     append([]chart.Link(nil), c.Links...),
-		FlyTime:   c.FlyTime,
-		Version:   c.Version,
-		OffsetMS:  chart.ChartOffset(c),
+		Notes:      cloneNotes(c.Notes),
+		Chains:     cloneGroups(c.Chains),
+		BPMEvents:  append([]chart.BpmEvent(nil), c.BpmEvents...),
+		Meters:     append([]chart.MeterEvent(nil), c.Meters...),
+		Links:      append([]chart.Link(nil), c.Links...),
+		FlyTime:    c.FlyTime,
+		Version:    c.Version,
+		NoteOffset: chart.NoteOffsetOf(c),
 	}
 }
 
-// chartDataOfSnapshot 把快照转回 ChartData；offset 为默认 1500 时不写字段（保持工程 JSON 精简）。
+// chartDataOfSnapshot 把快照转回 ChartData；noteOffset 为默认 62 时不写字段（保持工程 JSON 精简）。
 func chartDataOfSnapshot(s chartSnapshot) *chart.ChartData {
 	notes := append([]chart.MNote(nil), s.Notes...)
 	if notes == nil {
@@ -243,9 +237,9 @@ func chartDataOfSnapshot(s chartSnapshot) *chart.ChartData {
 		Version:   s.Version,
 		FlyTime:   s.FlyTime,
 	}
-	if s.OffsetMS != chart.DefaultOffsetMS {
-		v := s.OffsetMS
-		out.OffsetMS = &v
+	if s.NoteOffset != chart.DefaultNoteOffset {
+		v := s.NoteOffset
+		out.NoteOffset = &v
 	}
 	return out
 }

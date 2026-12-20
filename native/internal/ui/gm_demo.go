@@ -148,7 +148,8 @@ func (a *App) gmDrawRibbon(c *canvas, el gameskin.Element, blue bool, variant ui
 }
 
 // gmObjElement 按演示音符类型映射到 .so 的 sceneElement：
-// 普通→normalPuck(8)、上排→topPuck(9)、长按→longCapBracket(15)、slide→slideHead*(24..26)。
+// 普通→normalPuck(8)、上排→topPuck(9)、长按→longCapBracket(15)、slide→slideHead*(24..26)；
+// vertical（a842c csel）→ verticalPuck(21)，JustReflec/金色→goldPuck(10) / verticalGoldPuck(22)。
 func gmObjElement(o *demoObj) gameskin.Element {
 	switch o.kind {
 	case demoObjLong:
@@ -156,14 +157,19 @@ func gmObjElement(o *demoObj) gameskin.Element {
 	case demoObjSlide:
 		if len(o.nodes) >= 2 {
 			dx := o.nodes[1].x - o.nodes[0].x
-			if dx < -0.001 {
+			// .so buildSceneSnapshot 滑条头变体阈值：dx > 1e-9 → 右斜(26)，dx < −1e-9 → 左斜(24)，
+			// 其余 → 直落(25)（.rodata 0x23f68=1e-9、0x24090=−1e-9）。
+			if dx < -1e-9 {
 				return gameskin.SlideHeadLeft
 			}
-			if dx > 0.001 {
+			if dx > 1e-9 {
 				return gameskin.SlideHeadRight
 			}
 		}
 		return gameskin.SlideHeadStraight
+	}
+	if o.vert {
+		return gameskin.VerticalPuck
 	}
 	if o.top {
 		return gameskin.TopPuck
@@ -171,10 +177,305 @@ func gmObjElement(o *demoObj) gameskin.Element {
 	return gameskin.NormalPuck
 }
 
+// gmDrawSimBurst 画同押（sim）音符的官方 chordSunburst（sceneElement=14）发光环。
+// 反推依据：buildSceneSnapshot 在 LiveNote+0x7a==1（sim）时发 element 14，
+// 直径系数 d5 = 1.55 + 0.1×剩余命中秒数（.rodata 0x23e48=1.55、0x23f20=0.1；
+// 半径 = d5 × 音符半径，故直径 = d5 × 音符直径），贴图 gmParts1 rect(1376,4,1576,204)，
+// shader 输出 vec4(rgb*coreColor.a, 0) → 加法发光。
+func (a *App) gmDrawSimBurst(c *canvas, o *demoObj, cx, cy, sz, opacity float32) bool {
+	if c == nil || c.r == nil || o == nil || sz <= 0 || opacity <= 0 {
+		return false
+	}
+	sk := a.gmSkin()
+	if sk == nil {
+		return false
+	}
+	remaining := 0.0
+	if a.demo != nil {
+		remaining = (o.hitT - a.demo.now) / 1000.0
+	}
+	if remaining < 0 {
+		remaining = 0
+	}
+	factor := 1.55 + 0.1*remaining
+	diam := sz * float32(factor)
+	px := gmBakePx(c, diam)
+	blue := o.side == chart.SideBlue
+	sp := sk.Effect(gameskin.ChordSunburst, blue, 0, px)
+	if sp == nil {
+		return false
+	}
+	key := fmt.Sprintf("fx/%d/%d/0/%d", gameskin.ChordSunburst, b2i(blue), px)
+	c.r.SetAdditive(true)
+	ok := a.gmDraw(c, key, sp, rect(cx-diam/2, cy-diam/2, diam, diam), opacity)
+	c.r.SetAdditive(false)
+	return ok
+}
+
+// gmDrawNoteBorn 画 wallSpark(12, spriteVariant=0) 的 NoteBorn 光球（a719c）。
+// .so：起飞后 220ms 内，在轨迹起点 (traj.x0, yStart) 发一个 gmParts2 光球，
+// 半径 = min(0.4·frac+0.45, 0.85)·curve，alpha = (1−frac)·0.42；加法发光。
+func (a *App) gmDrawNoteBorn(c *canvas, o *demoObj, cx, cy, diam, opacity float32) bool {
+	if c == nil || c.r == nil || o == nil || diam <= 0 || opacity <= 0 {
+		return false
+	}
+	sk := a.gmSkin()
+	if sk == nil {
+		return false
+	}
+	blue := o.side == chart.SideBlue
+	px := gmBakePx(c, diam)
+	sp := sk.NoteBorn(blue, px)
+	if sp == nil {
+		return false
+	}
+	key := fmt.Sprintf("born/%d/%d", b2i(blue), px)
+	c.r.SetAdditive(true)
+	ok := a.gmDraw(c, key, sp, rect(cx-diam/2, cy-diam/2, diam, diam), opacity)
+	c.r.SetAdditive(false)
+	return ok
+}
+
+// gmDrawWallSpark 画 wallSpark(12, spriteVariant=1) 撞墙星芒（a7cc4）：
+// shader_2 effect() 默认矩形（5 颗白芯星芒的拱形），输出 .rgb → 加法发光。
+func (a *App) gmDrawWallSpark(c *canvas, blue bool, cx, cy, diam, opacity, deg float32) bool {
+	if c == nil || c.r == nil || diam <= 0 || opacity <= 0 {
+		return false
+	}
+	sk := a.gmSkin()
+	if sk == nil {
+		return false
+	}
+	px := gmBakePx(c, diam)
+	sp := sk.Effect(gameskin.WallSpark, blue, 1, px)
+	if sp == nil {
+		return false
+	}
+	key := fmt.Sprintf("fx/%d/%d/1/%d", gameskin.WallSpark, b2i(blue), px)
+	c.r.SetAdditive(true)
+	ok := a.gmDrawSpriteRot(c, key, sp, cx, cy, diam, diam, opacity, deg)
+	c.r.SetAdditive(false)
+	return ok
+}
+
+// demoLongTailFlareScale 是 longTailFlare(35) 相对音符直径的缩放：
+// .so buildSceneSnapshot 中 a8d40 / a99c0 两处均取 .rodata 0x23d28 = 1.6129（1/0.62）。
+const demoLongTailFlareScale = 1.6129
+
+func demoLongTailFlareDiam(sz float32) float32 { return sz * demoLongTailFlareScale }
+
+// gmDrawLongTailFlare 画长尾光 longTailFlare(35)（半径 = 音符半径 × 1.6129，加法发光）：
+// slide 尾端 a8d40 与长按按住 a99c0 共用同一元素与缩放。
+func (a *App) gmDrawLongTailFlare(c *canvas, o *demoObj, cx, cy, sz, opacity, deg float32) bool {
+	if c == nil || c.r == nil || o == nil || sz <= 0 || opacity <= 0 {
+		return false
+	}
+	sk := a.gmSkin()
+	if sk == nil {
+		return false
+	}
+	blue := o.side == chart.SideBlue
+	fd := demoLongTailFlareDiam(sz)
+	fpx := gmBakePx(c, fd)
+	fl := sk.Effect(gameskin.LongTailFlare, blue, 0, fpx)
+	if fl == nil {
+		return false
+	}
+	fkey := fmt.Sprintf("fx/%d/%d/0/%d", gameskin.LongTailFlare, b2i(blue), fpx)
+	c.r.SetAdditive(true)
+	ok := a.gmDrawSpriteRot(c, fkey, fl, cx, cy, fd, fd, opacity, deg)
+	c.r.SetAdditive(false)
+	return ok
+}
+
+// gmDrawSlideTail 画 slide 尾端的 longCapBracket(15, variant=1) 彩虹弧帽（a8cd4），
+// 以及闪烁时叠在尾端的 longTailFlare(35)（a8d40，直径 ×1.6129，加法发光）。
+func (a *App) gmDrawSlideTail(c *canvas, o *demoObj, cx, cy, sz, opacity, deg float32, flicker bool) bool {
+	if c == nil || c.r == nil || o == nil || sz <= 0 || opacity <= 0 {
+		return false
+	}
+	sk := a.gmSkin()
+	if sk == nil {
+		return false
+	}
+	blue := o.side == chart.SideBlue
+	px := gmBakePx(c, sz)
+	br := sk.LongCap(gameskin.LongCapBracket, blue, 1, px)
+	if br == nil {
+		return false
+	}
+	key := fmt.Sprintf("cap/%d/%d/1/%d", gameskin.LongCapBracket, b2i(blue), px)
+	ok := a.gmDrawSpriteRot(c, key, br, cx, cy, sz, sz, opacity, deg)
+	if flicker {
+		a.gmDrawLongTailFlare(c, o, cx, cy, sz, opacity, deg)
+	}
+	return ok
+}
+
+// gmDrawSlideSop 画 slide 飞行中的官方 slideSop（sceneElement=27）光环。
+// 反推依据：buildSceneSnapshot 在 slideHead（24/25/26）且 LiveNote state != 3 时紧接着
+// 音符头发 element 27；位置与半径同音符头（LiveNote+0xc0），angle = side==1 ? π : 0；
+// spriteVariant：slideHeadLeft(24)→1、slideHeadRight(26)→2、straight(25)→0。
+func (a *App) gmDrawSlideSop(c *canvas, o *demoObj, cx, cy, sz, opacity float32) bool {
+	if c == nil || c.r == nil || o == nil || o.kind != demoObjSlide || sz <= 0 || opacity <= 0 {
+		return false
+	}
+	sk := a.gmSkin()
+	if sk == nil {
+		return false
+	}
+	variant := uint32(0)
+	switch gmObjElement(o) {
+	case gameskin.SlideHeadLeft:
+		variant = 1
+	case gameskin.SlideHeadRight:
+		variant = 2
+	}
+	blue := o.side == chart.SideBlue
+	px := gmBakePx(c, sz)
+	sp := sk.Effect(gameskin.SlideSop, blue, variant, px)
+	if sp == nil {
+		return false
+	}
+	rot := float32(0)
+	if blue {
+		rot = 180
+	}
+	key := fmt.Sprintf("fx/%d/%d/%d/%d", gameskin.SlideSop, b2i(blue), variant, px)
+	c.r.SetAdditive(true)
+	ok := a.gmDrawSpriteRot(c, key, sp, cx, cy, sz, sz, opacity, rot)
+	c.r.SetAdditive(false)
+	return ok
+}
+
+// gmDrawHoldRing 画长按按住环 holdJudgmentRing(16) / slideHoldRing(34)（sceneElement a8aa4）。
+// .so：半径 = LiveNote 半径 × 1.8125（直径 = 音符直径 × 1.8125）；变体 [sp+0x2ac] ∈ 0..4；
+// 角 = 随机角 [sp+0x2b0] + 基底角（红 0 / 蓝 π），slide 取 −随机角 + 基底角；
+// shader_2 effect() 对这两个元素取 .rgb → 加法发光。
+func (a *App) gmDrawHoldRing(c *canvas, o *demoObj, cx, cy, sz, opacity float32, slide bool) bool {
+	if c == nil || c.r == nil || o == nil || sz <= 0 || opacity <= 0 {
+		return false
+	}
+	sk := a.gmSkin()
+	if sk == nil {
+		return false
+	}
+	el := gameskin.HoldJudgmentRing
+	if slide {
+		el = gameskin.SlideHoldRing
+	}
+	blue := o.side == chart.SideBlue
+	variant := o.ringVar
+	if variant > 4 {
+		variant = 4
+	}
+	diam := sz * 1.8125
+	px := gmBakePx(c, diam)
+	sp := sk.Effect(el, blue, variant, px)
+	if sp == nil {
+		return false
+	}
+	key := fmt.Sprintf("ring/%d/%d/%d/%d", el, b2i(blue), variant, px)
+	c.r.SetAdditive(true)
+	ok := a.gmDrawSpriteRot(c, key, sp, cx, cy, diam, diam, opacity, demoHoldRingDeg(o, blue, slide))
+	c.r.SetAdditive(false)
+	return ok
+}
+
+// demoHoldRingDeg 按住环的屏幕旋转角（屏幕顺时针，度）：
+// .so a8aa4：angle = (kind==slide ? −[sp+0x2b0] : [sp+0x2b0]) + [sp+0x280]；
+// [sp+0x2b0] 是 [0,2π) 的随机角（a6ae0），[sp+0x280] 是红 0 / 蓝 π 的基底角。
+func demoHoldRingDeg(o *demoObj, blue, slide bool) float32 {
+	if o == nil {
+		return 0
+	}
+	deg := float64(o.ringAng) * 180 / math.Pi
+	if slide {
+		deg = -deg
+	}
+	if blue {
+		deg += 180
+	}
+	deg = math.Mod(deg, 360)
+	if deg < 0 {
+		deg += 360
+	}
+	return float32(deg)
+}
+
+// gmDrawSpriteRot 在中心 (cx,cy) 以 deg（屏幕顺时针，度）旋转绘制已经烘焙好的官方精灵。
+func (a *App) gmDrawSpriteRot(c *canvas, key string, sp *gameskin.Sprite, cx, cy, w, h, opacity, deg float32) bool {
+	if sp == nil || c == nil || c.r == nil {
+		return false
+	}
+	name := a.gmPutSprite(c, key, sp)
+	if name == "" {
+		return false
+	}
+	var dst render.Rect
+	if deg != 0 {
+		// pushRotate 把变换设为「先绕原点旋转、再平移到 (cx,cy)」，因此这里必须用
+		// 以原点为中心的局部坐标；再传屏幕坐标会被二次平移/旋转（v2.2 越界红球 bug）。
+		c.pushRotate(cx, cy, deg)
+		defer c.resetTransform()
+		dst = rect(-w/2, -h/2, w, h)
+	} else {
+		dst = rect(cx-w/2, cy-h/2, w, h)
+	}
+	if opacity >= 0.999 {
+		c.r.DrawImage(name, dst)
+	} else {
+		c.r.DrawImageOpacity(name, dst, demoClamp01F(opacity))
+	}
+	return true
+}
+
+// demoLongCapDeg 反推自 buildSceneSnapshot 长按帽（longCapBracket）朝向：
+// 非 vertical 长按的朝向 = 轨迹切线角(at)；加上 .rodata 0x23d88 = −π/2 得到 sprite 局部轴角，
+// 即长按帽的「宽边」（local x）始终垂直于长按光带方向；vertical 长按用固定 0（蓝方再加 π）。
+// 这里直接在屏幕坐标里取 k 处切线，2P 镜像场由 v.pt 自动翻转，返回值即 canvas 旋转角（度）。
+func demoLongCapDeg(L demoLayout, o *demoObj, k float64) float32 {
+	if o == nil || o.head.yEnd <= 0 {
+		return 0
+	}
+	const eps = 0.002
+	k1 := k
+	if k1 < 0 {
+		k1 = 0
+	} else if k1 > 1 {
+		k1 = 1
+	}
+	k0 := k1 - eps
+	if k0 < 0 {
+		k0 = 0
+	}
+	if k1-k0 < 1e-6 {
+		k1 = k0 + eps
+		if k1 > 1 {
+			k1 = 1
+		}
+	}
+	x0, y0 := o.head.posAtK(k0)
+	x1, y1 := o.head.posAtK(k1)
+	v := L.view(o.side)
+	sx0, sy0 := v.pt(x0, y0)
+	sx1, sy1 := v.pt(x1, y1)
+	dx, dy := float64(sx1-sx0), float64(sy1-sy0)
+	if math.Hypot(dx, dy) < 1e-7 {
+		return 0
+	}
+	return float32((math.Atan2(dy, dx) - math.Pi/2) * 180 / math.Pi)
+}
+
 // gmDrawNoteHead 用官方图集烘焙的音符头/长按帽替换旧的 parts/* 贴图。
-// 返回 false 表示未就绪（无渲染器或皮肤加载失败），调用方走旧贴图回落。
-// 朝向（orientation）暂按 v1.13.0 的固定轴向绘制，buildSceneSnapshot 的朝向参数待 v2.2 对齐。
-func (a *App) gmDrawNoteHead(c *canvas, o *demoObj, cx, cy, sz, opacity float32) bool {
+// angleDeg：长按帽的屏幕旋转角（由 demoLongCapDeg 算出，切线 − π/2）；其它音符忽略该参数。
+// 朝向已按 .so buildSceneSnapshot 对齐：
+//   - normalPuck / topPuck / slideHead*：场景实例 angle = side==1 ? π : 0（蓝方整体旋转 180°）；
+//   - longCapBracket：angle = 轨迹切线 − π/2（帽子宽边垂直于光带），并同时发大帽(0/2)
+//     与括号(1/3)两层（variant +2 表示 TOP 长按）；蓝方/镜像场由屏幕切线自动带出朝向；
+//   - 蓝方长按在 .so 里 angle 也是 π 基底，但非 vertical 长按由切线覆盖（已在 demoLongCapDeg 中
+//     通过屏幕坐标翻转体现）；vertical 长按本例不出现。
+func (a *App) gmDrawNoteHead(c *canvas, o *demoObj, cx, cy, sz, opacity, angleDeg float32) bool {
 	if c.r == nil {
 		return false
 	}
@@ -185,16 +486,49 @@ func (a *App) gmDrawNoteHead(c *canvas, o *demoObj, cx, cy, sz, opacity float32)
 	blue := o.side == chart.SideBlue
 	px := gmBakePx(c, sz)
 	el := gmObjElement(o)
-	var sp *gameskin.Sprite
-	kind := "puck"
 	if el == gameskin.LongCapBracket {
-		sp = sk.LongCap(el, blue, 0, px)
-		kind = "cap"
-	} else {
-		sp = sk.Puck(el, blue, px)
+		// .so 同一位置依次发 bracket（variant 1 / TOP=3）与大帽（variant 0 / TOP=2）。
+		br := uint32(1)
+		capEl := el
+		capVar := uint32(0)
+		if o.top {
+			br = 3
+			capVar = 2
+		}
+		if o.vert {
+			// .so helper a9924：LiveNote+0x7c!=0 → csel w1=23 (verticalLongCap)，variant 0。
+			// 括号层仍是 longCapBracket(15)，两层角度相同（a9838 / a9924）。
+			capEl = gameskin.VerticalLongCap
+		}
+		spr := sk.LongCap(el, blue, br, px)
+		if spr == nil {
+			return false
+		}
+		key := fmt.Sprintf("cap/%d/%d/%d/%d", el, b2i(blue), br, px)
+		if !a.gmDrawSpriteRot(c, key, spr, cx, cy, sz, sz, opacity, angleDeg) {
+			return false
+		}
+		capSp := sk.LongCap(capEl, blue, capVar, px)
+		if capSp == nil {
+			return false
+		}
+		key = fmt.Sprintf("cap/%d/%d/%d/%d", capEl, b2i(blue), capVar, px)
+		return a.gmDrawSpriteRot(c, key, capSp, cx, cy, sz, sz, opacity, angleDeg)
 	}
-	key := fmt.Sprintf("%s/%d/%d/%d", kind, el, b2i(blue), px)
-	return a.gmDraw(c, key, sp, rect(cx-sz/2, cy-sz/2, sz, sz), opacity)
+	sp := sk.Puck(el, blue, px)
+	if sp == nil {
+		return false
+	}
+	// .so：蓝方（side==1）note 实例 angle = π，红方 = 0。
+	rot := angleDeg
+	if blue {
+		rot += 180
+	}
+	if rot >= 360 {
+		rot -= 360
+	}
+	key := fmt.Sprintf("puck/%d/%d/%d", el, b2i(blue), px)
+	return a.gmDrawSpriteRot(c, key, sp, cx, cy, sz, sz, opacity, rot)
 }
 
 func b2i(v bool) int {

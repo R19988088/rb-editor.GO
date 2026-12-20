@@ -103,16 +103,18 @@ type Link struct {
 
 // ChartData 是单个难度的全部可编辑数据。字段顺序与上游接口声明一致。
 type ChartData struct {
-	Notes     []MNote          `json:"notes"`
-	Chains    [][]string       `json:"chains"`
-	BpmEvents []BpmEvent       `json:"bpmEvents"`
-	Links     []Link           `json:"links"`
-	Version   float64          `json:"version"`
-	FlyTime   float64          `json:"flyTime"`
+	Notes     []MNote    `json:"notes"`
+	Chains    [][]string `json:"chains"`
+	BpmEvents []BpmEvent `json:"bpmEvents"`
+	Links     []Link     `json:"links"`
+	Version   float64    `json:"version"`
+	FlyTime   float64    `json:"flyTime"`
 	// Meters 拍号分段（仅工程内使用；.rb 格式没有拍号字段，导出时忽略）。
 	Meters []MeterEvent `json:"meters,omitempty"`
-	// OffsetMS 是「谱面 offset」：谱面时间 0 对应的音频时间（毫秒）。未设置（nil）= 1500。
-	OffsetMS *float64 `json:"offsetMs,omitempty"`
+	// NoteOffset 是「谱面 offset」：音符区域起点（判定线）距舞台底部的高度（CSS 逻辑像素）。
+	// 只影响编辑器里谱面内容（音符 / 网格 / 判定线）的纵向位置，不影响音频与导出时间。
+	// 未设置（nil）= 62（与旧版 judgeY = hState − 62 一致）。
+	NoteOffset *float64 `json:"noteOffset,omitempty"`
 }
 
 // Bool 返回 bool 指针（构造 MNote 可选字段用）。

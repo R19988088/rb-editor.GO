@@ -3,6 +3,7 @@ package ui
 import (
 	"math"
 
+	"rbeditor/internal/audio"
 	"rbeditor/internal/render"
 )
 
@@ -31,8 +32,10 @@ func (a *App) visibleWave(g stageGeom) (waveSpan, bool) {
 	}
 	buckets := len(wf.Data) / 2
 	durMs := wf.Duration * 1000
+	// 波形是音频内容：固定在默认判定线基准（h−62）与固定 1500ms 提前量上，
+	// 不随「谱面 offset」（音符区域起点高度）上下移动。
 	base := float64(h - 62)
-	t := a.State.Now + a.State.Lead + a.State.Delay
+	t := a.State.Now + audio.ClientLeadMS + a.State.Delay
 	bTop := ((t + base/px) / durMs) * float64(buckets)
 	bBot := ((t + (base-float64(h))/px) / durMs) * float64(buckets)
 	span := bTop - bBot

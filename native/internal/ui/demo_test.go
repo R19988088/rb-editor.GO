@@ -958,8 +958,8 @@ func TestDemoSpeedControl(t *testing.T) {
 	}
 
 	// 轨道间距：同轨两颗音符在 1x 下的归一化 y 间距，2.5x 下放大 2.5 倍
-	t1 := newDemoTraj(0.5, 0.5, 0, false, 0, 1000)    // baseFly=1000
-	t2 := newDemoTraj(0.5, 0.5, 0, false, 400, 1400)  // 同轨晚 400ms 命中
+	t1 := newDemoTraj(0.5, 0.5, 0, false, 0, 1000)   // baseFly=1000
+	t2 := newDemoTraj(0.5, 0.5, 0, false, 400, 1400) // 同轨晚 400ms 命中
 	at := 1100.0
 	_, y1a := t1.posAt(at)
 	_, y2a := t2.posAt(at)
@@ -1107,7 +1107,7 @@ func TestDemoPanelSwitch(t *testing.T) {
 		{ID: "m2", Side: chart.SideRed, Lane: 2, Time: 1200, Kind: chart.KindNote},
 	}
 	a.diffStore = map[chart.Difficulty]chartSnapshot{
-		chart.Medium: {Notes: medNotes, FlyTime: 2400, Version: 13, OffsetMS: chart.DefaultOffsetMS},
+		chart.Medium: {Notes: medNotes, FlyTime: 2400, Version: 13, NoteOffset: chart.DefaultNoteOffset},
 	}
 	a.Render()
 	c := newCanvas(a, a.r)
@@ -1195,4 +1195,26 @@ func TestDemoPanelSwitch(t *testing.T) {
 	}
 	a.Render()
 	a.KeyDown(win32.VK_ESCAPE, 0)
+}
+
+// TestDemoFxExpiresAndPauseClears 命中特效按 animT 0.46s 过期；暂停时清空，结束后绘制层也不残留。
+func TestDemoFxExpiresAndPauseClears(t *testing.T) {
+	a := newFixTestApp(t)
+	a.demo = &demoState{
+		active: true, phase: demoPlaying, animT: 1.0,
+		fx: []demoFx{{t0: 0.0, x: 0.2, y: 1}, {t0: 0.8, x: 0.4, y: 1}},
+	}
+	a.demoAdvanceHits()
+	if len(a.demo.fx) != 1 || a.demo.fx[0].t0 != 0.8 {
+		t.Fatalf("过期特效未清理: %+v", a.demo.fx)
+	}
+	a.toggleDemoPause()
+	if a.demo.phase != demoPaused || len(a.demo.fx) != 0 {
+		t.Fatalf("暂停未清空特效: phase=%v fx=%d", a.demo.phase, len(a.demo.fx))
+	}
+	// 结束态 drawDemoFx 直接返回（不应再画残留特效）。
+	a.demo.phase = demoFinished
+	a.demo.fx = []demoFx{{t0: 0.8, x: 0.4, y: 1}}
+	c := newCanvas(a, a.r)
+	a.drawDemoFx(c, demoLayoutAt(c, false))
 }

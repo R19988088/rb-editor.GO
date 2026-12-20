@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"math"
 	"sort"
 	"strconv"
@@ -298,6 +299,7 @@ type demoObj struct {
 	kind   demoObjKind
 	side   chart.Side
 	top    bool
+	vert   bool
 	sim    bool
 	asset  string  // 音符贴图名（parts/*）
 	size   float32 // 贴图基准尺寸（36 / 34）
@@ -307,6 +309,12 @@ type demoObj struct {
 	longMs float64
 	nodes  []demoNode // slide 路径（含头）
 	hx, hy float64    // 头部命中点（归一化）
+
+	// v2.3：.so buildSceneSnapshot 长按/滑条按住环（holdJudgmentRing 16 / slideHoldRing 34）
+	// 的每音符随机装饰（a6adc/a6ae0 存 [sp+0x2ac]/[sp+0x2b0]）：
+	// ringAng ∈ [0,2π)（x12×2π/3,000,000），ringVar = 0..4（spriteVariant）。
+	ringAng float64
+	ringVar uint32
 }
 
 // demoHitEv 是一次自动命中（连击 +1、出特效）。
@@ -340,7 +348,7 @@ type demoState struct {
 	now      float64 // 当前谱面时间（ms）
 	savedNow float64 // 进入前的编辑器播放头（退出时还原）
 
-	useEngine      bool    // 时间由音频引擎驱动（有音频且起播成功）
+	useEngine      bool // 时间由音频引擎驱动（有音频且起播成功）
 	lastTick       time.Time
 	animT          float64 // 动画时钟（秒；暂停时不前进）
 	speed          float64 // 演示倍速 1.0–3.0（步进 0.1；右侧滑块左右拖拽）
@@ -352,6 +360,7 @@ type demoState struct {
 	hits   []demoHitEv
 	hitIdx int
 	fx     []demoFx
+	bpms   []chart.BpmEvent // v2.6：按时间升序的 BPM 事件（.so 判定线 glowStrength 按拍脉冲）
 
 	combo       int
 	maxCombo    int
@@ -468,6 +477,7 @@ type demoPlan struct {
 	x0, x1   float64
 	foldLane int
 	top      bool
+	vert     bool
 }
 
 // demoNoteName 是 y0.a() 里给 JSON "kind" 字段起的名字（.so 再把它解析回枚举）。
@@ -839,7 +849,7 @@ func demoPlanSide(notes []chart.MNote, cv []demoConvNote, order []int, version i
 				foldLane = -bounces
 			}
 		}
-		out[gi] = demoPlan{x0: x0, x1: x1, foldLane: foldLane, top: top}
+		out[gi] = demoPlan{x0: x0, x1: x1, foldLane: foldLane, top: top, vert: vert}
 	}
 }
 
@@ -1027,7 +1037,7 @@ func (a *App) buildDemo() *demoState {
 				tr := newDemoTraj(x0, x1, lane, top, hit-fly, hit)
 				hx := demoClamp(x1, tr.c, 1-tr.c)
 				d.notes = append(d.notes, demoObj{
-					kind: demoObjLong, side: side, top: top, sim: n.IsSim(), asset: asset, size: size,
+					kind: demoObjLong, side: side, top: top, vert: plan.vert, sim: n.IsSim(), asset: asset, size: size,
 					head: tr, hitT: hit, endT: hit + longMs, longMs: longMs, hx: hx, hy: tr.yEnd,
 				})
 				d.hits = append(d.hits, demoHitEv{t: hit, x: hx, y: tr.yEnd, side: side, gold: top})
@@ -1048,7 +1058,7 @@ func (a *App) buildDemo() *demoState {
 					last = tk
 				}
 				d.notes = append(d.notes, demoObj{
-					kind: demoObjSlide, side: side, sim: n.IsSim(), asset: asset, size: size,
+					kind: demoObjSlide, side: side, vert: true, sim: n.IsSim(), asset: asset, size: size,
 					head: tr, hitT: hit, endT: last, nodes: nodes, hx: hx, hy: 1.0,
 				})
 				for k, nd := range nodes {
@@ -1058,12 +1068,31 @@ func (a *App) buildDemo() *demoState {
 				tr := newDemoTraj(x0, x1, lane, top, hit-fly, hit)
 				hx := demoClamp(x1, tr.c, 1-tr.c)
 				d.notes = append(d.notes, demoObj{
-					kind: demoObjNote, side: side, top: top, sim: n.IsSim(), asset: asset, size: size,
+					kind: demoObjNote, side: side, top: top, vert: plan.vert, sim: n.IsSim(), asset: asset, size: size,
 					head: tr, hitT: hit, endT: hit, hx: hx, hy: tr.yEnd,
 				})
 				d.hits = append(d.hits, demoHitEv{t: hit, x: hx, y: tr.yEnd, side: side, gold: top})
 			}
 		}
+	}
+
+	// v2.3：给每个音符生成按住环的随机角/变体（.so a6adc/a6ae0：角度 = 随机整数 × 2π/3,000,000，
+	// 变体 = 0..4）。用确定性的 splitmix64 由序号/命中时间/侧/类型派生，不消耗布局 rng，不改变既有轨位。
+	for i := range d.notes {
+		o := &d.notes[i]
+		seed := uint64(uint32(int64(o.hitT)*1000))<<1 ^ uint64(i+1)*0x9e3779b97f4a7c15
+		sideBit := uint64(0)
+		if o.side == chart.SideBlue {
+			sideBit = 1
+		}
+		seed ^= sideBit << 41
+		seed ^= uint64(int(o.kind)+1) << 47
+		if o.top {
+			seed ^= 1 << 53
+		}
+		z := demoRingRand(seed)
+		o.ringAng = float64(z>>11) / float64(uint64(1)<<53) * 2 * math.Pi
+		o.ringVar = uint32((demoRingRand(z) >> 33) % 5)
 	}
 
 	sort.SliceStable(d.hits, func(i, j int) bool { return d.hits[i].t < d.hits[j].t })
@@ -1092,7 +1121,210 @@ func (a *App) buildDemo() *demoState {
 	}
 	d.noteCount = len(d.hits)
 	d.now = d.startMS
+	// v2.6：判定线 glowStrength 的拍脉冲需要 BPM 事件表（.so buildSceneSnapshot a60d0–a6168）。
+	if len(st.BPMEvents) > 0 {
+		d.bpms = append([]chart.BpmEvent(nil), st.BPMEvents...)
+		sort.SliceStable(d.bpms, func(i, j int) bool { return d.bpms[i].Time < d.bpms[j].Time })
+	}
 	return d
+}
+
+// demoBeatPulseAt 复刻 .so buildSceneSnapshot a60d0–a6168 的节拍脉冲：
+// beat = 段起点拍 + Δt·bpm/60；脉冲 = 0.3 + 0.7·(1 − frac(beat))。拍点处为 1，线性衰减到拍尾 0.3。
+func demoBeatPulseAt(bpms []chart.BpmEvent, nowMS float64) float64 {
+	bpm := 150.0
+	beat := 0.0
+	t0 := 0.0
+	for _, e := range bpms {
+		if !(e.Bpm > 0) || math.IsNaN(e.Time) || math.IsNaN(e.Bpm) || e.Time < t0 {
+			continue
+		}
+		if e.Time > nowMS {
+			break
+		}
+		beat += (e.Time - t0) * bpm / 60000.0
+		t0 = e.Time
+		bpm = e.Bpm
+	}
+	beat += (nowMS - t0) * bpm / 60000.0
+	frac := beat - math.Floor(beat)
+	if frac < 0 {
+		frac += 1
+	}
+	return 0.3 + 0.7*(1-frac)
+}
+
+// demoJudgmentRow 是 shader_2 judgmentLine(5) 的单行输出（y 已除以 max(0.75, r)）：
+//
+//	beam = exp(-y²·0.75); glow = exp(-y·0.37)·0.36; band = (y−12)·0.59;
+//	reflection = exp(-band²)·0.24; alpha = min(1, beam + (glow+reflection)·glowStrength);
+//	laser = mix(rim, core, exp(-y²·4))；core = (0.92,0.98,1)。
+func demoJudgmentRow(rimR, rimG, rimB, y, glow float64) (r, g, b, a float64) {
+	yy := math.Abs(y)
+	beam := math.Exp(-yy * yy * 0.75)
+	gl := math.Exp(-yy*0.37) * 0.36
+	band := (yy - 12.0) * 0.59
+	refl := math.Exp(-band*band) * 0.24
+	a = math.Min(1, beam+(gl+refl)*glow)
+	mix := math.Exp(-yy * yy * 4.0)
+	r = rimR*(1-mix) + 0.92*mix
+	g = rimG*(1-mix) + 0.98*mix
+	b = rimB*(1-mix) + 1.0*mix
+	return
+}
+
+var demoJudgmentYs = []float64{
+	0, 0.2, 0.4, 0.65, 0.9, 1.15, 1.4, 1.7, 2.0, 2.4, 2.9, 3.5, 4.2, 5.0, 6.0,
+	7.0, 8.0, 9.0, 9.8, 10.5, 11.0, 11.5, 12.0, 12.5, 13.0, 13.6, 14.4, 15.5, 16.7, 18.0,
+}
+
+// demoJudgmentStops 生成覆盖 y∈[−18,18] 的对称纵向渐变停靠点（位置 0 顶 → 1 底，中心 0.5 为判定线）。
+func demoJudgmentStops(rimR, rimG, rimB, glow float64) []render.Stop {
+	const yMax = 18.0
+	ys := demoJudgmentYs
+	n := len(ys)
+	out := make([]render.Stop, 0, n*2-1)
+	for i := n - 1; i >= 0; i-- {
+		y := ys[i]
+		r, g, b, a := demoJudgmentRow(rimR, rimG, rimB, y, glow)
+		out = append(out, render.Stop{Pos: float32((-y + yMax) / (2 * yMax)), Color: render.Color{R: float32(r), G: float32(g), B: float32(b), A: float32(a)}})
+	}
+	for i := 1; i < n; i++ {
+		y := ys[i]
+		r, g, b, a := demoJudgmentRow(rimR, rimG, rimB, y, glow)
+		out = append(out, render.Stop{Pos: float32((y + yMax) / (2 * yMax)), Color: render.Color{R: float32(r), G: float32(g), B: float32(b), A: float32(a)}})
+	}
+	return out
+}
+
+// demoRingRand 是 splitmix64 的一次混合，用于给按住环派生稳定的随机角/变体。
+func demoRingRand(seed uint64) uint64 {
+	z := seed + 0x9e3779b97f4a7c15
+	z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
+	z = (z ^ (z >> 27)) * 0x94d049bb133111eb
+	return z ^ (z >> 31)
+}
+
+// demoSlideXAt 返回 slide 头部命中后（hitT..endT）在判定线上沿节点路径滑行的当前 x（court 坐标）。
+// 节点即 demoNode{x = 主轨 x, t = 命中时刻}，两节点之间线性插值；结束时停在末节点。
+func demoSlideXAt(o *demoObj, t float64) (float64, bool) {
+	if o == nil || len(o.nodes) == 0 || t < o.nodes[0].t {
+		return 0, false
+	}
+	last := len(o.nodes) - 1
+	if t >= o.nodes[last].t {
+		return o.nodes[last].x, true
+	}
+	for k := 0; k < last; k++ {
+		a, b := o.nodes[k], o.nodes[k+1]
+		if t >= a.t && t < b.t {
+			if b.t <= a.t {
+				return b.x, true
+			}
+			u := (t - a.t) / (b.t - a.t)
+			return a.x + (b.x-a.x)*u, true
+		}
+	}
+	return 0, false
+}
+
+// demoWallBounce 是一次折返撞墙（FoldedFlight 展开坐标 u 穿过整数 n 的时刻）。
+type demoWallBounce struct {
+	t, x, y float64 // 谱面时间 ms、撞墙点 court 坐标
+}
+
+// demoWallBounces 复刻 buildSceneSnapshot a7bdc 的 FoldedFlight::recentWallBounces：
+// 轨迹展开坐标 u(k)=u0+(u1−u0)k 穿过整数 n 时撞墙，x = n 偶数? C : 1−C，
+// y 随 k 线性插值；时间 = start + (hit−start)·k。最多 8 个（span<WallBounce, 8>）。
+func demoWallBounces(tr demoTraj) []demoWallBounce {
+	d := tr.u1 - tr.u0
+	if math.Abs(d) < 1e-12 || tr.hit <= tr.start {
+		return nil
+	}
+	lo, hi := tr.u0, tr.u1
+	if lo > hi {
+		lo, hi = hi, lo
+	}
+	out := make([]demoWallBounce, 0, 4)
+	for n := math.Floor(lo) + 1; n < hi-1e-9; n++ {
+		if n <= lo+1e-9 {
+			continue
+		}
+		kk := (n - tr.u0) / d
+		if kk <= 1e-9 || kk >= 1-1e-9 {
+			continue
+		}
+		x := tr.c
+		if int64(math.Round(n))&1 != 0 {
+			x = 1 - tr.c
+		}
+		y := demoYStart + (tr.yEnd-demoYStart)*kk
+		bt := tr.start + (tr.hit-tr.start)*kk
+		out = append(out, demoWallBounce{t: bt, x: x, y: y})
+		if len(out) >= 8 {
+			break
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].t < out[j].t })
+	if len(out) > 8 {
+		out = out[len(out)-8:]
+	}
+	return out
+}
+
+// demoNoteBornAnim 复刻 wallSpark(12, variant0) 的 220ms 出生光球包络（a7098–a719c）：
+// frac = age/220000；半径系数 grow = min(0.4·frac+0.45, 0.85)（frac==1 时取 0.85），
+// 透明度 alpha = (1−frac)·0.42；实际半径 = grow·curve，直径 = 2·半径。
+func demoNoteBornAnim(ageMS float64) (grow, alpha float64) {
+	frac := demoClamp01(ageMS / 220.0)
+	if frac >= 1 {
+		grow = 0.85
+	} else {
+		grow = 0.4*frac + 0.45
+		if grow > 0.85 {
+			grow = 0.85
+		}
+	}
+	alpha = (1 - frac) * 0.42
+	return grow, alpha
+}
+
+// demoWallSparkAnim 复刻 wallSpark(12, variant1) 的 130ms 撞墙星芒包络（a7c00–a7cc4）：
+// frac = age/130000；court 半径 = 0.052 − 0.028·frac（0.023e78 / 0.23ee8），
+// 透明度 alpha = 1−frac（coreColor.a = palette.a·(1−frac)·globalAlpha）。
+func demoWallSparkAnim(ageMS float64) (radiusCourt, alpha float64) {
+	frac := demoClamp01(ageMS / 130.0)
+	return 0.052 - 0.028*frac, 1 - frac
+}
+
+// demoSlideTailDeg 返回 slide 尾端 longCapBracket(15 variant1) / longTailFlare(35)
+// 的屏幕旋转角：末段切线角 atan2(dy,dx) − π/2（a8c60–a8c74，.rodata 0x23d88 = −π/2）。
+// 直接取屏幕坐标切线，2P 180° 翻转由 v.pt 自动带出。
+func demoSlideTailDeg(L demoLayout, o *demoObj) float32 {
+	if o == nil || len(o.nodes) < 2 {
+		return 0
+	}
+	n := len(o.nodes)
+	a, b := o.nodes[n-2], o.nodes[n-1]
+	v := L.view(o.side)
+	x0, y0 := v.pt(a.x, 1.0)
+	x1, y1 := v.pt(b.x, 1.0)
+	dx, dy := float64(x1-x0), float64(y1-y0)
+	if math.Hypot(dx, dy) < 1e-7 {
+		return 0
+	}
+	return float32((math.Atan2(dy, dx) - math.Pi/2) * 180 / math.Pi)
+}
+
+// demoFlickerOn 复刻 buildSceneSnapshot a684c–a6930 的闪烁位 [sp+0x2c4]：
+// 时间单位为微秒，(nowUS mod 66667) < 33333 → 约 15Hz、亮 33.333ms / 灭 33.334ms。
+func demoFlickerOn(nowMS float64) bool {
+	us := int64(math.Floor(nowMS * 1000))
+	m := us % 66667
+	if m < 0 {
+		m += 66667
+	}
+	return m < 33333
 }
 
 // ── 进入 / 退出 / 重播 / 暂停 ──────────────────────────────────────────────
@@ -1125,7 +1357,8 @@ func (a *App) enterDemo() {
 			a.engine.Pause()
 		}
 		a.State.Playing = false
-		// 演示从 1.0x 起步（右侧控件可调 1.0–3.0）；其余（音量 / 延迟 / 谱面 offset / 打击音开关）沿用用户设置
+		// 演示从 1.0x 起步（右侧控件可调 1.0–3.0）；其余（音量 / 延迟 / 打击音开关）沿用用户设置。
+		// 音频提前量固定 1500ms；谱面 offset 只是编辑器音符区域起点的布局参数，不影响音频与游戏场地。
 		a.pushSettingsToEngine()
 		a.engine.SetRate(1.0) // 演示固定 1.0x 歌曲速度；右侧速度只作用于音符飞行速度
 		a.engine.SetNotes(a.currentNotes())
@@ -1278,6 +1511,8 @@ func (a *App) toggleDemoPause() {
 			a.engine.Pause()
 		}
 		d.phase = demoPaused
+		// 暂停时清空命中特效，避免暂停遮罩下半透明的爆炸/JUST 永久冻在屏幕上。
+		d.fx = d.fx[:0]
 	case demoPaused:
 		d.phase = demoPlaying
 		d.lastTick = time.Now()
@@ -1421,6 +1656,10 @@ func (a *App) demoTick() bool {
 			}
 		}
 		a.demoAdvanceHits()
+		if d.phase == demoFinished {
+			// 演奏完成时 animT 停止，最后一批命中特效若不主动清掉会永远留在完成画面。
+			d.fx = d.fx[:0]
+		}
 	}
 	return true
 }
@@ -1588,16 +1827,16 @@ func (a *App) demoMouseDown(x, y float32) {
 // ── 演示布局 ────────────────────────────────────────────────────────────────
 
 type demoLayout struct {
-	w, h      float32
-	padX      float32
-	topH      float32
-	areaTop   float32 // 场地可用区上沿（顶栏下方）
-	areaBot   float32 // 场地可用区下沿（进度条上方）
-	twoPlayer bool
-	courtR    demoCourtView // 1P 红：正向场
-	courtB    demoCourtView // 2P 蓝：与 1P 同一块全屏场地；双人时 flipped=true（(1−x,1−y) 旋转 180°）
-	progY     float32
-	hintY     float32
+	w, h       float32
+	padX       float32
+	topH       float32
+	areaTop    float32 // 场地可用区上沿（顶栏下方）
+	areaBot    float32 // 场地可用区下沿（进度条上方）
+	twoPlayer  bool
+	courtR     demoCourtView // 1P 红：正向场
+	courtB     demoCourtView // 2P 蓝：与 1P 同一块全屏场地；双人时 flipped=true（(1−x,1−y) 旋转 180°）
+	progY      float32
+	hintY      float32
 	pauseBtn   uiRect
 	exitBtn    uiRect
 	replayBtn  uiRect
@@ -1738,14 +1977,9 @@ func (a *App) drawDemo(c *canvas) {
 	}
 	L := demoLayoutAt(c, d.two)
 
-	// 1. 背景
-	c.r.FillRect(rect(0, 0, c.w, c.h), render.Hex(0x05070c))
-	bx, by := c.w/2, L.areaTop+(L.areaBot-L.areaTop)*0.25
-	c.r.FillRadialGradient(rect(0, 0, c.w, c.h), bx, by, bx, by, c.w*0.72, c.h*0.85,
-		render.Stop{Pos: 0, Color: render.Hex(0x142033)},
-		render.Stop{Pos: 0.55, Color: render.Hex(0x121a28)},
-		render.Stop{Pos: 1, Color: render.Hex(0x05070c)},
-	)
+	// 1. 背景：shader_3 framePass（场地外侧 chrome）——classic theme=0 垂直渐变
+	//    top(16,25,38)→bottom(11,17,26)、对角斜纹、贴场地外框的 edge 光晕 + 描边。
+	a.drawDemoFrame(c, L)
 
 	// 2. 场地（.so：全场只有一块 Viewport）——单人：一块正向场；双人：红蓝共用同一块全屏场地，
 	//    2P 蓝方把整块场地按 (1−x, 1−y) 旋转 180° 叠画在同一 box 上（底只铺一次）。
@@ -1760,6 +1994,11 @@ func (a *App) drawDemo(c *canvas) {
 			a.drawDemoCourt(c, L, chart.SideRed, true)
 		}
 	}
+	// 2.2 场地四段侧轨线（.so buildSceneSnapshot a618c–a6388：左/右 x=0/1，
+	// 上半 y 0→0.5 蓝、下半 y 0.5→1 红，generic SDF type=2 胶囊线）。
+	a.drawDemoCourtRails(c, L)
+	// 2.4 判定线（.so 元素 5，a63a4–a64d8）：红 y=1 / 蓝 y=0，glowStrength 按拍脉冲。
+	a.drawDemoJudgmentLines(c, L)
 
 	// 3. 音符 / 命中特效
 	a.drawDemoObjects(c, L)
@@ -1780,6 +2019,190 @@ func (a *App) drawDemo(c *canvas) {
 
 	// 7. 右侧操作面板（难度 / 速度 / 重新开始）——压在完成卡片遮罩之上，任何阶段都可见可点
 	a.drawDemoPanel(c, L)
+}
+
+func demoSmoothstep(e0, e1, x float32) float32 {
+	if e0 == e1 {
+		if x < e0 {
+			return 0
+		}
+		return 1
+	}
+	t := (x - e0) / (e1 - e0)
+	if t < 0 {
+		return 0
+	}
+	if t > 1 {
+		return 1
+	}
+	return t * t * (3 - 2*t)
+}
+
+// demoFrameRingAlpha 是 shader_3 framePass 场地外侧 halo+line 的混合系数（classic theme=0）：
+//
+//	distanceToCourt = d（像素，场地外沿距离）
+//	glow = 0.21·exp(−d / max(1, 10·stageScale))
+//	width = max(0.7, 1.8·stageScale)
+//	line = 1 − smoothstep(width−0.5, width+0.5, d)
+//	alpha = glow + 0.68·line   （shader 中 mix(ink, edge, glow + 0.68·line)）
+func demoFrameRingAlpha(d, stageScale float32) float32 {
+	if d < 0 {
+		d = 0
+	}
+	if stageScale <= 0 {
+		stageScale = 1
+	}
+	den := 10 * stageScale
+	if den < 1 {
+		den = 1
+	}
+	glow := 0.21 * float32(math.Exp(-float64(d/den)))
+	width := 1.8 * stageScale
+	if width < 0.7 {
+		width = 0.7
+	}
+	line := 1 - demoSmoothstep(width-0.5, width+0.5, d)
+	a := glow + 0.68*line
+	if a > 1 {
+		a = 1
+	}
+	return a
+}
+
+// demoFramePixel 返回 shader_3 framePass（classic theme=0）在逻辑坐标 (lx,ly) 的最终 RGB（0..1）。
+// 场地矩形内部会被 drawDemoCourt 覆盖，这里同样按 framePass 公式算（d=0），保证角落/边框连续。
+func demoFramePixel(lx, ly, w, h float64, box render.Rect, stageScale float64) (float64, float64, float64) {
+	if stageScale <= 0 {
+		stageScale = 1
+	}
+	t := ly / h
+	if t < 0 {
+		t = 0
+	} else if t > 1 {
+		t = 1
+	}
+	// theme=0: top=(16,25,38), bottom=(11,17,26), edge=(136,188,235)
+	ir := (16.0 + (11.0-16.0)*t) / 255
+	ig := (25.0 + (17.0-25.0)*t) / 255
+	ib := (38.0 + (26.0-38.0)*t) / 255
+	er, eg, eb := 136.0/255, 188.0/255, 235.0/255
+
+	period := 18.0 * stageScale
+	if period < 8 {
+		period = 8
+	}
+	f := (lx + ly) / period
+	f -= math.Floor(f)
+	stripe := demoSmoothstepF(0.79, 0.97, f)
+	inkR := ir + 0.025*stripe*er
+	inkG := ig + 0.025*stripe*eg
+	inkB := ib + 0.025*stripe*eb
+
+	// distanceToCourt：到场地矩形的欧氏距离（场地外 >0，场地内 =0）。
+	var dx, dy float64
+	if lx < float64(box.L) {
+		dx = float64(box.L) - lx
+	} else if lx > float64(box.R) {
+		dx = lx - float64(box.R)
+	}
+	if ly < float64(box.T) {
+		dy = float64(box.T) - ly
+	} else if ly > float64(box.B) {
+		dy = ly - float64(box.B)
+	}
+	d := math.Hypot(dx, dy)
+	den := 10.0 * stageScale
+	if den < 1 {
+		den = 1
+	}
+	glow := 0.21 * math.Exp(-d/den)
+	width := 1.8 * stageScale
+	if width < 0.7 {
+		width = 0.7
+	}
+	line := 1.0 - demoSmoothstepF(width-0.5, width+0.5, d)
+	a := glow + 0.68*line
+	if a > 1 {
+		a = 1
+	}
+	if a < 0 {
+		a = 0
+	}
+	return inkR + (er-inkR)*a, inkG + (eg-inkG)*a, inkB + (eb-inkB)*a
+}
+
+func demoSmoothstepF(e0, e1, x float64) float64 {
+	if e0 == e1 {
+		if x < e0 {
+			return 0
+		}
+		return 1
+	}
+	t := (x - e0) / (e1 - e0)
+	if t < 0 {
+		return 0
+	}
+	if t > 1 {
+		return 1
+	}
+	return t * t * (3 - 2*t)
+}
+
+// drawDemoFrame 画 shader_3 framePass：场地外侧的全屏背景、对角斜纹与贴场地的 edge 光晕/描边。
+// 整张背景按物理像素烘焙成一张位图并缓存，每帧只 DrawImage 一次——
+// 逐帧画数百条 D2D 斜线会拖垮帧率（dt 被钳成 16ms 后谱面变慢、命中特效看起来永远不消失）。
+func (a *App) drawDemoFrame(c *canvas, L demoLayout) {
+	if c == nil || c.r == nil {
+		return
+	}
+	w, h := c.w, c.h
+	if w <= 0 || h <= 0 {
+		return
+	}
+	sc := c.scale
+	if sc <= 0 {
+		sc = 1
+	}
+	W := int(math.Round(float64(w * sc)))
+	H := int(math.Round(float64(h * sc)))
+	if W < 1 || H < 1 {
+		return
+	}
+	if W > 8192 {
+		W = 8192
+	}
+	if H > 8192 {
+		H = 8192
+	}
+	stage := float64(L.courtR.unit)
+	if stage <= 0 {
+		stage = 1
+	}
+	v := L.courtR
+	box := render.Rect{L: v.boxL, T: v.boxT, R: v.boxR, B: v.boxB}
+	key := fmt.Sprintf("demo/framebg/%dx%d/%d/%d/%d/%d/%d", W, H,
+		int(math.Round(float64(box.L)*2)), int(math.Round(float64(box.T)*2)),
+		int(math.Round(float64(box.R)*2)), int(math.Round(float64(box.B)*2)),
+		int(math.Round(stage*1000)))
+	if !c.r.HasImage(key) {
+		pix := make([]byte, W*H*4)
+		inv := 1 / sc
+		for iy := 0; iy < H; iy++ {
+			ly := (float64(iy) + 0.5) * float64(inv)
+			row := iy * W * 4
+			for ix := 0; ix < W; ix++ {
+				lx := (float64(ix) + 0.5) * float64(inv)
+				r, g, b := demoFramePixel(lx, ly, float64(w), float64(h), box, stage)
+				o := row + ix*4
+				pix[o+0] = uint8(demoClamp01(r)*255 + 0.5)
+				pix[o+1] = uint8(demoClamp01(g)*255 + 0.5)
+				pix[o+2] = uint8(demoClamp01(b)*255 + 0.5)
+				pix[o+3] = 255
+			}
+		}
+		c.r.PutImage(key, W, H, pix)
+	}
+	c.r.DrawImage(key, rect(0, 0, w, h))
 }
 
 // drawDemoCourt 画单侧场地（全部按 Viewport 的 court 坐标）：视口 box、7 条主轨、3 条 TOP 轨、
@@ -1811,6 +2234,15 @@ func (a *App) drawDemoCourt(c *canvas, L demoLayout, side chart.Side, withBg boo
 					R: box.L + (bw+dw)/2, B: box.T + (bh+dh)/2,
 				})
 				c.r.FillRect(box, rgba(0, 0, 0, 0.35))
+				// shader_3 内边框（classic theme=0）：edge=(136,188,235)/255，
+				// line = 1 − smoothstep(0.35, 1.5, min(inset.x, inset.y))，mix(ink, edge, line×0.72)。
+				// 用 1 物理像素（c.bw）内描边近似 0.35→1.5px 的过渡带。
+				ew := c.bw
+				ec := rgba(136, 188, 235, 0.72)
+				c.r.FillRect(render.Rect{L: box.L, T: box.T, R: box.R, B: box.T + ew}, ec)
+				c.r.FillRect(render.Rect{L: box.L, T: box.B - ew, R: box.R, B: box.B}, ec)
+				c.r.FillRect(render.Rect{L: box.L, T: box.T + ew, R: box.L + ew, B: box.B - ew}, ec)
+				c.r.FillRect(render.Rect{L: box.R - ew, T: box.T + ew, R: box.R, B: box.B - ew}, ec)
 			}
 		} else {
 			c.r.FillRoundedGradient(box, 14, 14, v.boxL, box.T, v.boxL, box.B,
@@ -1885,6 +2317,10 @@ func (a *App) drawDemoCourt(c *canvas, L demoLayout, side chart.Side, withBg boo
 			}
 		}
 	}
+	if pocketDrawn && c.r != nil {
+		// shader_2 topPocket 输出 vec4(rgb, 0)：GL 混合下是纯加法发光（PS 线性减淡）。
+		c.r.SetAdditive(true)
+	}
 	for i := 0; i < len(demoTopX); i++ {
 		px, py := v.pt(demoTopX[i], demoYEndTop)
 		if pocketDrawn {
@@ -1904,12 +2340,12 @@ func (a *App) drawDemoCourt(c *canvas, L demoLayout, side chart.Side, withBg boo
 		c.circle(px, py, psz*0.5-c.bw*1.5, render.Hex(0x0b1220))
 		c.fill(px-psz*0.44, py-c.bw*1.5, psz*0.88, c.bw*3, accent)
 	}
+	if pocketDrawn && c.r != nil {
+		c.r.SetAdditive(false)
+	}
 
-	// 主判定线（court.y = 1，发光）
-	jy := v.lineY(1)
-	c.r.FillRect(render.Rect{L: v.boxL, T: jy - 10, R: v.boxR, B: jy + 6}, rgba(accent.R*255, accent.G*255, accent.B*255, 0.10))
-	c.r.FillRect(render.Rect{L: v.boxL, T: jy - 4.5, R: v.boxR, B: jy + 4.5}, rgba(accent.R*255, accent.G*255, accent.B*255, 0.55))
-	c.r.FillRect(render.Rect{L: v.boxL, T: jy - 1.5, R: v.boxR, B: jy + 1.5}, rgba(255, 255, 255, 0.92))
+	// □ 主判定线已移到 drawDemoJudgmentLines（按 .so buildSceneSnapshot 元素 5 的
+	// 世界坐标统一画：红 y=1 / 蓝 y=0，add 1P 也能看到顶部蓝线）。
 
 	c.r.PopClip()
 
@@ -1924,13 +2360,85 @@ func (a *App) drawDemoCourt(c *canvas, L demoLayout, side chart.Side, withBg boo
 	c.textLeft(label, v.boxL+26, ly, 18, st)
 }
 
+// drawDemoCourtRails 画 .so buildSceneSnapshot a618c–a6388 的四段场地侧轨线（generic SDF type=2）。
+// 位置：court.x=0/1 两边缘；court.y 0→0.5 蓝（primary 0x23870 / secondary 0x23300），
+// 0.5→1 红（primary 0x23880 / secondary 0x239a0）；半径 = viewport.unit×0.96（rodata 0x23d20），
+// glowStrength=0.18（0x3e3851ec）。shader 边缘混合 rim×0.82；细线整体以 rim 为主。
+func (a *App) drawDemoCourtRails(c *canvas, L demoLayout) {
+	v := L.courtR
+	if c == nil || c.r == nil || !v.valid() {
+		return
+	}
+	r := float32(0.96 * v.unit)
+	if r < 0.35 {
+		return
+	}
+	xL, xR := v.xAt(0), v.xAt(1)
+	y0, ym, y1 := v.lineY(0), v.lineY(0.5), v.lineY(1)
+	drawSeg := func(x, ya, yb float32, core, rim [3]float64) {
+		// paint = mix(core, rim, 0.82·smoothstep)；r≈1px 细线整条落在 rim 区，取 0.75 近似。
+		pr := core[0]*0.25 + rim[0]*0.75
+		pg := core[1]*0.25 + rim[1]*0.75
+		pb := core[2]*0.25 + rim[2]*0.75
+		// halo = rim.a·glowStrength·0.28·exp(-d/max(1,0.16r))：外晕 2px 近似。
+		haloA := 0.18 * 0.28
+		c.r.DrawLine(x, ya, x, yb, rgba(float32(rim[0]*255), float32(rim[1]*255), float32(rim[2]*255), float32(haloA)), 2*(r+2), render.CapRound, render.DashSolid)
+		c.r.DrawLine(x, ya, x, yb, rgba(float32(pr*255), float32(pg*255), float32(pb*255), 0.96), 2*r, render.CapRound, render.DashSolid)
+	}
+	blueCore := [3]float64{0.0784314, 0.784314, 1.0}
+	blueRim := [3]float64{0.2, 0.42, 1.0}
+	redCore := [3]float64{1.0, 0.184314, 0.556863}
+	redRim := [3]float64{0.55, 0.35, 1.0}
+	drawSeg(xL, y0, ym, blueCore, blueRim)
+	drawSeg(xR, y0, ym, blueCore, blueRim)
+	drawSeg(xL, ym, y1, redCore, redRim)
+	drawSeg(xR, ym, y1, redCore, redRim)
+}
+
+// drawDemoJudgmentLines 画 .so 元素 5（buildSceneSnapshot a63a4–a64d8）两条判定线：
+// 蓝方 court.y=0（rim=(0.0784,0.7843,1)）、红方 court.y=1（rim=(1,0.1843,0.5569)），
+// core=(0.92,0.98,1)；半径 = viewport.unit×2.24（rodata 0x23fb0），glowStrength = 0.8×拍脉冲
+// （a63d0 s15=d11×0.8，a63a4 d8=2.24）。片元公式见 demoJudgmentRow。
+func (a *App) drawDemoJudgmentLines(c *canvas, L demoLayout) {
+	v := L.courtR
+	if c == nil || c.r == nil || !v.valid() {
+		return
+	}
+	r := float32(2.24 * v.unit)
+	rEff := r
+	if rEff < 0.75 {
+		rEff = 0.75
+	}
+	// vertex padding.y = max(radius×17,3)+2 → 四边半高 = r + padding.y = 18r+2。
+	half := 18*rEff + 2
+	glow := 0.8
+	if a.demo != nil {
+		glow = 0.8 * demoBeatPulseAt(a.demo.bpms, a.demo.now)
+	}
+	c.r.PushClip(render.Rect{L: v.boxL, T: v.boxT, R: v.boxR, B: v.boxB})
+	drawLine := func(jy float32, rimR, rimG, rimB float64) {
+		if jy+half < v.boxT || jy-half > v.boxB {
+			return
+		}
+		stops := demoJudgmentStops(rimR, rimG, rimB, glow)
+		c.r.FillLinearGradient(render.Rect{L: v.boxL, T: jy - half, R: v.boxR, B: jy + half},
+			0, jy-half, 0, jy+half, stops...)
+	}
+	drawLine(v.lineY(0), 0.0784314, 0.784314, 1.0) // 蓝：court.y=0（2P 翻转后与 top 蓝线同位）
+	drawLine(v.lineY(1), 1.0, 0.184314, 0.556863)  // 红：court.y=1
+	c.r.PopClip()
+}
+
 // drawDemoObjects 画当前时刻的所有演示音符（slide 光带 → 长按连续光带 → 飞行音符 → 长按保持头）。
 func (a *App) drawDemoObjects(c *canvas, L demoLayout) {
 	d := a.demo
 	t := d.now
 	c.r.PushClip(render.Rect{L: 0, T: L.areaTop - 2, R: c.w, B: L.areaBot + 2})
 
-	// 1. slide 光带与节点光球（都在主判定线 court.y = 1 上）
+	// 1. slide 光带与节点光球（都在主判定线 court.y = 1 上；shader 输出 alpha=0 → 加法发光）
+	if c.r != nil {
+		c.r.SetAdditive(true)
+	}
 	for i := range d.notes {
 		o := &d.notes[i]
 		if o.kind != demoObjSlide || len(o.nodes) < 2 || t < o.head.start {
@@ -1992,6 +2500,16 @@ func (a *App) drawDemoObjects(c *canvas, L demoLayout) {
 			c.circle(nx, ny, nr*0.55, render.Color{R: 1, G: 1, B: 1, A: app})
 		}
 	}
+	if c.r != nil {
+		c.r.SetAdditive(false)
+	}
+
+	// 1.2 slide 尾端：longCapBracket(15 variant1) 彩虹弧帽 + 15Hz 闪烁 longTailFlare(35)
+	// （buildSceneSnapshot a8c18–a8d44：末段可见时在尾端点发 15；[sp+0x3c] 且 [sp+0x2c4] 亮时再发 35）。
+	a.drawDemoSlideTails(c, L, t)
+
+	// 1.5 无链组连线：.so v1.2.0 buildSceneSnapshot 的 26 处场景发射里没有任何 chainBeam(6)，
+	// shader_2 仅保留分支；链组只参与 y0.a 随机轨布局，不再绘制音符间连线。
 
 	// 2. 长按：头—尾连续光带（沿折返轨迹）+ 尾珠（未命中时也画，整条光带拖着头飞）
 	for i := range d.notes {
@@ -2001,6 +2519,9 @@ func (a *App) drawDemoObjects(c *canvas, L demoLayout) {
 		}
 	}
 
+	// 2.5 wallSpark(12)：起飞 220ms 的 NoteBorn 光球（variant0）与撞墙 130ms 的星芒（variant1）
+	a.drawDemoWallFx(c, L, t)
+
 	// 3. 飞行中的音符头
 	for i := range d.notes {
 		o := &d.notes[i]
@@ -2008,6 +2529,31 @@ func (a *App) drawDemoObjects(c *canvas, L demoLayout) {
 			continue
 		}
 		a.drawDemoFly(c, L, o)
+	}
+
+	// 3.5 slide 命中后的滑行段：头部（slideHead 24..26）+ slideSop(27) 箭头 +
+	// slideHoldRing(34) 按住环一起沿节点路径滑行（.so buildSceneSnapshot 对 kind==slide
+	// 且 state!=3 持续发这三个元素，位置取 LiveNote 当前滑行点）。
+	for i := range d.notes {
+		o := &d.notes[i]
+		if o.kind != demoObjSlide || len(o.nodes) < 2 || o.endT <= o.hitT {
+			continue
+		}
+		if t <= o.hitT || t > o.endT {
+			continue
+		}
+		x, ok := demoSlideXAt(o, t)
+		if !ok {
+			continue
+		}
+		v := L.view(o.side)
+		sx, sy := v.pt(x, 1.0)
+		sz := L.noteSize(o.side, o.size)
+		if !a.gmDrawNoteHead(c, o, sx, sy, sz, 1, 0) {
+			c.r.DrawImage(o.asset, rect(sx-sz/2, sy-sz/2, sz, sz))
+		}
+		a.gmDrawSlideSop(c, o, sx, sy, sz, 1)
+		a.gmDrawHoldRing(c, o, sx, sy, sz, 1, true)
 	}
 
 	// 4. 长按保持中：贴在判定点上的音符头（光带由 drawDemoHoldBeam 连着）
@@ -2022,40 +2568,85 @@ func (a *App) drawDemoObjects(c *canvas, L demoLayout) {
 	c.r.PopClip()
 }
 
-// drawDemoTrail 画飞行音符身后的一小段轨迹拖尾（沿 FoldedFlight 折返路径采样，越靠近音符越亮）。
-func (a *App) drawDemoTrail(c *canvas, L demoLayout, o *demoObj, t float64) {
-	k := o.head.kAt(t)
-	if k <= 0 {
+// drawDemoSlideTails 画 slide 尾端的彩虹弧帽（longCapBracket 15 variant1）与闪烁尾光
+// （longTailFlare 35）。尾端位置 = 最后一个节点 (x, 1.0)；末段切线角见 demoSlideTailDeg。
+func (a *App) drawDemoSlideTails(c *canvas, L demoLayout, t float64) {
+	d := a.demo
+	if d == nil || c.r == nil {
 		return
 	}
-	v := L.view(o.side)
-	r, g, b := demoRGB(o.side, o.top)
-	// 三段叠加：长而淡 → 短而亮，形成拖尾渐隐
-	passes := [3]struct {
-		span, alpha float64
-		width       float32
-	}{
-		{0.18, 0.07, 3.2},
-		{0.11, 0.14, 3.4},
-		{0.05, 0.26, 3.6},
+	for i := range d.notes {
+		o := &d.notes[i]
+		if o.kind != demoObjSlide || len(o.nodes) < 2 || t < o.head.start {
+			continue
+		}
+		fade := float32(1)
+		if t > o.endT {
+			fade = demoClamp01F(float32(1 - (t-o.endT)/400))
+		}
+		if fade <= 0 {
+			continue
+		}
+		v := L.view(o.side)
+		lastX := o.nodes[len(o.nodes)-1].x
+		sx, sy := v.pt(lastX, 1.0)
+		sz := L.noteSize(o.side, o.size)
+		deg := demoSlideTailDeg(L, o)
+		a.gmDrawSlideTail(c, o, sx, sy, sz, fade, deg, demoFlickerOn(t))
 	}
-	const n = 8
-	for _, ps := range passes {
-		p := c.r.NewPath()
-		for i := 0; i <= n; i++ {
-			kk := k - ps.span*(float64(n-i)/n)
-			if kk < 0 {
-				kk = 0
-			}
-			x, y := o.head.posAtK(kk)
-			sx, sy := v.pt(x, y)
-			if i == 0 {
-				p.MoveTo(sx, sy)
-			} else {
-				p.LineTo(sx, sy)
+}
+
+// drawDemoWallFx 画 wallSpark(12) 两种发射（buildSceneSnapshot a7098–a719c / a7cc4）：
+//   - variant0 NoteBorn 光球：起飞后 220ms 内，在轨迹起点 (x0, yStart)，半径 grow·curve、alpha (1−frac)·0.42；
+//   - variant1 撞墙星芒：每个折返撞墙点后 130ms 内，半径 0.052−0.028·frac、alpha 1−frac，
+//     朝向 ±90°（物理左半场 +90、右半场 −90；2P 翻场在屏幕坐标里取镜像后的左右）。
+//
+// 两者 shader 都输出 vec4(rgb*coreColor.a, 0) → 加法发光。
+func (a *App) drawDemoWallFx(c *canvas, L demoLayout, t float64) {
+	d := a.demo
+	if d == nil || c.r == nil {
+		return
+	}
+	for i := range d.notes {
+		o := &d.notes[i]
+		if t < o.head.start {
+			continue
+		}
+		v := L.view(o.side)
+		// NoteBorn 光球（wallSpark variant0）
+		if age := t - o.head.start; age <= 220 {
+			grow, alpha := demoNoteBornAnim(age)
+			if alpha > 0.001 {
+				diam := float32(2 * grow * o.head.c * float64(v.runX()))
+				x, y := o.head.posAtK(0)
+				sx, sy := v.pt(x, y)
+				a.gmDrawNoteBorn(c, o, sx, sy, diam, float32(alpha))
 			}
 		}
-		p.Stroke(rgba(r, g, b, float32(ps.alpha)), ps.width, render.CapRound, render.JoinRound, render.DashSolid)
+		// 撞墙星芒（wallSpark variant1）
+		blue := o.side == chart.SideBlue
+		for _, b := range demoWallBounces(o.head) {
+			age := t - b.t
+			if age < 0 || age > 130 {
+				continue
+			}
+			rad, alpha := demoWallSparkAnim(age)
+			if alpha <= 0.001 {
+				continue
+			}
+			sx, sy := v.pt(b.x, b.y)
+			// .so 先对 blue 做 (1−x,1−y) 镜像再按镜像后 x<0.5 选表：左半场 +π/2、右半场 −π/2。
+			physX := b.x
+			if blue {
+				physX = 1 - b.x
+			}
+			deg := float32(90)
+			if physX >= 0.5 {
+				deg = -90
+			}
+			diam := float32(2 * rad * float64(v.runX()))
+			a.gmDrawWallSpark(c, blue, sx, sy, diam, float32(alpha), deg)
+		}
 	}
 }
 
@@ -2067,22 +2658,35 @@ func (a *App) drawDemoFly(c *canvas, L demoLayout, o *demoObj) {
 	sx, sy := v.pt(x, y)
 	sz := L.noteSize(o.side, o.size)
 	r, g, b := demoRGB(o.side, o.top)
-
-	if o.kind != demoObjLong { // 长按的拖尾就是它的光带本身
-		a.drawDemoTrail(c, L, o, d.now)
+	ang := float32(0)
+	if o.kind == demoObjLong {
+		ang = demoLongCapDeg(L, o, o.head.kAt(d.now))
 	}
 
-	// 光晕
+	if c.r != nil {
+		c.r.SetAdditive(true)
+	}
+	// 音符自身不带拖尾（v2.5：去掉自制 drawDemoTrail；.so buildSceneSnapshot 不发射飞行拖尾元素）。
+	// 光晕（加法发光）
 	c.r.FillEllipseRadialGradient(sx, sy, sz*1.05, sz*1.05, sx, sy, sz*1.05,
 		render.Stop{Pos: 0, Color: rgba(r, g, b, 0.34)},
 		render.Stop{Pos: 0.55, Color: rgba(r, g, b, 0.14)},
 		render.Stop{Pos: 1, Color: rgba(r, g, b, 0)})
+	if c.r != nil {
+		c.r.SetAdditive(false)
+	}
 	// v2.0：优先用官方图集按 shader_2 烘焙的音符精灵（normalPuck/topPuck/slideHead*/长按帽）。
-	if !a.gmDrawNoteHead(c, o, sx, sy, sz, 1) {
+	if !a.gmDrawNoteHead(c, o, sx, sy, sz, 1, ang) {
 		c.r.DrawImage(o.asset, rect(sx-sz/2, sy-sz/2, sz, sz))
 	}
+	// .so buildSceneSnapshot：slideHead 飞行时同位置再发 slideSop(27) 光环（state!=3）。
+	if o.kind == demoObjSlide {
+		a.gmDrawSlideSop(c, o, sx, sy, sz, 1)
+	}
 	if o.sim {
-		c.drawSimRing(sx, sy, sz*1.72)
+		if !a.gmDrawSimBurst(c, o, sx, sy, sz, 1) {
+			c.drawSimRing(sx, sy, sz*1.72)
+		}
 	}
 }
 
@@ -2095,15 +2699,31 @@ func (a *App) drawDemoHold(c *canvas, L demoLayout, o *demoObj) {
 	sz := L.noteSize(o.side, o.size)
 	pulse := float32(1 + 0.05*math.Sin(d.animT*16))
 	hs := sz * pulse
+	if c.r != nil {
+		c.r.SetAdditive(true)
+	}
 	c.r.FillEllipseRadialGradient(sx, jy, hs*0.95, hs*0.95, sx, jy, hs*0.95,
 		render.Stop{Pos: 0, Color: rgba(r, g, b, 0.46)},
 		render.Stop{Pos: 1, Color: rgba(r, g, b, 0)})
-	if !a.gmDrawNoteHead(c, o, sx, jy, hs, 1) {
+	if c.r != nil {
+		c.r.SetAdditive(false)
+	}
+	ang := demoLongCapDeg(L, o, 1)
+	if !a.gmDrawNoteHead(c, o, sx, jy, hs, 1, ang) {
 		c.r.DrawImage(o.asset, rect(sx-hs/2, jy-hs/2, hs, hs))
 	}
 	if o.sim {
-		c.drawSimRing(sx, jy, hs*1.72)
+		if !a.gmDrawSimBurst(c, o, sx, jy, hs, 1) {
+			c.drawSimRing(sx, jy, hs*1.72)
+		}
 	}
+	// .so buildSceneSnapshot 长按辅助 a939c（a9928–a9a4c）：按住态（state==1）先按闪烁位
+	// 叠 longTailFlare(35)（a99c0，半径 = 音符半径 × 1.6129、角度同长按帽切线角），
+	// 再发 holdJudgmentRing(16)（a9a4c，半径 × 1.8125，随机角 + 随机变体 0..4）。
+	if d.now >= 0 && demoFlickerOn(d.now) {
+		a.gmDrawLongTailFlare(c, o, sx, jy, sz, 1, ang)
+	}
+	a.gmDrawHoldRing(c, o, sx, jy, sz, 1, false)
 }
 
 // demoPt 是 court 坐标里的一点。
@@ -2160,15 +2780,29 @@ func (a *App) drawDemoHoldBeam(c *canvas, L demoLayout, o *demoObj, t float64) {
 	n := len(pts) - 1
 	// v2.0：优先用 shader_2 ribbon() 官方贴图（longHoldBeam：条带 + 两端 116×54 dome；
 	// 长按从尾（A）到头（B），尾端帽在 A 外侧、头端帽在 B 外侧，折返多段时只在最外两端加帽）。
+	// v2.1：light beam / dome 在 shader 里输出 alpha=0 → 加法混合发光。
+	if c.r != nil {
+		c.r.SetAdditive(true)
+	}
 	gmBeam := false
 	if n > 0 && c.r != nil {
 		blue := o.side == chart.SideBlue
 		bw := sz * 1.20
+		beamEl := gameskin.LongHoldBeam
+		if o.vert {
+			// .so helper a97c0：LiveNote+0x7c!=0 用 verticalLongBeam(33)，
+			// 否则 longHoldBeam(7)；TOP 长按用 variant 1（topLong 金色条带/端帽）。
+			beamEl = gameskin.VerticalLongBeam
+		}
+		beamVar := uint32(0)
+		if o.top {
+			beamVar = 1
+		}
 		gmBeam = true
 		for j := 0; j < n; j++ {
 			ax, ay := v.pt(pts[j].x, pts[j].y)
 			bx, by := v.pt(pts[j+1].x, pts[j+1].y)
-			if !a.gmDrawRibbon(c, gameskin.LongHoldBeam, blue, 0, ax, ay, bx, by, bw, 1, j == 0, j == n-1) {
+			if !a.gmDrawRibbon(c, beamEl, blue, beamVar, ax, ay, bx, by, bw, 1, j == 0, j == n-1) {
 				gmBeam = false
 				break
 			}
@@ -2192,6 +2826,9 @@ func (a *App) drawDemoHoldBeam(c *canvas, L demoLayout, o *demoObj, t float64) {
 	c.r.FillEllipseRadialGradient(sx, sy, tsz*0.88, tsz*0.88, sx, sy, tsz*0.88,
 		render.Stop{Pos: 0, Color: rgba(r, g, b, 0.42)},
 		render.Stop{Pos: 1, Color: rgba(r, g, b, 0)})
+	if c.r != nil {
+		c.r.SetAdditive(false)
+	}
 	// v2.0：尾珠也用官方图集音符头（普通/上排），无皮肤时回落旧贴图。
 	tailDrawn := false
 	if c.r != nil {
@@ -2204,7 +2841,11 @@ func (a *App) drawDemoHoldBeam(c *canvas, L demoLayout, o *demoObj, t float64) {
 			blueTail := o.side == chart.SideBlue
 			if sp := sk.Puck(el, blueTail, bpx); sp != nil {
 				key := "puck/" + strconv.Itoa(int(el)) + "/" + strconv.Itoa(b2i(blueTail)) + "/" + strconv.Itoa(bpx)
-				tailDrawn = a.gmDraw(c, key, sp, rect(sx-tsz/2, sy-tsz/2, tsz, tsz), 1)
+				rot := float32(0)
+				if blueTail {
+					rot = 180 // .so 蓝方音符头实例 angle = π
+				}
+				tailDrawn = a.gmDrawSpriteRot(c, key, sp, sx, sy, tsz, tsz, 1, rot)
 			}
 		}
 	}
@@ -2216,6 +2857,9 @@ func (a *App) drawDemoHoldBeam(c *canvas, L demoLayout, o *demoObj, t float64) {
 // drawDemoFx 画命中特效：中心闪光 + 扩散圆环 + JUST 浮字。
 func (a *App) drawDemoFx(c *canvas, L demoLayout) {
 	d := a.demo
+	if d == nil || d.phase != demoPlaying {
+		return
+	}
 	for _, f := range d.fx {
 		age := d.animT - f.t0
 		if age < 0 || age >= demoFxLife {
@@ -2230,6 +2874,10 @@ func (a *App) drawDemoFx(c *canvas, L demoLayout) {
 
 		// v2.0：命中爆炸优先用 gm_red_classic / gm_blue_classic 的 12×6 帧图
 		// （shader_2 explosion()：frame = clamp(int(glowStrength·24),0,23)）。
+		// v2.1：explosion 输出 alpha=0 → 加法混合；回退矢量也走加法发光。
+		if c.r != nil {
+			c.r.SetAdditive(true)
+		}
 		gmFx := false
 		if c.r != nil {
 			if sk := a.gmSkin(); sk != nil {
@@ -2262,6 +2910,9 @@ func (a *App) drawDemoFx(c *canvas, L demoLayout) {
 			c.r.StrokeEllipse(x, y, rr*1.18, rr*1.18, rgba(r, g, b, 0.55*fade), 3.6*(1-p)+0.6, render.DashSolid)
 		}
 
+		if c.r != nil {
+			c.r.SetAdditive(false)
+		}
 		// JUST 浮字（长按尾 / slide 中间节点不弹）
 		if !f.small && p < 0.85 {
 			ta := float32(1)

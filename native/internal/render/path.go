@@ -26,14 +26,35 @@ type bezierSegment struct {
 	x1, y1, x2, y2, x3, y3 float32
 }
 
+// targetFactory 返回当前渲染目标所属的 ID2D1Factory（AddRef 后的引用，调用方需 Release）。
+// 注意：用 D2D1CreateDevice 创建的 ID2D1DeviceContext 只接受由它自己的工厂创建的
+// 几何/描边样式；若把独立的 D2D1CreateFactory 工厂所建路径传给 DeviceContext 的
+// FillGeometry/DrawGeometry，调用会静默失败并使后续所有绘制指令在当帧失效。
+// rt == 0 时回落返回 r.factory（不 AddRef，release=false）。
+func (r *Renderer) targetFactory() (fac uintptr, addRef bool) {
+	if r.rt != 0 {
+		var f uintptr
+		// ID2D1Resource::GetFactory 返回 void，通过第 3 槽位输出 AddRef 后的工厂指针。
+		win32.ComMethod(r.rt, 3, uintptr(unsafe.Pointer(&f)))
+		if f != 0 {
+			return f, true
+		}
+	}
+	return r.factory, false
+}
+
 // NewPath 创建一条空路径。
 func (r *Renderer) NewPath() *Path {
 	p := &Path{r: r}
 	if r.factory == 0 {
 		return p
 	}
+	fac, addRef := r.targetFactory()
+	if addRef {
+		defer win32.ComRelease(&fac)
+	}
 	var geo uintptr
-	hr := win32.ComMethod(r.factory, factoryCreatePathGeometry, uintptr(unsafe.Pointer(&geo)))
+	hr := win32.ComMethod(fac, factoryCreatePathGeometry, uintptr(unsafe.Pointer(&geo)))
 	if win32.ComFailed(hr) || geo == 0 {
 		return p
 	}
@@ -166,8 +187,12 @@ func (p *Path) StrokeDashed(c Color, width float32, capStyle, join uint32, dashe
 		StartCap: capStyle, EndCap: capStyle, DashCap: capStyle,
 		LineJoin: join, MiterLimit: 4, DashStyle: 5, // D2D1_DASH_STYLE_CUSTOM
 	}
+	fac, addRef := p.r.targetFactory()
+	if addRef {
+		defer win32.ComRelease(&fac)
+	}
 	var style uintptr
-	hr := win32.ComMethod(p.r.factory, factoryCreateStrokeStyle,
+	hr := win32.ComMethod(fac, factoryCreateStrokeStyle,
 		uintptr(unsafe.Pointer(&props)), uintptr(unsafe.Pointer(&arr[0])), uintptr(len(arr)), uintptr(unsafe.Pointer(&style)))
 	runtime.KeepAlive(arr)
 	if win32.ComFailed(hr) || style == 0 {

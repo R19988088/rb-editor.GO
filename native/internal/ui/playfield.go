@@ -22,7 +22,7 @@ type stageGeom struct {
 	bodyT, bodyH                   float32 // CSS 布局 body 高度（field__bg/grid 用）
 	hState                         float32 // Playfield 中 h 状态：field.clientHeight（取整）
 	bodyHState                     float32 // hState - 48（ruler/wavecol/side body 用）
-	judgeY                         float32 // hState - 62（相对 field）
+	judgeY                         float32 // hState - NoteOffset（音符区域起点距底部高度，默认 62）
 }
 
 func (a *App) stageLayout(c *canvas) stageGeom {
@@ -59,7 +59,11 @@ func (a *App) stageLayout(c *canvas) stageGeom {
 	g.bodyH = g.fieldH - 48
 	g.hState = float32(math.Round(float64(g.fieldH)))
 	g.bodyHState = g.hState - 48
-	g.judgeY = g.hState - 62
+	off := a.State.NoteOffset
+	if off <= 0 {
+		off = chart.DefaultNoteOffset
+	}
+	g.judgeY = g.hState - float32(off)
 	return g
 }
 

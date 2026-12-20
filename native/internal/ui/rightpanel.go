@@ -13,7 +13,8 @@ import (
 // ── 右侧信息栏（原生版新增）──────────────────────────────────────────────
 //
 // 网页版没有这一列；用户要求单独在右侧放一列，用来直接编辑歌曲字段、谱面 BPM（当前难度
-// 时间 0 的初始 BPM）、谱面 offset（当前难度谱面时间 0 对应的音频毫秒，默认 1500）、
+// 时间 0 的初始 BPM）、谱面 offset（音符区域起点 / 判定线距舞台底部高度，默认 62 px，
+// 只上下移动编辑器里的谱面内容，不影响音频与导出）、
 // 音频路径与「偏移补偿」（原底部播放条的「延迟」移到这里并改名，默认 70 ms，给 App 用的补偿）。
 // 难度的三个等级（1..12）不在这里：直接在顶部难度页签上左右拖拽调整。
 
@@ -22,7 +23,7 @@ const rbW float32 = 250
 const (
 	rpInfoCount      = 7  // 歌曲信息字段数：ID / 曲名 / 曲名读音 / 作者名 / 作者读音 / 最低 BPM / 最高 BPM
 	rpBpmIdx         = 7  // 谱面 BPM 输入框下标（当前难度时间 0 的初始 BPM，可写，可撤销）
-	rpChartOffsetIdx = 8  // 谱面 offset 输入框下标（当前难度谱面时间 0 对应的音频毫秒，可写，可撤销）
+	rpChartOffsetIdx = 8  // 谱面 offset 输入框下标（音符区域起点距舞台底部高度 px，可写，可撤销）
 	rpAudioIdx       = 9  // 音频路径输入框下标
 	rpOffsetIdx      = 10 // 偏移补偿输入框下标
 	rpInputCount     = 11
@@ -51,7 +52,7 @@ const (
 	rpHintAudio       = "拖入音频文件，或输入路径后回车"
 	rpHintOffset      = "给 App 用的偏移补偿，默认 70 ms"
 	rpHintBpm         = "当前难度时间 0 的初始 BPM，可撤销"
-	rpHintChartOffset = "拖拽调数值，双击编辑，默认 1500"
+	rpHintChartOffset = "音符区域起点距底部高度，拖拽/双击调（默认 62）"
 )
 
 // rpGeom 是右侧栏的布局（绘制与命中测试共用）。坐标为 CSS 逻辑像素。
@@ -255,7 +256,7 @@ func (a *App) rpDesired(idx int) string {
 		// 与舞台 BPM 线标签同一套数字格式；取当前难度时间 0 生效的 BPM
 		return formatBpm(chart.BpmAt(a.State.BPMEvents, 0))
 	case rpChartOffsetIdx:
-		return strconv.FormatFloat(math.Round(a.State.Lead), 'f', 0, 64)
+		return strconv.FormatFloat(math.Round(a.State.NoteOffset), 'f', 0, 64)
 	case rpAudioIdx:
 		return a.project.audioPath
 	case rpOffsetIdx:
@@ -345,7 +346,7 @@ func (a *App) drawRightPanel(c *canvas) {
 		c.textLeft(rpHintBpm, box.L, g.hintBpmY, lh, hintSt)
 	})
 
-	// ── 3. 谱面 offset（当前难度谱面时间 0 对应的音频毫秒，默认 1500；拖拽调值，双击编辑）──
+	// ── 3. 谱面 offset（音符区域起点 / 判定线距舞台底部高度，默认 62 px；上下移动音符，不影响音频）──
 	a.tbSection(c, m, g.secX, g.cardChartOffY, g.cardChartOffH, "谱面 offset", g.padTop, g.titleH, func(bx, by, bw float32) {
 		box := g.boxes[rpChartOffsetIdx]
 		dragging := a.offDrag != nil && a.offDrag.dragging
@@ -353,15 +354,15 @@ func (a *App) drawRightPanel(c *canvas) {
 		if dragging {
 			lst.Color = render.Hex(0xffd27a)
 		}
-		c.drawTracked("谱面 offset", box.L, g.labelYs[rpChartOffsetIdx], g.labelH, lst, 0.4, 0)
+		c.drawTracked("音符区域起点", box.L, g.labelYs[rpChartOffsetIdx], g.labelH, lst, 0.4, 0)
 		edge := render.Color{}
 		if dragging {
 			edge = render.Color{R: 1, G: 0xc4 / 255.0, B: 0x51 / 255.0, A: 0.85}
 		}
 		a.drawInputEx(c, a.rpInputs[rpChartOffsetIdx], box, a.rpFocus == rpChartOffsetIdx, edge, render.Color{})
-		msSt := c.textStyle(10.5, 400, render.Hex(0x7d8ba2))
-		msSt.VAlign = 1
-		c.textLeft("ms", box.R+c.bw+4, box.T, box.H(), msSt)
+		pxSt := c.textStyle(10.5, 400, render.Hex(0x7d8ba2))
+		pxSt.VAlign = 1
+		c.textLeft("px", box.R+c.bw+4, box.T, box.H(), pxSt)
 		lh := c.lhText(rpHintChartOffset, 10, 400)
 		c.textLeft(rpHintChartOffset, box.L, g.hintChartOffsetY, lh, hintSt)
 	})
@@ -435,7 +436,7 @@ func (a *App) rpCommitFocus() {
 		}
 		in.SetText(a.rpDesired(idx))
 	case rpChartOffsetIdx:
-		// 谱面 offset：失焦/回车才生效（0..60000，取整到 ms，可撤销）
+		// 谱面 offset：音符区域起点高度（24..420 px，取整到 1px，可撤销），失焦/回车才生效
 		text := strings.TrimSpace(in.String())
 		if v, ok := parseJSNumber(text); ok {
 			a.setChartOffset(v)

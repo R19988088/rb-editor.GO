@@ -8,91 +8,62 @@ import (
 
 func numPtr(v float64) *float64 { return &v }
 
-func TestExportShiftsTimesByChartOffset(t *testing.T) {
+func TestExportKeepsTimesWhenNoteOffsetSet(t *testing.T) {
 	id := 100000101.0
 	title := "T"
-	export := func(off *float64) *RbChart {
-		charts := map[chart.Difficulty]*chart.ChartData{}
-		for _, d := range chart.DIFFS {
-			charts[d] = chart.EmptyChart(150)
-		}
-		c := chart.EmptyChart(150)
-		c.OffsetMS = off
-		c.Notes = []chart.MNote{{ID: "a", Side: chart.SideRed, Lane: 2, Time: 1000, Kind: chart.KindNote}}
-		c.BpmEvents = []chart.BpmEvent{{Time: 0, Bpm: 150}, {Time: 5000, Bpm: 180}}
-		charts[chart.Hard] = c
-		out, err := ExportPackage(ExportOptions{
-			Raw:        NewOrderedBytes(),
-			Audio:      []byte{9},
-			Meta:       ProjectMeta{Info: Info{ID: &id, Title: &title}},
-			Charts:     charts,
-			Key:        K1,
-			DurationMs: 60000,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		files, err := Unzip(out)
-		if err != nil {
-			t.Fatal(err)
-		}
-		plain, err := DecryptEntry(files.M["note_har"], K1)
-		if err != nil {
-			t.Fatal(err)
-		}
-		parsed, err := ParseRbff(plain)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return parsed
+	charts := map[chart.Difficulty]*chart.ChartData{}
+	for _, d := range chart.DIFFS {
+		charts[d] = chart.EmptyChart(150)
 	}
-
-	// 默认（未设置 offset = 1500）：导出时间不变
-	base := export(nil)
-	if len(base.Notes) != 1 || base.Notes[0].HitTime != 1000 {
-		t.Fatalf("默认 offset 不应平移: %+v", base.Notes)
+	c := chart.EmptyChart(150)
+	// 音符区域起点高度是纯编辑器布局参数，不能改变导出 .rb 的时间。
+	c.NoteOffset = numPtr(177)
+	c.Notes = []chart.MNote{{ID: "a", Side: chart.SideRed, Lane: 2, Time: 1000, Kind: chart.KindNote}}
+	c.BpmEvents = []chart.BpmEvent{{Time: 0, Bpm: 150}, {Time: 5000, Bpm: 180}}
+	charts[chart.Hard] = c
+	out, err := ExportPackage(ExportOptions{
+		Raw:        NewOrderedBytes(),
+		Audio:      []byte{9},
+		Meta:       ProjectMeta{Info: Info{ID: &id, Title: &title}},
+		Charts:     charts,
+		Key:        K1,
+		DurationMs: 60000,
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(base.Bpms) != 1 || base.Bpms[0].Time != 5000 || base.Bpms[0].Bpm != 180 {
-		t.Fatalf("默认 offset BPM 事件: %+v", base.Bpms)
+	files, err := Unzip(out)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if base.EndTime < 60000 {
-		t.Fatalf("EndTime=%d", base.EndTime)
+	plain, err := DecryptEntry(files.M["note_har"], K1)
+	if err != nil {
+		t.Fatal(err)
 	}
-	// 显式 1500 与默认一致
-	same := export(numPtr(1500))
-	if len(same.Notes) != 1 || same.Notes[0].HitTime != base.Notes[0].HitTime {
-		t.Fatalf("offset=1500 应与默认一致: %+v", same.Notes)
+	parsed, err := ParseRbff(plain)
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	// offset=1700：整体 +200ms（音符、BPM 事件）
-	shifted := export(numPtr(1700))
-	if len(shifted.Notes) != 1 || shifted.Notes[0].HitTime != 1200 {
-		t.Fatalf("offset=1700 音符应 +200ms: %+v", shifted.Notes)
+	if len(parsed.Notes) != 1 || parsed.Notes[0].HitTime != 1000 {
+		t.Fatalf("NoteOffset 不应平移音符时间: %+v", parsed.Notes)
 	}
-	if len(shifted.Bpms) != 2 || shifted.Bpms[0].Time != 200 || shifted.Bpms[0].Bpm != 150 ||
-		shifted.Bpms[1].Time != 5200 || shifted.Bpms[1].Bpm != 180 {
-		t.Fatalf("offset=1700 BPM 事件应 +200ms: %+v", shifted.Bpms)
+	if len(parsed.Bpms) != 1 || parsed.Bpms[0].Time != 5000 || parsed.Bpms[0].Bpm != 180 {
+		t.Fatalf("NoteOffset 不应平移 BPM 事件: %+v", parsed.Bpms)
 	}
-
-	// offset=1000：整体 −500ms
-	back := export(numPtr(1000))
-	if len(back.Notes) != 1 || back.Notes[0].HitTime != 500 {
-		t.Fatalf("offset=1000 音符应 −500ms: %+v", back.Notes)
-	}
-	if len(back.Bpms) != 1 || back.Bpms[0].Time != 4500 {
-		t.Fatalf("offset=1000 BPM 事件应 −500ms: %+v", back.Bpms)
+	if parsed.EndTime < 60000 {
+		t.Fatalf("EndTime=%d", parsed.EndTime)
 	}
 }
 
-func TestProjectFileOffsetRoundTrip(t *testing.T) {
+func TestProjectFileNoteOffsetRoundTrip(t *testing.T) {
 	id := 100000101.0
 	charts := map[chart.Difficulty]*chart.ChartData{}
 	for _, d := range chart.DIFFS {
 		charts[d] = chart.EmptyChart(150)
 	}
-	// 三个难度分别：未设置（默认 1500）、显式 0（合法值，不能被当成未设置）、1777
-	charts[chart.Basic].OffsetMS = numPtr(0)
-	charts[chart.Medium].OffsetMS = numPtr(1777)
+	// 三个难度分别：未设置（默认 62）、显式下限 24、177
+	charts[chart.Basic].NoteOffset = numPtr(24)
+	charts[chart.Medium].NoteOffset = numPtr(177)
 	blob, err := SaveProjectFile(ProjectMeta{Info: Info{ID: &id}}, charts, []byte{7, 7}, nil, NewOrderedBytes(), "K1")
 	if err != nil {
 		t.Fatal(err)
@@ -101,13 +72,25 @@ func TestProjectFileOffsetRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := chart.ChartOffset(loaded.Charts[chart.Hard]); got != 1500 {
-		t.Fatalf("Hard 缺省 offset got %v want 1500", got)
+	if got := chart.NoteOffsetOf(loaded.Charts[chart.Hard]); got != chart.DefaultNoteOffset {
+		t.Fatalf("Hard 缺省 noteOffset got %v want %v", got, chart.DefaultNoteOffset)
 	}
-	if loaded.Charts[chart.Basic].OffsetMS == nil || *loaded.Charts[chart.Basic].OffsetMS != 0 {
-		t.Fatalf("Basic 显式 0 未保留: %+v", loaded.Charts[chart.Basic].OffsetMS)
+	if loaded.Charts[chart.Basic].NoteOffset == nil || *loaded.Charts[chart.Basic].NoteOffset != 24 {
+		t.Fatalf("Basic 显式 24 未保留: %+v", loaded.Charts[chart.Basic].NoteOffset)
 	}
-	if got := chart.ChartOffset(loaded.Charts[chart.Medium]); got != 1777 {
-		t.Fatalf("Medium offset got %v want 1777", got)
+	if got := chart.NoteOffsetOf(loaded.Charts[chart.Medium]); got != 177 {
+		t.Fatalf("Medium noteOffset got %v want 177", got)
+	}
+}
+
+func TestLegacyOffsetMsIgnoredOnProjectMigration(t *testing.T) {
+	// 旧工程的 offsetMs（音频毫秒）不是音符区域起点：读入时忽略，回到默认 62，不能把 1777 当 px。
+	old := []byte(`{"notes":[],"bpmEvents":[{"time":0,"bpm":150}],"offsetMs":1777}`)
+	c := migrateChart(old)
+	if c.NoteOffset != nil {
+		t.Fatalf("旧 offsetMs 不应迁成 noteOffset: %+v", *c.NoteOffset)
+	}
+	if got := chart.NoteOffsetOf(c); got != chart.DefaultNoteOffset {
+		t.Fatalf("旧工程 noteOffset got %v want %v", got, chart.DefaultNoteOffset)
 	}
 }

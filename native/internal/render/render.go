@@ -235,6 +235,16 @@ type Renderer struct {
 	dwrite  uintptr
 	rt      uintptr
 
+	// v2.1：D3D11 + DXGI swapchain + D2D1.1 DeviceContext（支持加法混合）。
+	d3dDev       uintptr
+	swap         uintptr
+	d2dDev       uintptr
+	targetBmp    uintptr
+	targetW      int
+	targetH      int
+	deviceTarget bool
+	disableDev   bool // D3D 初始化失败后本渲染器永久回落旧 Hwnd 目标
+
 	dpi           float32 // 当前窗口 DPI（96 × 缩放）
 	width, height float32 // 客户区 CSS 逻辑像素
 	pixelW        int
@@ -314,7 +324,16 @@ func (r *Renderer) releaseTarget() {
 		win32.ComRelease(&s)
 		delete(r.strokes, k)
 	}
+	if r.rt != 0 && r.targetBmp != 0 {
+		win32.ComMethod(r.rt, dcSetTarget, 0)
+	}
+	win32.ComRelease(&r.targetBmp)
 	win32.ComRelease(&r.rt)
+	win32.ComRelease(&r.d2dDev)
+	win32.ComRelease(&r.swap)
+	win32.ComRelease(&r.d3dDev)
+	r.deviceTarget = false
+	r.targetW, r.targetH = 0, 0
 }
 
 // SetDPI 在窗口 DPI 变化时调用：丢弃旧渲染目标（连同设备相关资源），下一帧按新 DPI 重建。
@@ -351,6 +370,10 @@ func (r *Renderer) Resize(pixelW, pixelH int) {
 	r.width = float32(pixelW) / scale
 	r.height = float32(pixelH) / scale
 	if r.rt != 0 && pixelW > 0 && pixelH > 0 {
+		if r.deviceTarget {
+			r.resizeDeviceTarget(pixelW, pixelH)
+			return
+		}
 		size := [2]uint32{uint32(pixelW), uint32(pixelH)}
 		hr := win32.ComMethod(r.rt, hwndRtResize, uintptr(unsafe.Pointer(&size)))
 		if win32.ComFailed(hr) {
@@ -378,6 +401,14 @@ func (r *Renderer) ensureTarget() error {
 	r.pixelW, r.pixelH = pw, ph
 	r.width = float32(pw) / scale
 	r.height = float32(ph) / scale
+
+	if !r.disableDev {
+		if err := r.createDeviceTarget(pw, ph); err == nil {
+			return nil
+		}
+		// D3D11 / DXGI 不可用：回落经典 ID2D1HwndRenderTarget（无加法混合）。
+		r.disableDev = true
+	}
 
 	props := rtProps{
 		Type:      0, // DEFAULT
@@ -426,6 +457,18 @@ func (r *Renderer) End() {
 		if r.hwnd != 0 {
 			win32.Invalidate(r.hwnd)
 		}
+		return
+	}
+	if r.deviceTarget && r.swap != 0 {
+		phr := swapPresentHr(r.swap)
+		if isDeviceLostHr(phr) || win32.ComFailed(phr) {
+			if isDeviceLostHr(phr) {
+				r.releaseTarget()
+				if r.hwnd != 0 {
+					win32.Invalidate(r.hwnd)
+				}
+			}
+		}
 	}
 }
 
@@ -462,8 +505,12 @@ func (r *Renderer) strokeStyle(cap, join, dash uint32, width float32) uintptr {
 		LineJoin: join, MiterLimit: 4,
 		DashStyle: dash,
 	}
+	fac, addRef := r.targetFactory()
+	if addRef {
+		defer win32.ComRelease(&fac)
+	}
 	var style uintptr
-	hr := win32.ComMethod(r.factory, factoryCreateStrokeStyle,
+	hr := win32.ComMethod(fac, factoryCreateStrokeStyle,
 		uintptr(unsafe.Pointer(&props)), 0, 0, uintptr(unsafe.Pointer(&style)))
 	if win32.ComFailed(hr) {
 		return 0
