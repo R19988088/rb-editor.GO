@@ -3436,8 +3436,9 @@ func (a *App) drawDemoCourt(c *canvas, L demoLayout, side chart.Side, withBg boo
 	}
 	c.r.PushClip(box)
 	if withBg {
-		// v3.28：悠久皮肤使用 6 代官方场地背景 gmbg_00.ifs（386×616，与 640×1024 场地同比例 cover）。
-		// v3.29：改为官方星空动态背景（缓慢漂移缩放 + 星云光团 + 极光带 + 闪烁星点，由 animT 驱动可暂停）。
+		// v3.28：悠久皮肤使用 6 代官方场地背景 gmbg_00.ifs（386×616）。
+		// v3.55：按官方 gmbg_00 场景原版还原——3 片星空瓦片按 240 帧/片无缝向下滚动 +
+		// 底层 bg_cover 黑色渐变遮罩 + 开场 100 帧淡入（animT 驱动，暂停时冻结）。
 		if refSkin && c.r != nil && c.r.HasImage("rf/gmbg_00") {
 			t := float64(0)
 			if a.demo != nil {

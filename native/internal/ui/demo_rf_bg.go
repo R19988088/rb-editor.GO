@@ -6,143 +6,116 @@ import (
 	"rbeditor/internal/render"
 )
 
-// v3.29：悠久（6 代）动态背景。
+// v3.55：悠久（6 代）官方动态背景 —— 严格按 `gmbg_00.anim.json` 的 `gmbg_00` 场景还原。
 //
-// 6 代官方场地底图 gmbg_00.png（386×616 星空）在街机端不是静止贴图：
-// 对局中整体缓慢漂移/缩放，并叠加流动的星云光带与闪烁星点。这里用确定性伪随机
-// （固定种子 LCG）生成星点，以 demo.animT 为唯一时间源，暂停时自动冻结；
-// 全部加法发光，不改变场地/轨道/音符既有布局。
+// 依据 RecollectBeat `rbrender/src/renderer/background_cache.rs`（BackgroundMovie：Role::Background
+// → archive `gmbg_00` scene `gmbg_00`；背景层以 stage_tick 播放，整幅动画纹理再乘
+// `background_alpha_percent` 淡入）与 `frame.rs`（黑底在动画层下，淡入 100 帧）。
+// 用 dump_scene.exe 导出 `gmbg_00.anim.json` `gmbg_00`（240 帧 @60fps）实测：
+//   - 3 层 `gmbg_00` 星空瓦片首尾相接，每片逻辑尺寸 768×1228；tick 0 时瓦片顶边 y=133
+//     （相邻片 −1095 / −2323 无缝拼接）；
+//   - 每帧整体向下滚动 1228/240≈5.1167px（240 帧 = 一个瓦片高度，循环无缝）；
+//   - 顶层 `bg_cover`（386×366 RGBA 黑色渐变压暗）固定绘制在逻辑区域 x=0..768、
+//     y=777.87..1360.1（768×582.3），盖在星空之上。
+// 之前的 v3.29 自绘星云/极光/星点为近似效果，本版换回官方原版瓦片滚动 + bg_cover 渐变。
 
-type demoRFStar struct {
-	x, y  float32 // 0..1 相对场地
-	phase float32
-	speed float32
-	size  float32
-	tint  int // 0 冷白 1 蓝 2 金
-	big   bool
+const (
+	demoRFBgTileW     = 768.0  // 瓦片逻辑宽（= 场地宽）
+	demoRFBgTileH     = 1228.0 // 瓦片逻辑高（PNG = geo + 2px 边）
+	demoRFBgFrames    = 240    // 一轮循环帧数（60fps → 4s 滚动一整片）
+	demoRFBgStartY    = 133.0  // tick 0 时可见主瓦片顶边 y
+	demoRFBgCoverY    = 777.87 // bg_cover 顶边 y
+	demoRFBgCoverH    = 582.3  // bg_cover 高（底边 1360.17）
+	demoRFBgFadeTicks = 100    // 开场淡入帧数（background_alpha_percent 1..100）
+)
+
+// demoRFBgFade 返回开场背景淡入透明度：官方 stage_tick 0..99 → 1/100..100/100，之后恒为 1。
+func demoRFBgFade(t float64) float32 {
+	if t < 0 {
+		return 0.01
+	}
+	tick := int(math.Floor(t * 60.0))
+	if tick >= demoRFBgFadeTicks-1 {
+		return 1
+	}
+	if tick < 0 {
+		tick = 0
+	}
+	return float32(tick+1) / float32(demoRFBgFadeTicks)
 }
 
-var demoRFStars = func() []demoRFStar {
-	const n = 46
-	out := make([]demoRFStar, n)
-	s := uint32(0x9E3779B9)
-	next := func() float32 {
-		s = s*1664525 + 1013904223
-		return float32((s>>8)&0xFFFFFF) / float32(0x1000000)
+// demoRFBgScrollY 返回当前时刻主瓦片顶边（tick 0 的 y=133 再叠加循环滚动量 0..1228）。
+func demoRFBgScrollY(t float64) float64 {
+	tick := t * 60.0
+	if tick < 0 {
+		tick = 0
 	}
-	for i := 0; i < n; i++ {
-		st := demoRFStar{
-			x:     next(),
-			y:     next(),
-			phase: next() * 6.2831853,
-			speed: 0.45 + next()*1.55,
-			size:  0.7 + next()*1.5,
-			tint:  int(next() * 3),
-		}
-		if next() < 0.14 {
-			st.big = true
-			st.size *= 1.8
-		}
-		out[i] = st
+	phase := math.Mod(tick, demoRFBgFrames)
+	if phase < 0 {
+		phase += demoRFBgFrames
 	}
-	return out
-}()
+	return demoRFBgStartY + phase*(demoRFBgTileH/demoRFBgFrames)
+}
 
-// drawDemoRFAnimatedBackground 在 box 内绘制 6 代动态星空背景。
-// 调用前场地 box 裁剪已由 drawDemoCourt 压栈。
+// demoRFBgTileRects 返回覆盖 box 的两片星空瓦片屏幕矩形（上下相邻，无缝拼接）。
+func demoRFBgTileRects(box render.Rect, t float64) [2]render.Rect {
+	bw := box.R - box.L
+	if bw <= 0 {
+		return [2]render.Rect{}
+	}
+	unit := bw / demoRFBgTileW
+	y0 := float32(demoRFBgScrollY(t)) * unit
+	top := box.T
+	rectAt := func(yl float32) render.Rect {
+		return render.Rect{L: box.L, T: top + yl, R: box.R, B: top + yl + float32(demoRFBgTileH)*unit}
+	}
+	return [2]render.Rect{rectAt(y0 - float32(demoRFBgTileH)*unit), rectAt(y0)}
+}
+
+// demoRFBgCoverRect 返回底层黑色渐变遮罩 bg_cover 的屏幕矩形（固定，不随瓦片滚动）。
+func demoRFBgCoverRect(box render.Rect) render.Rect {
+	bw := box.R - box.L
+	if bw <= 0 {
+		return render.Rect{}
+	}
+	unit := bw / demoRFBgTileW
+	return render.Rect{
+		L: box.L,
+		T: box.T + float32(demoRFBgCoverY)*unit,
+		R: box.R,
+		B: box.T + float32(demoRFBgCoverY+demoRFBgCoverH)*unit,
+	}
+}
+
+// drawDemoRFAnimatedBackground 在 box 内绘制 6 代官方星空滚动背景。
+// 调用前场地 box 裁剪已由 drawDemoCourt 压栈；t 为演示动画时钟（秒，暂停冻结）。
 func (a *App) drawDemoRFAnimatedBackground(c *canvas, box render.Rect, t float64) bool {
 	if c == nil || c.r == nil || !c.r.HasImage("rf/gmbg_00") {
 		return false
 	}
-	iw, ih := c.r.ImageSize("rf/gmbg_00")
 	bw, bh := box.R-box.L, box.B-box.T
-	if iw <= 0 || ih <= 0 || bw <= 0 || bh <= 0 {
+	if bw <= 0 || bh <= 0 {
 		return false
 	}
-	// 1) 底图：cover + 缓慢呼吸缩放 + 水平/垂直漂移（始终盖满 box，不露边）
-	baseSc := math.Max(float64(bw)/float64(iw), float64(bh)/float64(ih))
-	zoom := 1.12 + 0.024*math.Sin(t*0.32)
-	dw, dh := float32(float64(iw)*baseSc*zoom), float32(float64(ih)*baseSc*zoom)
-	px := float32(math.Sin(t*0.37))*bw*0.026 + float32(math.Sin(t*0.13+1.1))*bw*0.010
-	py := float32(math.Cos(t*0.29)) * bh * 0.022
-	cx, cy := (box.L+box.R)/2+px, (box.T+box.B)/2+py
-	c.r.DrawImage("rf/gmbg_00", render.Rect{L: cx - dw/2, T: cy - dh/2, R: cx + dw/2, B: cy + dh/2})
-
-	// 轻微压暗，保证轨道与音符对比度
-	c.r.FillRect(box, rgba(0, 0, 0, 0.14))
-
-	c.r.SetAdditive(true)
-
-	// 2) 缓慢游走的星云光团（蓝紫 + 青金）
-	x1 := (box.L+box.R)/2 + float32(math.Sin(t*0.19))*bw*0.22
-	y1 := box.T + bh*(0.30+0.10*float32(math.Cos(t*0.23)))
-	r1 := bw * 0.58
-	c.r.FillEllipseRadialGradient(x1, y1, r1, r1*1.15, x1, y1, r1,
-		render.Stop{Pos: 0, Color: rgba(72, 96, 255, 0.13)},
-		render.Stop{Pos: 0.55, Color: rgba(90, 60, 210, 0.055)},
-		render.Stop{Pos: 1, Color: rgba(40, 20, 120, 0)})
-	x2 := (box.L+box.R)/2 + float32(math.Cos(t*0.16+0.8))*bw*0.24
-	y2 := box.T + bh*(0.72+0.08*float32(math.Sin(t*0.21)))
-	r2 := bw * 0.50
-	c.r.FillEllipseRadialGradient(x2, y2, r2, r2*1.1, x2, y2, r2,
-		render.Stop{Pos: 0, Color: rgba(50, 190, 255, 0.075)},
-		render.Stop{Pos: 0.6, Color: rgba(40, 120, 220, 0.035)},
-		render.Stop{Pos: 1, Color: rgba(0, 60, 160, 0)})
-
-	// 3) 斜向流动的极光带（两条，缓慢横扫）
-	for k := 0; k < 2; k++ {
-		ph := t*0.055 + float64(k)*0.5
-		prog := float32(ph - math.Floor(ph)) // 0..1
-		bandW := bw * 0.20
-		bx := box.L - bandW + (bw+bandW*2)*prog
-		deg := float32(-18 + 6*k)
-		c.pushRotate((box.L+box.R)/2, (box.T+box.B)/2, deg)
-		dx := bx - (box.L+box.R)/2
-		alpha := 0.055 + 0.02*float32(math.Sin(t*0.6+float64(k)*2))
-		col := [3]float32{110, 170, 255}
-		if k == 1 {
-			col = [3]float32{255, 190, 110}
-			alpha *= 0.7
-		}
-		r := render.Rect{L: dx - bandW/2, T: -bh, R: dx + bandW/2, B: bh}
-		c.r.FillLinearGradient(r, r.L, 0, r.R, 0,
-			render.Stop{Pos: 0, Color: rgba(col[0], col[1], col[2], 0)},
-			render.Stop{Pos: 0.45, Color: rgba(col[0], col[1], col[2], alpha)},
-			render.Stop{Pos: 0.55, Color: rgba(255, 255, 255, alpha*0.65)},
-			render.Stop{Pos: 1, Color: rgba(col[0], col[1], col[2], 0)})
-		c.resetTransform()
-	}
-
-	// 4) 闪烁并缓慢上浮的星点
-	for _, st := range demoRFStars {
-		y := st.y - float32(math.Mod(t*0.0045*float64(st.speed)+float64(st.phase)*0.02, 1.0))
-		if y < 0 {
-			y += 1
-		}
-		tw := 0.35 + 0.65*(0.5+0.5*math.Sin(t*1.6*float64(st.speed)+float64(st.phase)))
-		sx := box.L + st.x*bw + float32(math.Sin(t*0.25*float64(st.speed)+float64(st.phase)))*bw*0.006
-		sy := box.T + y*bh
-		r := st.size * (bw / 640.0)
-		if r < 0.7 {
-			r = 0.7
-		}
-		al := float32(0.78 * tw)
-		switch st.tint {
-		case 1:
-			c.r.FillEllipse(sx, sy, r, r, rgba(120, 190, 255, al))
-		case 2:
-			c.r.FillEllipse(sx, sy, r, r, rgba(255, 220, 150, al))
-		default:
-			c.r.FillEllipse(sx, sy, r, r, rgba(235, 244, 255, al))
-		}
-		if st.big {
-			gr := r * 4.2
-			c.r.FillEllipseRadialGradient(sx, sy, gr, gr, sx, sy, gr,
-				render.Stop{Pos: 0, Color: rgba(200, 225, 255, float32(0.32*tw))},
-				render.Stop{Pos: 0.5, Color: rgba(140, 180, 255, float32(0.10*tw))},
-				render.Stop{Pos: 1, Color: rgba(80, 120, 255, 0)})
+	fade := demoRFBgFade(t)
+	// 1) 官方在动画层下先垫一整块黑底，再按 alpha 淡入动画背景。
+	c.r.FillRect(box, rgba(0, 0, 0, 1))
+	tiles := demoRFBgTileRects(box, t)
+	for _, r := range tiles {
+		if fade < 0.999 {
+			c.r.DrawImageOpacity("rf/gmbg_00", r, fade)
+		} else {
+			c.r.DrawImage("rf/gmbg_00", r)
 		}
 	}
-	c.r.SetAdditive(false)
+	// 2) 官方 bg_cover：顶部全透、向下渐黑（底边 255），固定盖在场地底部。
+	if c.r.HasImage("rfui/gmbg_bg_cover") {
+		cr := demoRFBgCoverRect(box)
+		if fade < 0.999 {
+			c.r.DrawImageOpacity("rfui/gmbg_bg_cover", cr, fade)
+		} else {
+			c.r.DrawImage("rfui/gmbg_bg_cover", cr)
+		}
+	}
 	return true
 }
