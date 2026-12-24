@@ -3120,6 +3120,11 @@ func (a *App) drawDemo(c *canvas) {
 	a.drawDemoOfficialHud(c, L)
 	c.setOriginOffset(0, 0)
 
+	// 3.6 v3.53：悠久（6 代）开局 READY 字样（"ARE YOU / READY?" 金字 + 压暗，官方 ready.rs 110 帧动画）
+	// ——压在音符/特效/HUD 之上、街机框体之下（对齐官方 frame.rs：scene → ready → frame）。
+	if d.isReflesia() {
+		a.drawDemoRfReady6(c, L)
+	}
 	// 3.8 v3.52：悠久（6 代）官方街机框体 overlay（gmframe 798×1360，含顶部 ROUND/DIFFICULTY 铭牌、
 	// 底部双人名牌 + VS 徽章、timer_eff 循环动画）；压在场地/音符/特效/HUD 之上，不随震屏移动。
 	if d.isReflesia() {
