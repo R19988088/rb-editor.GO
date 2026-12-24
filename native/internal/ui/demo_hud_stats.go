@@ -40,6 +40,7 @@ type demoHudStats struct {
 	Total     [2]int    // 判定事件总数（含 MISS）
 	Miss      [2]int
 	Judges    [2][4]int // 判定细分，下标为 demoJudgeJust/Great/Good/Miss
+	Keep      [2]int    // v3.49：长按尾 KEEP 判定次数（单独统计，不计入 JUST 行）
 	JR        [2]int    // 当前 JR 点数 0..50000
 	JRStock   [2]int
 	JRPercent [2]float64
@@ -171,7 +172,10 @@ func demoHudStatsAt(hits []demoHitEv, hitIdx int, two bool, diff string) demoHud
 			continue
 		}
 		st.Hits[k]++
-		if int(h.judge) >= 0 && int(h.judge) < 4 {
+		if h.keep && h.judge == demoJudgeJust {
+			// v3.49：长按尾 KEEP 走独立计数行（6 代 HUD 判定计数 JUST/GREAT/GOOD/KEEP/MISS）
+			st.Keep[k]++
+		} else if int(h.judge) >= 0 && int(h.judge) < 4 {
 			st.Judges[k][h.judge]++
 		}
 		switch h.judge {

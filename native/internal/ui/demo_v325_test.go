@@ -30,7 +30,7 @@ func TestDemoV325TopLanesByDifficulty(t *testing.T) {
 			if math.Abs(ev.x-0.5) < 1e-9 {
 				t.Fatalf("%s 非 Hard 不应出现中心绿球落点 0.5: %+v", diff, ev)
 			}
-			if math.Abs(ev.x-demoTopX[0]) < 1e-9 || math.Abs(ev.x-demoTopX[2]) < 1e-9 {
+			if math.Abs(ev.x-demoRFTopX[0]) < 1e-9 || math.Abs(ev.x-demoRFTopX[2]) < 1e-9 { // v3.49：默认悠久=6 代官方上排轨
 				remapped++
 			} else {
 				t.Fatalf("%s 绿球落点不在左右两轨: x=%v", diff, ev.x)
@@ -84,14 +84,14 @@ func TestDemoV325BigBangAndSwitch(t *testing.T) {
 	if len(d.hits) != 5 {
 		t.Fatalf("hits=%d want 5: %+v", len(d.hits), d.hits)
 	}
-	if math.Abs(d.hits[0].x-180.0/640.0) > 1e-9 {
-		t.Fatalf("BigBang big pos0 中心 x=%v want %v", d.hits[0].x, 180.0/640.0)
+	if math.Abs(d.hits[0].x-180.0/768.0) > 1e-9 {
+		t.Fatalf("BigBang big pos0 中心 x=%v want %v", d.hits[0].x, 180.0/768.0)
 	}
-	if math.Abs(d.hits[1].x-demoMainX[3]) > 1e-9 {
-		t.Fatalf("BigBang small pos3 x=%v want %v", d.hits[1].x, demoMainX[3])
+	if math.Abs(d.hits[1].x-demoRFMainX[3]) > 1e-9 {
+		t.Fatalf("BigBang small pos3 x=%v want %v", d.hits[1].x, demoRFMainX[3])
 	}
-	if math.Abs(d.hits[2].x-demoMainX[5]) > 1e-9 {
-		t.Fatalf("Switch lane5 x=%v want %v", d.hits[2].x, demoMainX[5])
+	if math.Abs(d.hits[2].x-demoRFMainX[5]) > 1e-9 {
+		t.Fatalf("Switch lane5 x=%v want %v", d.hits[2].x, demoRFMainX[5])
 	}
 	if d.hits[3].t != 3500 || d.hits[4].t != 4000 || !d.hits[3].noCharge || !d.hits[4].noCharge {
 		t.Fatalf("Switch 检查点事件: %+v / %+v", d.hits[3], d.hits[4])

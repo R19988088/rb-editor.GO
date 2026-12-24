@@ -136,12 +136,13 @@ func TestDemoV327BigBangHitFxAsset(t *testing.T) {
 	}
 
 	// 尺寸：与底图同中心，按 6 代官方留白对齐（402×102 ↔ 362×74、282×102 ↔ 242×74）。
-	const runX float32 = 640
-	fw, fh := demoBigBangHitFxSize(runX, true)
+	// v3.49：函数参数改为 768 宽口径 unit（640 宽下 unit=1）。
+	const unit float32 = 1
+	fw, fh := demoBigBangHitFxSize(unit, true)
 	if math.Abs(float64(fw-360.0*402.0/362.0)) > 1e-4 || math.Abs(float64(fh-72.0*102.0/74.0)) > 1e-4 {
 		t.Fatalf("大 BigBang 命中贴图尺寸=%v×%v", fw, fh)
 	}
-	sw, sh := demoBigBangHitFxSize(runX, false)
+	sw, sh := demoBigBangHitFxSize(unit, false)
 	if math.Abs(float64(sw-240.0*282.0/242.0)) > 1e-4 || math.Abs(float64(sh-fh)) > 1e-4 {
 		t.Fatalf("小 BigBang 命中贴图尺寸=%v×%v want 高 %v", sw, sh, fh)
 	}

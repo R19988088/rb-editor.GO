@@ -24,8 +24,8 @@ import (
 // Switch 圆钮有效尺寸均为 72×72u，长按/Switch 竖条画布宽 92u，BigBang 360/240×72u。
 
 const (
-	demoRFNoteSizeUX = 72.0 // 6 代 obj_* / long_head_* / long_tail_* 有效直径（640 宽口径）
-	demoRFLongWUX    = 92.0 // long_body_* 画布宽（94px 含 1px 留白；可视条宽 74）
+	demoRFNoteSizeUX = 72.0 // 6 代 obj_* / long_head_* / long_tail_* 官方原生直径（768 宽场地的 72px）
+	demoRFLongWUX    = 92.0 // long_body_* 官方画布宽（94px 含 1px 留白；可视条宽 74）
 )
 
 // demoRFNoteAsset 返回悠久皮肤下普通 / 金色 / 上排 / 长按头的 6 代官方贴图名。
@@ -140,7 +140,8 @@ func (a *App) drawDemoRFLongBeam(c *canvas, L demoLayout, o *demoObj, pts []demo
 		return
 	}
 	v := L.view(o.side)
-	unitPx := v.runX() / 640.0
+	// v3.49：6 代官方逻辑像素（768 宽）→ 屏幕像素；经典测试 view 回退 runX/640。
+	unitPx := v.rfUnit()
 	bw := unitPx * float32(demoRFLongWUX)
 	bodyAsset := "rf/long_body_top"
 	tailAsset := "rf/long_tail_top"

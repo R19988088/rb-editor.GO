@@ -382,8 +382,9 @@ func TestDemoTopPuckFromCenter(t *testing.T) {
 		if o.head.x0 != 0.5 {
 			t.Fatalf("TOP spawnX=%v want 0.5（正中起飞）", o.head.x0)
 		}
-		if math.Abs(o.head.yEnd-demoYEndTop) > 1e-12 {
-			t.Fatalf("TOP yEnd=%v want %v", o.head.yEnd, demoYEndTop)
+		// v3.49：默认悠久皮肤改用 6 代官方上排落点线（y=871/1360），经典皮肤仍为 demoYEndTop。
+		if math.Abs(o.head.yEnd-demoRFTopYCourt) > 1e-12 {
+			t.Fatalf("TOP yEnd=%v want %v", o.head.yEnd, demoRFTopYCourt)
 		}
 		// bounces = 0 → u1 == 展开后的 (x1 − C)/(1 − 2C)（无镜像、无 +lane）
 		wantU1 := demoClamp01((o.head.x1 - demoCurve) / (1 - 2*demoCurve))
@@ -393,11 +394,11 @@ func TestDemoTopPuckFromCenter(t *testing.T) {
 		if x, y := o.head.posAtK(0); math.Abs(x-0.5) > 1e-9 || math.Abs(y-demoYStart) > 1e-9 {
 			t.Fatalf("TOP k=0: (%v,%v) want (0.5,%v)", x, y, demoYStart)
 		}
-		if x, y := o.head.posAtK(1); math.Abs(x-o.head.x1) > 1e-9 || math.Abs(y-demoYEndTop) > 1e-9 {
-			t.Fatalf("TOP k=1: (%v,%v) want (%v,%v)", x, y, o.head.x1, demoYEndTop)
+		if x, y := o.head.posAtK(1); math.Abs(x-o.head.x1) > 1e-9 || math.Abs(y-demoRFTopYCourt) > 1e-9 {
+			t.Fatalf("TOP k=1: (%v,%v) want (%v,%v)", x, y, o.head.x1, demoRFTopYCourt)
 		}
 		inTop := false
-		for _, tx := range demoTopX {
+		for _, tx := range demoRFTopX {
 			if math.Abs(o.head.x1-tx) < 1e-9 {
 				inTop = true
 			}
@@ -424,7 +425,7 @@ func TestDemoTopPuckFromCenter(t *testing.T) {
 		t.Fatalf("应生成 3 个 TOP 对象: %d", len(d2.notes))
 	}
 	mid := make([]float64, 3)
-	wantX1 := []float64{demoTopX[2], demoTopX[1], demoTopX[0]}
+	wantX1 := []float64{demoRFTopX[2], demoRFTopX[1], demoRFTopX[0]} // v3.49：默认悠久=6 代官方上排轨
 	for i, o := range d2.notes {
 		if !o.top || o.head.x0 != 0.5 {
 			t.Fatalf("TOP[%d] 应从正中起飞: %+v", i, o.head)
@@ -462,10 +463,10 @@ func TestDemoTwoPlayerTopMirror(t *testing.T) {
 		court float64 // newDemoTraj 收到的场地 x1
 	}
 	wants := []want{
-		{chart.SideRed, 3000, demoTopX[2]},  // red Lane 0 → court 0.89
-		{chart.SideRed, 3400, demoTopX[0]},  // red Lane 2 → court 0.11
-		{chart.SideBlue, 3200, demoTopX[0]}, // blue Lane 0 → court 0.11（镜像后再被翻转视口翻回屏幕 0.89）
-		{chart.SideBlue, 3600, demoTopX[2]}, // blue Lane 2 → court 0.89
+		{chart.SideRed, 3000, demoRFTopX[2]},  // red Lane 0 → 官方上排右轨 640/768
+		{chart.SideRed, 3400, demoRFTopX[0]},  // red Lane 2 → 官方上排左轨 128/768
+		{chart.SideBlue, 3200, demoRFTopX[0]}, // blue Lane 0 → 左轨（镜像后再被翻转视口翻回屏幕右）
+		{chart.SideBlue, 3600, demoRFTopX[2]}, // blue Lane 2 → 右轨
 	}
 	for _, w := range wants {
 		found := false
@@ -591,7 +592,7 @@ func TestDemoBouncesByKind(t *testing.T) {
 					t.Fatalf("bounces 只能是 −1/0/+1: u1=%v uPlain=%v", tr.u1, uPlain)
 				}
 				inMainR := false
-				for _, x := range demoMainX {
+				for _, x := range demoRFMainX {
 					if math.Abs(tr.x0-x) < 1e-12 {
 						inMainR = true
 					}
@@ -607,11 +608,11 @@ func TestDemoBouncesByKind(t *testing.T) {
 				if math.Abs(tr.u1-uPlain) > 1e-12 {
 					t.Fatalf("上排不应折返: u1=%v want %v", tr.u1, uPlain)
 				}
-				if tr.x1 != demoTopX[1] { // 编辑器 Lane 1 → topLane 1 → 0.5
-					t.Fatalf("上排 L1 x1=%v want %v", tr.x1, demoTopX[1])
+				if tr.x1 != demoRFTopX[1] { // v3.49：默认悠久官方上排中轨 384/768=0.5
+					t.Fatalf("上排 L1 x1=%v want %v", tr.x1, demoRFTopX[1])
 				}
 				inMain := false
-				for _, x := range demoMainX {
+				for _, x := range demoRFMainX {
 					if math.Abs(tr.x0-x) < 1e-12 {
 						inMain = true
 					}
@@ -668,8 +669,8 @@ func TestDemoChainGroupSharedDraw(t *testing.T) {
 			}
 			gx[gi] = o.head.x0
 			gi++
-			if o.head.x1 != demoMainX[2] {
-				t.Fatalf("链组音符 x1=%v want %v", o.head.x1, demoMainX[2])
+			if o.head.x1 != demoRFMainX[2] {
+				t.Fatalf("链组音符 x1=%v want %v", o.head.x1, demoRFMainX[2])
 			}
 		}
 		if gi != 3 {
@@ -679,7 +680,7 @@ func TestDemoChainGroupSharedDraw(t *testing.T) {
 			t.Fatalf("链组内 x0 应共用同一次抽签: %v", gx)
 		}
 		inMain := false
-		for _, x := range demoMainX {
+		for _, x := range demoRFMainX {
 			if x == gx[0] {
 				inMain = true
 			}
@@ -756,8 +757,8 @@ func TestDemoRandomFallback(t *testing.T) {
 	a.State.RandSeed = 4
 	d := a.buildDemo()
 	o := d.notes[0]
-	// Mulberry32(4) 第一次 pick(7) → 6 → demoMainX[6]=0.8889（与编辑 Lane=3 的 0.5 不同）
-	want := demoMainX[6]
+	// Mulberry32(4) 第一次 pick(7) → 6 → v3.49 默认悠久主轨 demoRFMainX[6]=672/768=0.875
+	want := demoRFMainX[6]
 	if math.Abs(o.head.x1-want) > 1e-12 {
 		t.Fatalf("随机轨落点 x1=%v want %v", o.head.x1, want)
 	}
@@ -775,7 +776,7 @@ func TestDemoRandomFallback(t *testing.T) {
 	seen := map[float64]bool{}
 	for _, no := range dd.notes {
 		ok := false
-		for _, x := range demoMainX {
+		for _, x := range demoRFMainX {
 			if math.Abs(no.head.x1-x) < 1e-12 {
 				ok = true
 			}

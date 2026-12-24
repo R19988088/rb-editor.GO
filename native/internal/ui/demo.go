@@ -120,6 +120,7 @@ func demoCurveFor(mode int, v float64) float64 {
 type demoCourtView struct {
 	side                   chart.Side
 	flipped                bool
+	reflesia               bool  // v3.49：悠久（6 代）768×1360 官方场地几何
 	boxL, boxT, boxR, boxB float32 // 视口 box（屏幕像素）
 	unit                   float64
 	x0, y0                 float64
@@ -419,6 +420,8 @@ type demoState struct {
 	hasRed  bool     // 至少有一颗红（1P）音符
 	hasBlue bool     // 至少有一颗蓝（2P）音符
 	skin    demoSkin // v3.28：自动演奏皮肤（悠久=6 代 / 经典=5 代原皮肤）
+	geoReflesia bool     // v3.49：演示轨迹/场地是否按 6 代官方 768×1360 几何构建
+	lanes       demoLaneSet // v3.49：该演示使用的轨位/上排落点几何
 
 	startMS  float64 // 演示起点（谱面时间 ms）
 	endMS    float64 // 演示结束时间
@@ -1130,14 +1133,20 @@ func demoAssignRandomLanes(notes []chart.MNote, cv []demoConvNote, order []int, 
 //   - position 1/3/5 为小号横条（240×72），中心对齐主轨 1/3/5。
 func demoBigBangBig(pos int) bool { return pos == 0 || pos == 6 }
 
-func demoBigBangX(pos int) float64 {
+func demoBigBangX(pos int) float64 { return demoBigBangXIn(pos, &demoLanesClassic) }
+
+// demoBigBangXIn 按指定轨位几何返回 BigBang 中心 x（经典 180/640；悠久 180/768）。
+func demoBigBangXIn(pos int, lanes *demoLaneSet) float64 {
+	if lanes == nil {
+		lanes = &demoLanesClassic
+	}
 	switch pos {
 	case 0:
-		return 180.0 / 640.0
+		return lanes.bigInset
 	case 6:
-		return 1.0 - 180.0/640.0
+		return 1.0 - lanes.bigInset
 	}
-	return demoMainX[demoClampInt(pos, 0, len(demoMainX)-1)]
+	return lanes.main[demoClampInt(pos, 0, len(lanes.main)-1)]
 }
 
 // demoPlanSide 对一侧（1P 红 / 2P 蓝）的已排序音符列表复刻 y1.y0.a() 的主算法
@@ -1149,7 +1158,11 @@ func demoBigBangX(pos int) float64 {
 //
 //	order：该侧音符的全局下标，已按 (round(hitTime), note number) 升序（y0.i 的排序器）；
 //	结果写入 out[全局下标]。
-func demoPlanSide(notes []chart.MNote, cv []demoConvNote, order []int, version int, two bool, hard bool, side chart.Side, rng *demoRng, out []demoPlan) {
+func demoPlanSide(notes []chart.MNote, cv []demoConvNote, order []int, version int, two bool, hard bool, side chart.Side, rng *demoRng, out []demoPlan, lanes *demoLaneSet) {
+	if lanes == nil {
+		lanes = &demoLanesClassic
+	}
+	mainX, topX := lanes.main, lanes.top
 	n := len(order)
 	if n == 0 {
 		return
@@ -1258,8 +1271,8 @@ func demoPlanSide(notes []chart.MNote, cv []demoConvNote, order []int, version i
 			gi := order[p]
 			lane := cv[gi].lane
 			if demoIsVertical(&notes[gi], lane, version) {
-				if li := cv[gi].laneIdx; li >= 0 && li < len(demoMainX) {
-					override[g+1] = demoMainX[li]
+				if li := cv[gi].laneIdx; li >= 0 && li < len(mainX) {
+					override[g+1] = mainX[li]
 				}
 			} else if lane >= 7 && lane < 10 && cv[gi].hasParent {
 				override[g+1] = 0.5
@@ -1308,13 +1321,13 @@ func demoPlanSide(notes []chart.MNote, cv []demoConvNote, order []int, version i
 				}
 				centerTopLeft = !centerTopLeft
 			}
-			planTopLane = demoClampInt(tl, 0, len(demoTopX)-1)
-			x1 = demoTopX[planTopLane]
+			planTopLane = demoClampInt(tl, 0, len(topX)-1)
+			x1 = topX[planTopLane]
 			// .so LiveNote ctor：2P 引擎（0x5a==1）先取 topLaneCenters[2−topLane] 再整体镜像
 			// x→1−x；演示模式 2P 蓝方场地用 180° 翻转视口（屏幕 = 1−court），故传 court 值时
 			// 取镜像前的 2−topLane 下标，经翻转视口后屏幕位置与真机一致。
 			if two && side == chart.SideBlue {
-				x1 = demoTopX[demoClampInt(2-planTopLane, 0, len(demoTopX)-1)]
+				x1 = topX[demoClampInt(2-planTopLane, 0, len(topX)-1)]
 			}
 		} else {
 			li := cv[gi].laneIdx
@@ -1323,9 +1336,9 @@ func demoPlanSide(notes []chart.MNote, cv []demoConvNote, order []int, version i
 				// 这里仅作异常谱面的防御性兜底。
 				li = 0
 			}
-			x1 = demoMainX[demoClampInt(li, 0, len(demoMainX)-1)]
+			x1 = mainX[demoClampInt(li, 0, len(mainX)-1)]
 			if notes[gi].Kind == chart.KindBigBang {
-				x1 = demoBigBangX(demoClampInt(int(math.Round(notes[gi].Lane)), 0, 6))
+				x1 = demoBigBangXIn(demoClampInt(int(math.Round(notes[gi].Lane)), 0, 6), lanes)
 			}
 		}
 		// 先抽签（无论之后是否被 vertical/0.5/override 覆盖，都消耗 RNG）；
@@ -1333,11 +1346,11 @@ func demoPlanSide(notes []chart.MNote, cv []demoConvNote, order []int, version i
 		var draw float64
 		if gid > 0 {
 			if math.IsNaN(cache[gid]) {
-				cache[gid] = demoMainX[rng.pick(len(demoMainX))]
+				cache[gid] = mainX[rng.pick(len(mainX))]
 			}
 			draw = cache[gid]
 		} else {
-			draw = demoMainX[rng.pick(len(demoMainX))]
+			draw = mainX[rng.pick(len(mainX))]
 		}
 		// spawnX（0x0a50–0x0a77）：vertical → laneX；上排且 parentId<0 → 0.5；
 		// 否则 override[gid] 有效则用之，否则用抽签值。
@@ -1416,6 +1429,11 @@ func demoClampInt(v, lo, hi int) int {
 
 // newDemoTraj 对应 FoldedFlight 构造（§4.3）。
 func newDemoTraj(x0, x1 float64, lane int, top bool, start, hit float64) demoTraj {
+	return newDemoTrajTopY(x0, x1, lane, top, start, hit, demoYEndTop)
+}
+
+// newDemoTrajTopY 同 newDemoTraj，但显式指定上排（TOP）落点线的 court y（v3.49 悠久用官方 871/1360）。
+func newDemoTrajTopY(x0, x1 float64, lane int, top bool, start, hit, topY float64) demoTraj {
 	c := demoCurve
 	p := 1 - 2*c
 	u0 := demoClamp01((x0 - c) / p)
@@ -1426,7 +1444,7 @@ func newDemoTraj(x0, x1 float64, lane int, top bool, start, hit float64) demoTra
 	u1 += float64(lane)
 	yEnd := 1.0
 	if top {
-		yEnd = demoYEndTop
+		yEnd = topY
 	}
 	return demoTraj{x0: x0, x1: x1, yEnd: yEnd, c: c, p: p, u0: u0, u1: u1, baseFly: hit - start, start: start, hit: hit}
 }
@@ -1509,6 +1527,12 @@ func (a *App) buildDemo() *demoState {
 	}
 	d.two = hasRed && hasBlue
 	d.hasRed, d.hasBlue = hasRed, hasBlue
+	// v3.49：悠久（6 代）皮肤使用官方 768×1360 场地几何（轨位 96..672 / 上排 128·384·640 / 落点线 871）。
+	d.geoReflesia = d.skin == demoSkinReflesia
+	d.lanes = demoLanesClassic
+	if d.geoReflesia {
+		d.lanes = demoLanesReflesia
+	}
 	// v1.10.0：按 y1.y0.a() + .so LiveNote ctor 的完整规则算出每颗音符的 x0 / x1 / 折返 lane。
 	conv := demoBuildConv(notes, st)
 	verInt := demoVersion(st, notes)
@@ -1530,7 +1554,7 @@ func (a *App) buildDemo() *demoState {
 			return conv[order[x]].num < conv[order[y]].num
 		})
 		// 1P（红）先处理、2P（蓝）后处理，RNG 是同一个实例——顺序与 y0.i 一致。
-		demoPlanSide(notes, conv, order, verInt, d.two, hard, side, rng, plans)
+		demoPlanSide(notes, conv, order, verInt, d.two, hard, side, rng, plans, &d.lanes)
 	}
 	noteHit := make([]int, 0, len(notes)) // d.notes[i] 头部命中事件在 d.hits 中的下标（非普通命中记 -1）
 	for _, side := range []chart.Side{chart.SideRed, chart.SideBlue} {
@@ -1569,7 +1593,7 @@ func (a *App) buildDemo() *demoState {
 				if longMs < 0 {
 					longMs = 0
 				}
-				tr := newDemoTraj(x0, x1, lane, top, hit-fly, hit)
+				tr := newDemoTrajTopY(x0, x1, lane, top, hit-fly, hit, d.lanes.topY)
 				hx := demoClamp(x1, tr.c, 1-tr.c)
 				ni := len(d.notes)
 				d.notes = append(d.notes, demoObj{
@@ -1582,16 +1606,16 @@ func (a *App) buildDemo() *demoState {
 					d.hits = append(d.hits, demoHitEv{t: hit + longMs, x: hx, y: tr.yEnd, side: side, gold: top, small: true, keep: true, noCharge: true, noteIdx: ni})
 				}
 			case n.Kind == chart.KindSlide && len(n.SlidePath) >= 2:
-				headLane := demoClampInt(int(math.Round(n.Lane)), 0, len(demoMainX)-1)
-				hx := demoMainX[headLane]
+				headLane := demoClampInt(int(math.Round(n.Lane)), 0, len(d.lanes.main)-1)
+				hx := d.lanes.main[headLane]
 				tr := newDemoTraj(x0, hx, lane, false, hit-fly, hit)
 				nodes := []demoNode{{x: hx, t: hit}}
 				last := hit
 				for k := 1; k < len(n.SlidePath); k++ {
 					p := n.SlidePath[k]
-					li := demoClampInt(int(math.Round(p.Lane)), 0, len(demoMainX)-1)
+					li := demoClampInt(int(math.Round(p.Lane)), 0, len(d.lanes.main)-1)
 					tk := math.Max(p.Time, last+1)
-					nodes = append(nodes, demoNode{x: demoMainX[li], t: tk})
+					nodes = append(nodes, demoNode{x: d.lanes.main[li], t: tk})
 					last = tk
 				}
 				ni := len(d.notes)
@@ -1605,7 +1629,7 @@ func (a *App) buildDemo() *demoState {
 				}
 			case n.Kind == chart.KindBigBang:
 				// RBFF v20 BigBang：纵向直落横条，命中为单次普通判定（不参与 JustReflec 发射）。
-				tr := newDemoTraj(x0, x1, 0, false, hit-fly, hit)
+				tr := newDemoTrajTopY(x0, x1, 0, false, hit-fly, hit, d.lanes.topY)
 				hx := demoClamp(x1, tr.c, 1-tr.c)
 				ni := len(d.notes)
 				rawPos := demoClampInt(int(math.Round(n.Lane)), 0, 6)
@@ -1617,7 +1641,7 @@ func (a *App) buildDemo() *demoState {
 				d.hits = append(d.hits, demoHitEv{t: hit, x: hx, y: 1, side: side, gold: true, noteIdx: ni, bigbang: true, bigbangBig: demoBigBangBig(rawPos)})
 			case n.Kind == chart.KindSwitch:
 				// RBFF v20 Switch：黄色 ON 长条；头 + 每个 SOP 检查点各一条判定事件（检查点不重复充能）。
-				tr := newDemoTraj(x0, x1, 0, false, hit-fly, hit)
+				tr := newDemoTrajTopY(x0, x1, 0, false, hit-fly, hit, d.lanes.topY)
 				hx := demoClamp(x1, tr.c, 1-tr.c)
 				nodes := []demoNode{{x: hx, t: hit}}
 				last := hit
@@ -1637,7 +1661,7 @@ func (a *App) buildDemo() *demoState {
 				}
 			default:
 				target := !top && targets[n.ID]
-				tr := newDemoTraj(x0, x1, lane, top, hit-fly, hit)
+				tr := newDemoTrajTopY(x0, x1, lane, top, hit-fly, hit, d.lanes.topY)
 				hx := demoClamp(x1, tr.c, 1-tr.c)
 				ni := len(d.notes)
 				d.notes = append(d.notes, demoObj{
@@ -2097,6 +2121,13 @@ func (a *App) setDemoSkin(sk demoSkin) {
 	if d == nil || !d.active || d.skin == sk {
 		return
 	}
+	// v3.49：经典（5 代 640×1024 轨位）与悠久（6 代官方 768×1360 轨位）场地几何不同：
+	// 切换皮肤时按新几何重建演示，并用 demoSeek 无缝回到当前演奏进度。
+	if d.geoReflesia != (sk == demoSkinReflesia) {
+		a.rebuildDemoForSkin(sk)
+		a.demoSE.Play("se_tab", 0.30)
+		return
+	}
 	d.skin = sk
 	if sk != demoSkinReflesia {
 		if len(d.fx) > 0 {
@@ -2111,6 +2142,34 @@ func (a *App) setDemoSkin(sk demoSkin) {
 		d.shakeT = -10
 	}
 	a.demoSE.Play("se_tab", 0.30)
+}
+
+// rebuildDemoForSkin 在演示进行中切换皮肤且场地几何变化（经典 ↔ 悠久）时重建演示：
+// 保留演奏进度/倍速/阶段/动画时钟，重放命中前缀（combo/JR/分数状态），不打断引擎播放位置。
+func (a *App) rebuildDemoForSkin(sk demoSkin) {
+	old := a.demo
+	if old == nil {
+		return
+	}
+	now, saved, speed, animT := old.now, old.savedNow, old.speed, old.animT
+	phase, finishAt := old.phase, old.finishAtMS
+	howtoPage, howtoWasPlay := old.howtoPage, old.howtoWasPlay
+	nd := a.buildDemo()
+	nd.skin = sk
+	nd.savedNow = saved
+	nd.speed = speed
+	nd.applyNoteSpeed()
+	nd.animT = animT
+	nd.howtoPage = howtoPage
+	nd.howtoWasPlay = howtoWasPlay
+	nd.phase = phase
+	// 原地更新结构体，保持持有 *demoState 的外部引用（界面/测试）继续有效。
+	*old = *nd
+	a.demo = old
+	a.demoSeek(now)
+	old.phase = phase
+	old.finishAtMS = finishAt
+	a.demoSE.Reset()
 }
 
 // restartDemo 从头再放一遍（结束画面「再看一遍」/ R 键）。
@@ -2522,11 +2581,15 @@ func (a *App) demoKeyDown(vk uint32, mods uint32) bool {
 func (a *App) demoLayoutNow() demoLayout {
 	two := false
 	hard := a.State.Difficulty == chart.Hard
+	reflesia := false
 	if a.demo != nil {
 		two = a.demo.two
 		hard = a.demo.diff == string(chart.Hard)
+		reflesia = a.demo.isReflesia()
+	} else {
+		reflesia = a.editorSkin == demoSkinReflesia
 	}
-	L := demoLayoutAt(newCanvas(a, a.r), two)
+	L := demoLayoutAtMode(newCanvas(a, a.r), two, reflesia)
 	L.hard = hard
 	return L
 }
@@ -2741,7 +2804,11 @@ func (l demoLayout) view(side chart.Side) demoCourtView {
 // midY 是场地可用区的垂直中点（暂停遮罩 / 完成卡片 / 按钮定位用）。
 func (l demoLayout) midY() float32 { return (l.areaTop + l.areaBot) / 2 }
 
-func demoLayoutAt(c *canvas, twoPlayer bool) demoLayout {
+// demoLayoutAt 是经典（5 代 640×1024）场地布局（测试/经典皮肤默认口径）。
+func demoLayoutAt(c *canvas, twoPlayer bool) demoLayout { return demoLayoutAtMode(c, twoPlayer, false) }
+
+// demoLayoutAtMode 按皮肤构建布局：reflesia=true 时场地改用 6 代官方 768×1360 几何。
+func demoLayoutAtMode(c *canvas, twoPlayer, reflesia bool) demoLayout {
 	var L demoLayout
 	L.w, L.h = c.w, c.h
 	L.padX = float32(math.Max(26, math.Min(96, float64(c.w)*0.05)))
@@ -2761,7 +2828,10 @@ func demoLayoutAt(c *canvas, twoPlayer bool) demoLayout {
 	}
 	L.twoPlayer = twoPlayer
 	h := L.areaBot - L.areaTop
-	if twoPlayer {
+	if reflesia {
+		L.courtR = makeDemoReflesiaCourtView(chart.SideRed, 0, L.areaTop, c.w, h, false)
+		L.courtB = makeDemoReflesiaCourtView(chart.SideBlue, 0, L.areaTop, c.w, h, twoPlayer)
+	} else if twoPlayer {
 		// 2P 同屏（.so 实测）：全场只有一块 Viewport、一次 glViewport(0,0,w,h)——1P 红与 2P 蓝共用
 		// 同一块全屏场地、同一尺度（unit 与单人完全相同）；蓝方不是另一块小视口，而是把同一份
 		// court 坐标按 (1−x, 1−y) 画出来（buildSceneSnapshot 里 side==1 的音符/圆盘整体 180° 旋转：
@@ -2938,7 +3008,7 @@ func (a *App) drawDemo(c *canvas) {
 	if d == nil {
 		return
 	}
-	L := demoLayoutAt(c, d.two)
+	L := demoLayoutAtMode(c, d.two, d.isReflesia())
 	L.hard = d.diff == string(chart.Hard)
 
 	// 1. 背景：shader_3 framePass（场地外侧 chrome）——classic theme=0 垂直渐变
@@ -3262,7 +3332,12 @@ func (a *App) drawDemoCourt(c *canvas, L demoLayout, side chart.Side, withBg boo
 	}
 	box := render.Rect{L: v.boxL, T: v.boxT, R: v.boxR, B: v.boxB}
 	refSkin := a.demo != nil && a.demo.skin == demoSkinReflesia
-	unitPx := v.runX() / 640.0
+	unitPx := float32(v.unit) // v3.49：6 代场地 unit=boxW/768；经典场地 unit=boxW/640
+	// 场地的轨位/上排落点几何：悠久（6 代）用官方 96..672 / 128·384·640 / 871，经典沿用 5 代 .so 表。
+	mainX, topX, topY := demoMainX, demoTopX, demoYEndTop
+	if L.courtR.reflesia {
+		mainX, topX, topY = demoRFMainX, demoRFTopX, demoRFTopYCourt
+	}
 	c.r.PushClip(box)
 	if withBg {
 		// v3.28：悠久皮肤使用 6 代官方场地背景 gmbg_00.ifs（386×616，与 640×1024 场地同比例 cover）。
@@ -3327,8 +3402,8 @@ func (a *App) drawDemoCourt(c *canvas, L demoLayout, side chart.Side, withBg boo
 	// 主轨 7 条（court.x = 主轨中心 ± 半轨宽，贯穿 court.y 0→1）；v3.32 悠久官方场地（截图1）无可见竖轨。
 	lw := v.runX() * float32(demoLaneW)
 	if !refSkin {
-		for i := 0; i < len(demoMainX); i++ {
-			cx := v.xAt(demoMainX[i])
+		for i := 0; i < len(mainX); i++ {
+			cx := v.xAt(mainX[i])
 			lx := cx - lw/2
 			col := rgba(255, 255, 255, 0.016)
 			if i%2 == 1 {
@@ -3339,7 +3414,7 @@ func (a *App) drawDemoCourt(c *canvas, L demoLayout, side chart.Side, withBg boo
 		}
 	}
 	// TOP 3 条（court.x = TOP 轨中心 0.11/0.5/0.89，贯穿 court.y 0 → 1−199/722）
-	tA, tB := v.lineY(0), v.lineY(demoYEndTop)
+	tA, tB := v.lineY(0), v.lineY(topY)
 	ttop, tbot := tA, tB
 	if ttop > tbot {
 		ttop, tbot = tbot, ttop
@@ -3351,7 +3426,7 @@ func (a *App) drawDemoCourt(c *canvas, L demoLayout, side chart.Side, withBg boo
 			// v3.32：悠久官方 TOP 轨道无常驻竖柱；绿色光柱 top_assist_bg 只在命中特效里出现（见 drawDemoRfHitFx）。
 			continue
 		}
-		cx := v.xAt(demoTopX[ti])
+		cx := v.xAt(topX[ti])
 		lx := cx - tw/2
 		c.fillSnap(lx, ttop, tw, tbot-ttop, rgba(255, 196, 81, 0.045))
 		c.dashedVPhysical(lx, ttop, tbot, rgba(255, 196, 81, 0.20), true)
@@ -3359,7 +3434,7 @@ func (a *App) drawDemoCourt(c *canvas, L demoLayout, side chart.Side, withBg boo
 	}
 	// 上排判定线（金）；悠久皮肤改为官方 gmparts 目标圈（见下）。
 	if !refSkin {
-		ty := v.lineY(demoYEndTop)
+		ty := v.lineY(topY)
 		c.r.FillRect(render.Rect{L: v.boxL + 10, T: ty - 1, R: v.boxR - 10, B: ty + 1}, rgba(255, 196, 81, 0.42))
 	}
 
@@ -3385,7 +3460,7 @@ func (a *App) drawDemoCourt(c *canvas, L demoLayout, side chart.Side, withBg boo
 		deg := demoRotateDeg(v)
 		c.r.SetAdditive(true)
 		for _, ti := range topIdxs {
-			px, py := v.pt(demoTopX[ti], demoYEndTop)
+			px, py := v.pt(topX[ti], topY)
 			c.pushRotate(px, py, deg)
 			c.r.DrawImage(mark, rect(-sz/2, -sz/2, sz, sz))
 			c.r.DrawImage(bar, rect(-sz/2, -bh/2, sz, bh))
@@ -3421,7 +3496,7 @@ func (a *App) drawDemoCourt(c *canvas, L demoLayout, side chart.Side, withBg boo
 			c.r.SetAdditive(true)
 		}
 		for _, ti := range topIdxs {
-			px, py := v.pt(demoTopX[ti], demoYEndTop)
+			px, py := v.pt(topX[ti], topY)
 			if pocketDrawn {
 				c.pushRotate(px, py, deg)
 				c.r.DrawImage(pocketImg, rect(-psz/2, -psz/2, psz, psz))
@@ -3466,7 +3541,8 @@ func (a *App) drawDemoCourt(c *canvas, L demoLayout, side chart.Side, withBg boo
 // glowStrength=0.18（0x3e3851ec）。shader 边缘混合 rim×0.82；细线整体以 rim 为主。
 func (a *App) drawDemoCourtRails(c *canvas, L demoLayout) {
 	v := L.courtR
-	if c == nil || c.r == nil || !v.valid() {
+	if c == nil || c.r == nil || !v.valid() || v.reflesia {
+		// v3.49：6 代官方场地无 5 代 .so 的四段侧轨线。
 		return
 	}
 	r := float32(0.96 * v.unit)
@@ -3519,7 +3595,7 @@ func (a *App) drawDemoJudgmentLines(c *canvas, L demoLayout) {
 	if a.demo != nil && a.demo.isReflesia() && c.r.HasImage("rf/line_normal_red") {
 		// v3.32：悠久官方判定线 = gmparts line_normal_{red,blue}(800×14 红线/蓝线) +
 		// line_normal_{red,blue}_bg(800×74 发光底带)，加法混合，水平铺满场地（截图 1 底部双粉 glow）。
-		unit := v.runX() / 640.0
+		unit := v.rfUnit() // v3.49：6 代官方 800×74/800×14 原生像素按 768 宽口径
 		fw := unit * 800
 		bgH := unit * 74
 		lnH := unit * 14
@@ -3698,6 +3774,12 @@ func (a *App) drawDemoObjects(c *canvas, L demoLayout) {
 		if refSkin {
 			// v3.31：slide 按住滑行时触点只显示官方 eff_just_* 星芒（drawDemoRFSlideTouchFx 内绘制）。
 			a.drawDemoRFSlideTouchFx(c, L, o, sx, sy, d.animT)
+			// v3.49：滑行头用 6 代 obj_gold 官方贴图（72px，按 768 口径），不再用 5 代 noteHead。
+			rsz := v.rfUnit() * float32(demoRFNoteSizeUX)
+			if !a.drawDemoRFNote(c, o, sx, sy, rsz, demoRotateDeg(v)) {
+				c.r.DrawImage(o.asset, rect(sx-rsz/2, sy-rsz/2, rsz, rsz))
+			}
+			continue
 		}
 		if !a.gmDrawNoteHead(c, o, sx, sy, sz, 1, 0) {
 			c.r.DrawImage(o.asset, rect(sx-sz/2, sy-sz/2, sz, sz))
@@ -3844,9 +3926,9 @@ func (a *App) drawDemoFly(c *canvas, L demoLayout, o *demoObj) {
 		a.drawDemoSwitchHead(c, L, o, sx, sy, 1, false)
 		return
 	}
-	if refSkin && o.kind != demoObjSlide {
-		// v3.28：悠久皮肤普通 / 金色 / 上排 / 长按头使用 6 代 gmobject 官方贴图（有效 72×72u）。
-		sz := v.runX() * demoRFNoteSizeUX / 640.0
+	if refSkin {
+		// v3.49：悠久皮肤所有音符头（含 slide 金球）使用 6 代 gmobject 官方贴图（官方原生 72px，按 768 宽口径）。
+		sz := v.rfUnit() * float32(demoRFNoteSizeUX)
 		ang := demoRotateDeg(v)
 		if o.kind == demoObjLong {
 			ang = demoLongCapDeg(L, o, o.head.kAt(d.now))
@@ -3911,7 +3993,7 @@ func (a *App) drawDemoHold(c *canvas, L demoLayout, o *demoObj) {
 		// v3.28：悠久皮肤长按保持头用 6 代 long_head_* 官方贴图（72u，随切线旋转）。
 		// v3.31：实机长按按住点只显示 6 代官方触点星芒（eff_just_*，0x50 档透明度）+ 尾光；
 		// v3.30 的 eff_loop 粒子球不是触点素材，已移除。
-		rsz := v.runX() * demoRFNoteSizeUX / 640.0 * pulse
+		rsz := v.rfUnit() * float32(demoRFNoteSizeUX) * pulse
 		if c.r != nil {
 			c.r.SetAdditive(true)
 			c.r.FillEllipseRadialGradient(sx, jy, rsz*0.95, rsz*0.95, sx, jy, rsz*0.95,
@@ -4314,8 +4396,9 @@ func (a *App) drawDemoHUD(c *canvas, L demoLayout) {
 	}
 	c.textLeft(sub, tx+tw+10, 15, 17, stSub)
 
-	// 中：连击
+	// 中：连击（v3.49：悠久皮肤连击由场内官方 HUD 绘制，顶栏不再重复显示）
 	cx := c.w / 2
+	if !d.isReflesia() {
 	if d.combo > 0 {
 		pop := float32(1)
 		if dt := d.animT - d.lastHitAnim; dt >= 0 && dt < 0.16 {
@@ -4341,6 +4424,7 @@ func (a *App) drawDemoHUD(c *canvas, L demoLayout) {
 		stR.Align = 1
 		stR.VAlign = 1
 		c.text("READY", render.Rect{L: cx - 80, T: 2, R: cx + 80, B: 33}, stR)
+	}
 	}
 
 	// 右：皮肤切换（经典 / 悠久）+ 按钮

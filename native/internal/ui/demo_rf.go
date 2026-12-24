@@ -86,13 +86,14 @@ func demoBigBangHitFxFrame(age float64) int {
 
 // demoBigBangHitFxSize 返回描边闪光贴图的绘制宽高：与 BigBang 底图同中心，
 // 按 6 代官方图像留白对齐（402×102 对应 362×74、282×102 对应 242×74）。
-func demoBigBangHitFxSize(runX float32, big bool) (fw, fh float32) {
+// unit 为 6 代官方逻辑像素→屏幕像素比例（v.rfUnit()）。
+func demoBigBangHitFxSize(unit float32, big bool) (fw, fh float32) {
 	baseW := float32(demoBigBangSmallWUX)
 	if big {
 		baseW = float32(demoBigBangBigWUX)
 	}
-	bw := runX * baseW / 640.0
-	bh := runX * float32(demoBigBangHUX) / 640.0
+	bw := unit * baseW
+	bh := unit * float32(demoBigBangHUX)
 	fw = bw * 402.0 / 362.0
 	if !big {
 		fw = bw * 282.0 / 242.0
@@ -126,11 +127,13 @@ func (a *App) drawDemoBigBang(c *canvas, L demoLayout, o *demoObj, sx, sy, alpha
 		return false
 	}
 	v := L.view(o.side)
-	w := v.runX() * float32(demoBigBangSmallWUX) / 640.0
+	// v3.49：BigBang 官方原生像素（360/240×72）按 768 宽口径换算。
+	unit := v.rfUnit()
+	w := unit * float32(demoBigBangSmallWUX)
 	if o.big {
-		w = v.runX() * float32(demoBigBangBigWUX) / 640.0
+		w = unit * float32(demoBigBangBigWUX)
 	}
-	h := v.runX() * float32(demoBigBangHUX) / 640.0
+	h := unit * float32(demoBigBangHUX)
 	if alpha < 1 {
 		// 先画一层柔光再画贴图，保持官方横条边缘清晰
 		col := [3]float32{255, 82, 82}
@@ -176,7 +179,7 @@ func (a *App) drawDemoBigBangHitFx(c *canvas, L demoLayout, f demoFx, age float6
 	sx, sy := v.pt(f.x, f.y)
 	// v3.30：官方 gmexp_00 exp1_bigbang 主特效（金色竖光柱 eff_line_00 + ef_a 星屑 + ef_b 星环 + ef 星芒）。
 	a.drawDemoRFBigBangExpFx(c, L, f, age, fo)
-	fw, fh := demoBigBangHitFxSize(v.runX(), f.bigbangBig)
+	fw, fh := demoBigBangHitFxSize(v.rfUnit(), f.bigbangBig)
 	c.r.SetAdditive(true)
 	c.pushRotate(sx, sy, demoRotateDeg(v))
 	c.r.DrawImageOpacity(asset, rect(-fw/2, -fh/2, fw, fh), 0.88*fo)
@@ -190,11 +193,13 @@ func (a *App) drawDemoBigBangHitFx(c *canvas, L demoLayout, f demoFx, age float6
 // drawDemoBigBangFallback 在无贴图时绘制圆角胶囊替代（单元测试/资源损坏兜底）。
 func (a *App) drawDemoBigBangFallback(c *canvas, L demoLayout, o *demoObj, sx, sy float32) {
 	v := L.view(o.side)
-	w := v.runX() * float32(demoBigBangSmallWUX) / 640.0
+	// v3.49：BigBang 官方原生像素（360/240×72）按 768 宽口径换算。
+	unit := v.rfUnit()
+	w := unit * float32(demoBigBangSmallWUX)
 	if o.big {
-		w = v.runX() * float32(demoBigBangBigWUX) / 640.0
+		w = unit * float32(demoBigBangBigWUX)
 	}
-	h := v.runX() * float32(demoBigBangHUX) / 640.0
+	h := unit * float32(demoBigBangHUX)
 	r, g, b := demoRGB(o.side, false)
 	c.pushRotate(sx, sy, demoRotateDeg(v))
 	c.roundBox(-w/2, -h/2, w, h, h/2, rgba(r, g, b, 0.86))
@@ -210,7 +215,7 @@ func (a *App) drawDemoSwitchHead(c *canvas, L demoLayout, o *demoObj, sx, sy, al
 		return false
 	}
 	v := L.view(o.side)
-	sz := v.runX() * float32(demoSwitchHeadUX) / 640.0
+	sz := v.rfUnit() * float32(demoSwitchHeadUX)
 	asset := demoSwitchHeadAsset(on)
 	// 外圈柔光（加法）
 	r, g, b := float32(255), float32(204), float32(64)
@@ -281,9 +286,9 @@ func (a *App) drawDemoSwitchBody(c *canvas, L demoLayout, o *demoObj, t float64)
 		return
 	}
 	// 6 代官方 uvrect 184/2=92：画布 94×314（含 1px 外边 + 两侧黑底留白），内部黄/紫光条 74 宽。
-	bw := v.runX() * float32(demoSwitchBodyFrameUX) / 640.0
+	bw := v.rfUnit() * float32(demoSwitchBodyFrameUX)
 	cx, cy := hx, (hy+ty)/2
-	sz := v.runX() * float32(demoSwitchHeadUX) / 640.0
+	sz := v.rfUnit() * float32(demoSwitchHeadUX)
 	deg := demoRotateDeg(v)
 	asset := demoSwitchBodyAsset(false)
 	onAsset := demoSwitchBodyAsset(true)
@@ -341,7 +346,7 @@ func (a *App) drawDemoSwitchHold(c *canvas, L demoLayout, o *demoObj, t float64)
 	}
 	v := L.view(o.side)
 	sx, sy := v.pt(o.hx, 1.0)
-	sz := v.runX() * float32(demoSwitchHeadUX) / 640.0
+	sz := v.rfUnit() * float32(demoSwitchHeadUX)
 	pulse := float32(1 + 0.06*math.Sin(t*0.02))
 	a.drawDemoRFSwitchHoldFx(c, L, o, t)
 	a.drawDemoSwitchHead(c, L, o, sx, sy, 1, true)

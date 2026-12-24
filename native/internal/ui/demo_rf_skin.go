@@ -367,15 +367,9 @@ func (a *App) drawDemoRfJudge(c *canvas, L demoLayout, f demoFx, p float32, base
 	}
 	v := L.view(f.side)
 	x, y := v.pt(f.x, f.y)
-	unit := v.runX() / 640.0
-	w := unit * 54.0
-	if f.judge == demoJudgeGreat {
-		w = unit * 60.0
-	} else if f.judge == demoJudgeGood {
-		w = unit * 56.0
-	} else if f.keep {
-		w = unit * 58.0
-	}
+	// v3.49：判定字按 6 代官方原生像素（768 宽口径：JUST 94×42 / GREAT 126×34 / GOOD 118×34 / KEEP 98×34）等比绘制。
+	unit := v.rfUnit()
+	w := float32(iw-2) * unit
 	h := w * float32(ih) / float32(iw)
 	ta := float32(1)
 	if p > 0.55 {
@@ -586,58 +580,12 @@ func drawDemoRfJRGauge(c *canvas, centerX, y, s float32, jrPercent float64, stoc
 }
 
 // drawDemoRfOfficialHud 是悠久（6 代）皮肤的对局 HUD：
-// 布局沿用既有 .so 口径不挪位，仅把分数 / 进度条 / 反射槽替换为 6 代官方 gmparts 贴图。
+// v3.49 起改为 6 代官方 768×1360 布局（见 demo_rf_hud6.go）：
+//   - 场地内分数（score_as_small 46×58 步进 44 + YOUR SCORE 126×16）(384,624)/(384,582)；
+//   - 场地内连击（combo_big_as_yellow 86×108 步进 84 + combo_big_yellow）(384,737)/(384,807)；
+//   - CLEAR GAUGE 块（cl_gauge_base_you 514×88 中心 384,968 + cl_gauge_line 502×20 @973 +
+//     420×20 填充 + 判定计数行 + 达成率）与 JR 反射槽 5×98×16 @947；
+//   - 2P 对手使用官方 rival 坐标（516/560、300/269、GAUGE@360、JR@354）。
 func (a *App) drawDemoRfOfficialHud(c *canvas, L demoLayout) {
-	d := a.demo
-	if d == nil || c == nil || c.r == nil || !d.active {
-		return
-	}
-	v := L.courtR
-	if !v.valid() {
-		return
-	}
-	s := float32(v.unit)
-	if s <= 0 {
-		return
-	}
-	st := demoHudStatsAt(d.hits, d.hitIdx, d.two, d.diff)
-	ax := demoHudAxisLayout(v.boxL, v.boxR, v.boxT, v.boxB, s)
-	viewW := v.boxR - v.boxL
-
-	// CLEAR GAUGE（官方 cl_gauge_*/hard_gauge_* 贴图；失败时回退既有 .so 绘制）
-	hard := d.diff == "Hard"
-	g1 := demoOfficialGaugeGeomForSide(L, false)
-	if !drawDemoRfGauge(c, g1, s, st.Gauge[0], hard) {
-		drawDemoOfficialGauge(c, g1, s, st.Gauge[0])
-	}
-	if d.two {
-		g2 := demoOfficialGaugeGeomForSide(L, true)
-		if !drawDemoRfGauge(c, g2, s, st.Gauge[1], hard) {
-			drawDemoOfficialGauge(c, g2, s, st.Gauge[1])
-		}
-	}
-
-	drawDemoWindowBar(c, demoWindowBarLayout(ax.CenterX, v.boxB, s, hard))
-
-	// 分数两行：6 代官方 score_as_small 数字 + YOUR SCORE 标签
-	if !a.drawDemoRfScoreRow(c, st.Score[0], ax.ScoreP1Y, ax.CenterX, s, viewW, false) {
-		_, p1Col := demoScoreColors(false)
-		drawDemoScoreRow(c, demoScoreLayout(st.Score[0], ax.ScoreP1Y, ax.CenterX, viewW, s, false), p1Col)
-	}
-	if d.two {
-		if !a.drawDemoRfScoreRow(c, st.Score[1], ax.ScoreP2Y, ax.CenterX, s, viewW, true) {
-			p2Col, _ := demoScoreColors(false)
-			drawDemoScoreRow(c, demoScoreLayout(st.Score[1], ax.ScoreP2Y, ax.CenterX, viewW, s, true), p2Col)
-		}
-	}
-
-	// JUST REFLEC GAUGE：官方 jr_gauge_tubu 填充
-	drawDemoRfJRGauge(c, ax.JRGaugeX1, ax.ScoreP1Y, s, st.JRPercent[0], st.JRStock[0], false, false)
-	if d.two {
-		drawDemoRfJRGauge(c, ax.JRGaugeX2, ax.ScoreP2Y, s, st.JRPercent[1], st.JRStock[1], true, true)
-	}
-
-	if d.two {
-		drawDemoRival(c, demoRivalLayout(v.boxL, ax.ScoreP1Y, s, st.Score[0], st.Score[1]))
-	}
+	a.drawDemoRfOfficialHud6(c, L)
 }
