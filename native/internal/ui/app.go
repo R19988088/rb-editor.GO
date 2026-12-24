@@ -71,6 +71,7 @@ type App struct {
 	// v3.29：编辑器皮肤（经典 5 代 / 悠久 6 代），顶栏切换；0 = 悠久（demoSkinReflesia）。
 	editorSkin         demoSkin
 	editorSkinHoverBtn int              // 0 无，1 经典，2 悠久
+	demoFrameStyle     int              // v3.54：悠久演奏模式街机框体风格（0..5 → gmframe_00..05）
 	diffDrag           *diffDragState   // 顶部难度页签按下/左右拖拽（调该难度的等级 1..12）
 	offDrag            *offsetDragState // 右侧栏「谱面 offset」字段拖拽调值
 	offClick           offsetClickInfo  // 上次在「谱面 offset」字段上按下的时间/位置（双击判定）

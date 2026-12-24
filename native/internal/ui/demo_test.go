@@ -913,7 +913,7 @@ func TestDemoSpeedControl(t *testing.T) {
 	if d.speed != 1.0 {
 		t.Fatalf("默认倍速=%v want 1.0", d.speed)
 	}
-	L := demoLayoutAt(c, d.two)
+	L := demoLayoutAtMode(c, d.two, d.isReflesia())
 	// 滑块在右侧面板：窗口右半区、贴右缘内 padX，且在场地可用区内
 	if L.spdTrack.L < c.w/2 || math.Abs(float64(L.spdTrack.R-(c.w-L.padX))) > 0.01 {
 		t.Fatalf("速度滑块未在右侧: track=%+v w=%v padX=%v", L.spdTrack, c.w, L.padX)
@@ -1174,7 +1174,7 @@ func TestDemoPanelSwitch(t *testing.T) {
 	if d.diff != "Basic" || d.noteCount != 8 {
 		t.Fatalf("初始演示 diff=%q noteCount=%d want Basic/8", d.diff, d.noteCount)
 	}
-	L := demoLayoutAt(c, d.two)
+	L := demoLayoutAtMode(c, d.two, d.isReflesia())
 	// 上下留空（编辑器 UI 布局，非 .so 场地常数）各减 20%：topH 44→35.2、areaTop 46→36.8、底栏 56→44.8
 	if math.Abs(float64(L.topH-44*0.8)) > 0.01 || math.Abs(float64(L.areaTop-46*0.8)) > 0.01 {
 		t.Fatalf("顶部留空 topH=%v areaTop=%v want 35.2/36.8", L.topH, L.areaTop)

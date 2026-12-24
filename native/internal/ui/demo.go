@@ -467,15 +467,16 @@ type demoState struct {
 	hoverDiff                                     [3]bool
 	hoverSkin                                     [2]bool // v3.28：顶栏「经典 / 悠久」皮肤切换悬停
 	// v3.25：官方 HOW TO PLAY 弹层（how_1..6）与像素级暂停面板按钮交互
-	howtoPage     int  // 0=关闭，1..6=打开对应官方教程页
-	howtoWasPlay  bool // 打开弹层前是否处于播放态（关闭时恢复）
-	hoverHowto    bool
-	hoverHowPrev  bool
-	hoverHowNext  bool
-	hoverHowClose bool
-	hoverPResume  bool
-	hoverPRestart bool
-	hoverPExit    bool
+	howtoPage       int  // 0=关闭，1..6=打开对应官方教程页
+	howtoWasPlay    bool // 打开弹层前是否处于播放态（关闭时恢复）
+	hoverHowto      bool
+	hoverFrameStyle bool // v3.54：右侧「框体 N/6」按钮悬停
+	hoverHowPrev    bool
+	hoverHowNext    bool
+	hoverHowClose   bool
+	hoverPResume    bool
+	hoverPRestart   bool
+	hoverPExit      bool
 }
 
 // 演示倍速范围：1.0–3.0，步进 0.1（用户需求：右侧切换，小数点后 1 位，如 x2.5）。
@@ -2679,6 +2680,7 @@ func (a *App) demoMouseMove(x, y float32) {
 		return
 	}
 	d.hoverHowto = L.howtoBtn.contains(x, y)
+	d.hoverFrameStyle = L.frameStyleBtn.h() > 0 && L.frameStyleBtn.contains(x, y)
 	if d.phase == demoPaused {
 		d.hoverPResume = L.pResumeBtn.contains(x, y)
 		d.hoverPRestart = L.pRestartBtn.contains(x, y)
@@ -2718,6 +2720,7 @@ func (a *App) demoMouseLeave() {
 	d.hoverDiff = [3]bool{}
 	d.hoverSkin = [2]bool{}
 	d.hoverHowto, d.hoverHowPrev, d.hoverHowNext, d.hoverHowClose = false, false, false, false
+	d.hoverFrameStyle = false
 	d.hoverPResume, d.hoverPRestart, d.hoverPExit = false, false, false
 }
 
@@ -2809,6 +2812,8 @@ func (a *App) demoMouseDown(x, y float32) {
 		}
 	}
 	switch {
+	case L.frameStyleBtn.h() > 0 && L.frameStyleBtn.contains(x, y):
+		a.cycleDemoFrameStyle()
 	case L.howtoBtn.contains(x, y):
 		a.openDemoHowto(1)
 	case L.exitBtn.contains(x, y):
@@ -2835,26 +2840,27 @@ func (a *App) demoMouseDown(x, y float32) {
 // ── 演示布局 ────────────────────────────────────────────────────────────────
 
 type demoLayout struct {
-	w, h       float32
-	padX       float32
-	topH       float32
-	areaTop    float32 // 场地可用区上沿（顶栏下方）
-	areaBot    float32 // 场地可用区下沿（进度条上方）
-	twoPlayer  bool
-	hard       bool          // v3.25：Hard 才显示中心 TOP 轨/目标圈；Basic/Medium 只保留左右两个
-	courtR     demoCourtView // 1P 红：正向场
-	courtB     demoCourtView // 2P 蓝：与 1P 同一块全屏场地；双人时 flipped=true（(1−x,1−y) 旋转 180°）
-	progY      float32
-	hintY      float32
-	pauseBtn   uiRect
-	exitBtn    uiRect
-	skinBtns   [2]uiRect // v3.28：顶栏皮肤切换（[0]=经典 / [1]=悠久）
-	replayBtn  uiRect
-	backBtn    uiRect
-	diffBtns   [3]uiRect // 右侧难度切换按钮 Basic / Medium / Hard
-	spdTrack   uiRect    // 右侧速度滑块（左右拖拽 1.0–3.0，步进 0.1）
-	restartBtn uiRect    // 右侧「重新开始」按钮
-	howtoBtn   uiRect    // 右侧「玩法说明」按钮（打开 IPA how_1..6 官方教程）
+	w, h          float32
+	padX          float32
+	topH          float32
+	areaTop       float32 // 场地可用区上沿（顶栏下方）
+	areaBot       float32 // 场地可用区下沿（进度条上方）
+	twoPlayer     bool
+	hard          bool          // v3.25：Hard 才显示中心 TOP 轨/目标圈；Basic/Medium 只保留左右两个
+	courtR        demoCourtView // 1P 红：正向场
+	courtB        demoCourtView // 2P 蓝：与 1P 同一块全屏场地；双人时 flipped=true（(1−x,1−y) 旋转 180°）
+	progY         float32
+	hintY         float32
+	pauseBtn      uiRect
+	exitBtn       uiRect
+	skinBtns      [2]uiRect // v3.28：顶栏皮肤切换（[0]=经典 / [1]=悠久）
+	replayBtn     uiRect
+	backBtn       uiRect
+	diffBtns      [3]uiRect // 右侧难度切换按钮 Basic / Medium / Hard
+	spdTrack      uiRect    // 右侧速度滑块（左右拖拽 1.0–3.0，步进 0.1）
+	restartBtn    uiRect    // 右侧「重新开始」按钮
+	howtoBtn      uiRect    // 右侧「玩法说明」按钮（打开 IPA how_1..6 官方教程）
+	frameStyleBtn uiRect    // v3.54：悠久皮肤右侧「框体 1/6」切换按钮（经典皮肤为空）
 	// v3.25：暂停面板三按钮（对应 how_6：つづける / 最初から / 終了）
 	pResumeBtn  uiRect
 	pRestartBtn uiRect
@@ -2943,10 +2949,14 @@ func demoLayoutAtMode(c *canvas, twoPlayer, reflesia bool) demoLayout {
 		spdBH    float32 = 22
 		restartH float32 = 36
 		howtoH   float32 = 32
+		frameH   float32 = 32
 	)
 	panelL := c.w - L.padX - panelW
 	panelR := c.w - L.padX
 	totalH := diffLblH + 4 + diffBH + 16 + spdLblH + 6 + spdBH + 16 + restartH + 10 + howtoH
+	if reflesia {
+		totalH += 8 + frameH
+	}
 	y := L.midY() - totalH/2
 	const dGap float32 = 6
 	dw := (panelW - 2*dGap) / 3
@@ -2960,6 +2970,11 @@ func demoLayoutAtMode(c *canvas, twoPlayer, reflesia bool) demoLayout {
 	L.restartBtn = uiRect{L: panelL, T: y, R: panelR, B: y + restartH}
 	// v3.25：重新开始下方新增「玩法说明 H」（官方 how_1..6 教程弹层入口）
 	L.howtoBtn = uiRect{L: panelL, T: y + restartH + 10, R: panelR, B: y + restartH + 10 + howtoH}
+	// v3.54：悠久皮肤在「玩法说明」下方提供官方街机框体风格切换（gmframe_00..05）。
+	if reflesia {
+		ft := y + restartH + 10 + howtoH + 8
+		L.frameStyleBtn = uiRect{L: panelL, T: ft, R: panelR, B: ft + frameH}
+	}
 
 	// 暂停面板三按钮（居中横排，对应官方 how_6 的三项：继续 / 最初から / 終了）
 	pw, ph, pgap := float32(150), float32(42), float32(16)
@@ -4618,6 +4633,10 @@ func (a *App) drawDemoPanel(c *canvas, L demoLayout) {
 
 	// v3.25：玩法说明按钮（打开官方 HOW TO PLAY 教程页）
 	a.drawDemoHudBtn(c, L.howtoBtn, "玩法说明 H", d.hoverHowto, false)
+	// v3.54：悠久皮肤框体风格切换（gmframe_00..05 六种官方街机框体）
+	if L.frameStyleBtn.h() > 0 {
+		a.drawDemoHudBtn(c, L.frameStyleBtn, demoRFFrameStyleLabel(a.demoFrameStyle), d.hoverFrameStyle, false)
+	}
 }
 
 func (a *App) drawDemoHudBtn(c *canvas, r uiRect, label string, hover, danger bool) {

@@ -23,7 +23,30 @@ const (
 	demoRFFrameMarginX     = 15.0 // (798 − 768) / 2：框体相对场地左右各宽出 15 逻辑像素
 	demoRFFrameTimerFrames = 112  // timer_eff 00..55 × 每张 2 帧
 	demoRFFrameStyle       = 0    // 默认 gmframe_00（棕木板 + 金框，官方默认框体）
+	demoRFFrameStyleCount  = 6    // v3.54：官方 6 种街机框体风格 gmframe_00..05
 )
+
+// demoRFFrameStyleNorm 把框体风格编号规整到 0..5（越界回落到官方默认 00）。
+func demoRFFrameStyleNorm(s int) int {
+	s %= demoRFFrameStyleCount
+	if s < 0 {
+		s += demoRFFrameStyleCount
+	}
+	return s
+}
+
+// demoRFFrameStyleLabel 是右侧切换按钮文案（如「框体 1/6」）。
+func demoRFFrameStyleLabel(s int) string {
+	return fmt.Sprintf("框体 %d/%d", demoRFFrameStyleNorm(s)+1, demoRFFrameStyleCount)
+}
+
+// cycleDemoFrameStyle 顺次切换悠久街机框体风格（0→1→…→5→0），立即生效不打断播放。
+func (a *App) cycleDemoFrameStyle() {
+	a.demoFrameStyle = demoRFFrameStyleNorm(a.demoFrameStyle + 1)
+	if a.demoSE != nil {
+		a.demoSE.Play("se_tab", 0.30)
+	}
+}
 
 // gmframe 场景层类别（用于按难度 / 红蓝侧 / 帧号替换贴图名）。
 const (
@@ -123,8 +146,9 @@ func (a *App) drawDemoRfFrame6(c *canvas, L demoLayout) {
 		localCol, rivalCol = "blue", "red"
 	}
 	tick := demoRFFrameTick(d.now)
+	style := demoRFFrameStyleNorm(a.demoFrameStyle)
 	for _, q := range demoRFFrameLayers {
-		asset := fmt.Sprintf("rfui/gmframe%02d_%s", demoRFFrameStyle, demoRFFrameTex(q, d.diff, localCol, rivalCol, tick))
+		asset := fmt.Sprintf("rfui/gmframe%02d_%s", style, demoRFFrameTex(q, d.diff, localCol, rivalCol, tick))
 		if !c.r.HasImage(asset) {
 			continue
 		}
