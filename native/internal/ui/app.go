@@ -140,6 +140,10 @@ type App struct {
 	fieldScrub *fieldScrubState // 拖拽中间判定线/标尺尺子调节进度（松开后空格从当前位置继续播放）
 	volDrag    int              // 0 无，1 音乐，2 打击音
 
+	// v3.57：编辑器波形显示（高分辨率包络 + 分块位图缓存，滚动时只重建边缘块）
+	waveHi    *waveformHi
+	waveCache waveCache
+
 	// 右侧栏（歌曲信息 / 音频 / 偏移补偿）
 	rpInputs     []*textInput
 	rpFocus      int     // -1 无焦点，否则 rpInputs 下标

@@ -17,6 +17,8 @@ type LoadedAudio struct {
 	DurationMS float64 // max(0, decoded.Duration()*1000 - ClientLeadMS)
 	Waveform   *Waveform
 	Spectrum   *BandAnalysis
+	// Display 是编辑器绘制专用的高分辨率波形（约 0.5ms/桶）；不影响 Waveform 的 oracle/工程语义。
+	Display *Waveform
 }
 
 // PrepareAudio 解码字节并生成波形与三频段频谱（等价 applyAudio 的解码 + worker 分析）。
@@ -40,6 +42,7 @@ func PrepareDecoded(dec *DecodedAudio) *LoadedAudio {
 		DurationMS: dur,
 		Waveform:   BuildWaveform(ch0, dec.SampleRate, 0),
 		Spectrum:   AnalyzeWorker(ch0, dec.SampleRate),
+		Display:    BuildDisplayWaveform(ch0, dec.SampleRate),
 	}
 }
 

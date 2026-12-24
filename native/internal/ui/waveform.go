@@ -84,7 +84,15 @@ func quant8(v int) int {
 }
 
 // drawWaveRegion 将可见波形画入区域 [x0,x1]，以区域中心为轴对称展开（幅度 = 半宽）。
-func (a *App) drawWaveRegion(c *canvas, g stageGeom, x0, x1 float32) {
+// 有高分辨率显示波形（waveHi）时走分块位图缓存路径；否则退回按桶 FillRect 的 legacy 路径。
+func (a *App) drawWaveRegion(c *canvas, g stageGeom, region int, x0, x1 float32) {
+	if a.waveHi != nil {
+		bodyClip := render.Rect{L: x0, T: g.bodyT, R: x1, B: g.bodyT + g.bodyHState}
+		c.r.PushClip(bodyClip)
+		a.drawWaveRegionCached(c, g, region, x0, x1)
+		c.r.PopClip()
+		return
+	}
 	wf := a.State.Waveform
 	if wf == nil {
 		return
@@ -155,8 +163,8 @@ func (a *App) drawWaveSides(c *canvas, g stageGeom) {
 	leftR := g.fieldL + 546
 	rightL := g.fieldL + 630
 	rightR := g.fieldR
-	a.drawWaveRegion(c, g, leftL, leftR)
-	a.drawWaveRegion(c, g, rightL, rightR)
+	a.drawWaveRegion(c, g, 0, leftL, leftR)
+	a.drawWaveRegion(c, g, 2, rightL, rightR)
 }
 
 // drawWaveCenter 在中央 AUDIO 列内绘制原始窄幅波形（上游 84px 列）。
@@ -168,13 +176,20 @@ func (a *App) drawWaveCenter(c *canvas, g stageGeom, inner render.Rect) {
 	if inner.R <= inner.L {
 		return
 	}
+	center := inner.L + (inner.R-inner.L)/2
+	if a.waveHi != nil {
+		// 高分辨率缓存路径：84px 列，以列中心为轴、半宽 42。
+		c.r.PushClip(inner)
+		a.drawWaveRegionCached(c, g, 1, center-42, center+42)
+		c.r.PopClip()
+		return
+	}
 	// 用一个临时 region 绘制，裁剪到 inner（而不是把边框也盖住）。
 	wf := a.State.Waveform
 	sp, ok := a.visibleWave(g)
 	if !ok {
 		return
 	}
-	center := inner.L + (inner.R-inner.L)/2
 	half := float32(42)
 	yOf := func(b float64) float32 {
 		return g.bodyT + float32((sp.bTop-b)/sp.span*float64(sp.h))

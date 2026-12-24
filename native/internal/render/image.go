@@ -231,16 +231,28 @@ func (r *Renderer) DrawImage(name string, dst Rect) {
 	r.DrawImageOpacity(name, dst, 1)
 }
 
+// DrawImageExact 跳过自动 mip 生成，直接按当前变换绘制命名图片（供自绘位图缓存使用，
+// 位图本身已按目标物理像素生成，避免再次降采样造成糊化或额外开销）。
+func (r *Renderer) DrawImageExact(name string, dst Rect) {
+	r.drawBitmap(name, dst, 1, false)
+}
+
 // DrawImageOpacity 以给定不透明度把命名图片拉伸绘制到 dst 矩形。
 func (r *Renderer) DrawImageOpacity(name string, dst Rect, opacity float32) {
+	r.drawBitmap(name, dst, opacity, true)
+}
+
+func (r *Renderer) drawBitmap(name string, dst Rect, opacity float32, allowMip bool) {
 	if r.rt == 0 || dst.Empty() {
 		return
 	}
 	use := name
-	if d, ok := r.images[name]; ok && d.w > 0 && r.dpi > 0 {
-		targetPx := int(math.Round(float64(dst.W() * r.dpi / 96)))
-		if targetPx >= 1 && targetPx*2 <= d.w {
-			use = r.ensureMip(name, targetPx)
+	if allowMip {
+		if d, ok := r.images[name]; ok && d.w > 0 && r.dpi > 0 {
+			targetPx := int(math.Round(float64(dst.W() * r.dpi / 96)))
+			if targetPx >= 1 && targetPx*2 <= d.w {
+				use = r.ensureMip(name, targetPx)
+			}
 		}
 	}
 	bmp := r.ensureBitmap(use)
@@ -250,4 +262,13 @@ func (r *Renderer) DrawImageOpacity(name string, dst Rect, opacity float32) {
 	d := [4]float32{dst.L, dst.T, dst.R, dst.B}
 	// DrawBitmap(bitmap, destRect, opacity, interpolationMode=LINEAR, srcRect=nil, transform=nil)
 	win32.ComMethod(r.rt, rtDrawBitmap, bmp, uintptr(unsafe.Pointer(&d)), f32(opacity), 1, 0, 0)
+}
+
+// RemoveImage 删除命名图片并释放其 GPU 位图与派生缓存（用于动态生成的临时缓存图）。
+func (r *Renderer) RemoveImage(name string) {
+	if name == "" {
+		return
+	}
+	r.dropDerived(name)
+	delete(r.images, name)
 }

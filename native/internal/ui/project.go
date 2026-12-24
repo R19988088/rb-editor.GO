@@ -439,6 +439,8 @@ func (a *App) clearAudioDisplay() {
 	a.State.Duration = 0
 	a.State.Waveform = nil
 	a.State.Spectrum = nil
+	a.waveHi = nil
+	a.resetWaveCache()
 	if a.engine != nil {
 		a.engine.SetAudio(nil)
 	}
@@ -822,6 +824,8 @@ func (a *App) applyLoadedAudio(loaded *audio.LoadedAudio) {
 		a.State.AudioMS = 0
 		a.State.Waveform = nil
 		a.State.Spectrum = nil
+		a.waveHi = nil
+		a.resetWaveCache()
 		if a.engine != nil {
 			a.engine.SetAudio(nil)
 		}
@@ -831,6 +835,8 @@ func (a *App) applyLoadedAudio(loaded *audio.LoadedAudio) {
 	a.State.AudioMS = loaded.DurationMS + audio.ClientLeadMS
 	a.refreshDuration()
 	a.State.Waveform = convertWaveform(loaded.Waveform)
+	a.resetWaveCache()
+	a.waveHi = newWaveformHi(loaded.Display)
 	durSec := loaded.DurationMS / 1000
 	if loaded.Waveform != nil && loaded.Waveform.Duration > 0 {
 		durSec = loaded.Waveform.Duration
