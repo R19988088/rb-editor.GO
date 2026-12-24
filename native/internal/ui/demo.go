@@ -3120,6 +3120,12 @@ func (a *App) drawDemo(c *canvas) {
 	a.drawDemoOfficialHud(c, L)
 	c.setOriginOffset(0, 0)
 
+	// 3.8 v3.52：悠久（6 代）官方街机框体 overlay（gmframe 798×1360，含顶部 ROUND/DIFFICULTY 铭牌、
+	// 底部双人名牌 + VS 徽章、timer_eff 循环动画）；压在场地/音符/特效/HUD 之上，不随震屏移动。
+	if d.isReflesia() {
+		a.drawDemoRfFrame6(c, L)
+	}
+
 	// 4. 暂停遮罩（压在场地之上、HUD 之下，按钮保持可读）
 	if d.phase == demoPaused {
 		a.drawDemoPaused(c, L)
