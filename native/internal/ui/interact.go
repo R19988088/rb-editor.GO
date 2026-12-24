@@ -346,6 +346,12 @@ func (a *App) fieldMouseDown(g stageGeom, mx, my float32, mods uint32) {
 		}
 		return
 	}
+	// v3.56：中间判定线（时间胶囊）与左侧小节标尺可直接拖拽进度，优先级高于音符/小节线操作，
+	// 拖拽期间及松开前都不会触发放置音符。
+	if a.fieldScrubAt(g, mx, my) {
+		a.beginFieldScrub(my)
+		return
+	}
 	shift := mods&win32.MK_SHIFT != 0
 	tool := a.State.Tool
 	// 小节线：Ctrl+按住拖拽 = 拉伸小节并重算 BPM；点击 = 选中该小节（左侧出现拍号卡）。
@@ -421,7 +427,8 @@ func (a *App) fieldMouseDown(g stageGeom, mx, my float32, mods uint32) {
 		isTop := hit.kind == "top"
 		just := !isTop && a.State.Place.JustReflec
 		isRandom := !just && chart.RandomEnabled(a.State.Place, isTop)
-		vo := !isTop && (a.State.Place.Vo || isRandom)
+		// 普通入场（Place.Vo=false）有随机入场角度；勾选「直着下落（VO）」才是 voFlag=2 直落。
+		vo := !isTop && a.State.Place.Vo
 		a.addNote(chart.MNote{
 			ID: newID, Side: hit.side, Lane: float64(hit.lane), Top: chart.Bool(isTop),
 			Time: t, Kind: chart.KindNote, Random: chart.Bool(isRandom), Vo: chart.Bool(vo),
@@ -535,6 +542,13 @@ func (a *App) MouseMove(x, y float32) {
 	// 顶部难度页签左右拖拽：调该难度的等级（1..12）
 	if a.diffDrag != nil {
 		a.dragDiffLevel(x)
+		return
+	}
+	// 拖拽中间判定线 / 左侧标尺调节进度（v3.56；不触发当前工具放音符）
+	if a.fieldScrub != nil {
+		g := a.geom()
+		_, my := fieldLocal(g, x, y)
+		a.dragFieldScrub(g, my)
 		return
 	}
 	// Ctrl 拖拽小节线（拉伸重算 BPM）
@@ -704,6 +718,10 @@ func (a *App) MouseUp(x, y float32, button int, mods uint32) {
 	// 顶部难度页签松手：拖过 = 改完该难度的等级；没拖 = 点击切换难度
 	if a.diffDrag != nil {
 		a.diffTabMouseUp()
+		return
+	}
+	if a.fieldScrub != nil {
+		a.endFieldScrub()
 		return
 	}
 	if a.seeking {

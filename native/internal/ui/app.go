@@ -136,8 +136,9 @@ type App struct {
 	lastSettings string
 
 	// 播放条 / 音量 / 延迟输入交互状态
-	seeking bool
-	volDrag int // 0 无，1 音乐，2 打击音
+	seeking    bool
+	fieldScrub *fieldScrubState // 拖拽中间判定线/标尺尺子调节进度（松开后空格从当前位置继续播放）
+	volDrag    int              // 0 无，1 音乐，2 打击音
 
 	// 右侧栏（歌曲信息 / 音频 / 偏移补偿）
 	rpInputs     []*textInput

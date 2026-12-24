@@ -2047,6 +2047,7 @@ func (a *App) enterDemo() {
 	a.hoverTip = ""
 	a.demoBtnHover = false
 	a.seeking = false
+	a.fieldScrub = nil
 	a.volDrag = 0
 
 	d := a.buildDemo()

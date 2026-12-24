@@ -283,6 +283,7 @@ func (a *App) clearEditTransients() {
 	a.hoverTip = ""
 	a.mouseInField = false
 	a.seeking = false
+	a.fieldScrub = nil
 	a.volDrag = 0
 	a.rpBlurAll()
 	a.selBar = -1
