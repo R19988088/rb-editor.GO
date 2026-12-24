@@ -346,6 +346,12 @@ func (a *App) fieldMouseDown(g stageGeom, mx, my float32, mods uint32) {
 		}
 		return
 	}
+	// v3.58：中央 AUDIO 时间轴列：点击任意位置直接跳转进度（按住继续拖动则连续调节），
+	// 优先级高于判定线抓取与当前工具，不触发放置音符。
+	if a.fieldCenterSeekAt(g, mx, my) {
+		a.clickCenterSeek(g, my)
+		return
+	}
 	// v3.56：中间判定线（时间胶囊）与左侧小节标尺可直接拖拽进度，优先级高于音符/小节线操作，
 	// 拖拽期间及松开前都不会触发放置音符。
 	if a.fieldScrubAt(g, mx, my) {
@@ -1011,7 +1017,7 @@ func (a *App) KeyDown(vk uint32, mods uint32) bool {
 		return true // 输入框聚焦时吞掉全局快捷键（与网页版 isEditableTarget 一致）
 	}
 	if vk == ' ' {
-		// 对应上游 Space：有音频缓冲时播放/暂停（暂停回到本次起播位置）
+		// 编辑器空格：有音频缓冲时播放/暂停；暂停停在当前位置，再按空格从停留位置继续
 		a.togglePlay()
 		return true
 	}

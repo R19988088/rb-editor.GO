@@ -72,6 +72,20 @@ func (a *App) transportRect() (stageGeom, transportGeom, *canvas) {
 
 // ── 播放 / 倍速 / 跳转 ──────────────────────────────────────────────────
 
+// pauseAtCurrent 暂停播放并把播放头停在当前位置（编辑器语义：空格播放→暂停→再播都从停下的地方继续）。
+// Engine.Pause 沿用上游「暂停回到本次起播点」语义，因此暂停后再 Seek(pos) 把位置钉在暂停时刻。
+func (a *App) pauseAtCurrent() {
+	if a.engine == nil {
+		a.State.Playing = false
+		return
+	}
+	pos := a.engine.NowMS()
+	a.engine.Pause()
+	a.engine.Seek(pos)
+	a.State.Playing = a.engine.State().Playing
+	a.State.Now = a.engine.NowMS()
+}
+
 func (a *App) togglePlay() {
 	if a.engine == nil || !a.State.HasAudio {
 		// 对应上游 onKey Space 的 `if (bufferRef.current)` 与 play() 的无 buffer 直接返回
@@ -79,9 +93,7 @@ func (a *App) togglePlay() {
 	}
 	st := a.engine.State()
 	if st.Playing {
-		a.engine.Pause()
-		a.State.Playing = false
-		a.State.Now = a.engine.NowMS()
+		a.pauseAtCurrent()
 		return
 	}
 	a.engine.SetNotes(a.currentNotes())

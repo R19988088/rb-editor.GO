@@ -1,12 +1,13 @@
 package ui
 
-// 编辑器中间进度直接拖拽（v3.56）：
+// 编辑器中间进度直接拖拽与点击跳转（v3.56 / v3.58）：
 //   - 可抓取区域：场地中间红色判定线/时间胶囊上下 ±12px（贯穿轨道的整条横线），
 //     以及左侧小节标尺（x < 52，显示 3/4/5… 小节号的那一列）。
+//   - v3.58：中央 AUDIO 时间轴列（x 546..630）整列支持点击跳转进度：
+//     点击任意位置立即把播放头跳到该高度对应的谱面时间（暂停/播放状态保持），按住继续拖动则连续调节。
 //   - 拖拽只改播放头进度，绝不会触发当前工具（如音符工具）发布/放置音符；
-//     竖直拖动超过阈值后暂停并实时 seek（上=前进、下=倒退），按下未拖则什么也不改。
-//   - 松开后保持暂停在当前位置；此时按空格 → togglePlay → engine.Play() 从当前位置继续，
-//     不再从头开始（原来拖拽被当成放音符、按空格暂停回到本次起播点 0）。
+//     竖直拖动超过阈值后暂停并实时 seek（上=前进、下=倒退），按下未拖不改任何东西。
+//   - 暂停停在当前位置（不回退到起播点）；按空格从当前停留位置继续播放。
 
 type fieldScrubState struct {
 	startY   float32 // 位移基准（设计坐标 y）
@@ -15,10 +16,36 @@ type fieldScrubState struct {
 }
 
 const (
-	fieldPlayheadGrabHalf = 12 // 判定线/时间胶囊抓取半径（设计像素）
-	fieldRulerW           = 52 // 左侧小节标尺宽度（与 drawField ruler 一致）
-	fieldScrubThreshold   = 3  // 竖直拖动多少像素后算拖拽进度（防误触）
+	fieldPlayheadGrabHalf = 12  // 判定线/时间胶囊抓取半径（设计像素）
+	fieldRulerW           = 52  // 左侧小节标尺宽度（与 drawField ruler 一致）
+	fieldScrubThreshold   = 3   // 竖直拖动多少像素后算拖拽进度（防误触）
+	fieldAudioColL        = 546 // 中央 AUDIO 时间轴列左缘（与 drawWaveCol 一致）
+	fieldAudioColR        = 630 // 中央 AUDIO 时间轴列右缘
+	fieldAudioColTop      = 48  // 跳过侧轨头部
 )
+
+// fieldCenterSeekAt 判断场地本地坐标是否在中央 AUDIO 时间轴列内（点击/拖动跳转进度）。
+func (a *App) fieldCenterSeekAt(g stageGeom, mx, my float32) bool {
+	return mx >= fieldAudioColL && mx < fieldAudioColR && my >= fieldAudioColTop && my < g.hState
+}
+
+// clickCenterSeek 在中央 AUDIO 列按下：立即把播放头跳到该高度对应的谱面时间
+// target = now + (judgeY - my)/px。播放中点击会从新位置继续播放（seekTo 保持引擎播放状态）；
+// 同时挂上 fieldScrub 状态，若按住后继续上下拖动则沿用阈值/暂停播放逻辑做连续 seek，且不触发当前工具。
+func (a *App) clickCenterSeek(g stageGeom, my float32) {
+	now := a.State.Now
+	if a.engine != nil && a.State.Playing {
+		now = a.engine.NowMS()
+		a.State.Now = now
+	}
+	px := a.pxPerMs()
+	if px <= 0 {
+		return
+	}
+	target := now + (float64(g.judgeY)-float64(my))/px
+	a.seekTo(target)
+	a.fieldScrub = &fieldScrubState{startY: my, startNow: a.State.Now}
+}
 
 // fieldScrubAt 判断场地设计坐标 (mx,my) 是否落在可拖拽进度的判定线上或左侧标尺空白区。
 //   - 中间判定线/时间胶囊（±12px）：优先于当前工具，整条判定线都可抓取；
@@ -57,8 +84,7 @@ func (a *App) dragFieldScrub(g stageGeom, my float32) {
 		}
 		if a.engine != nil && a.State.Playing {
 			s.startNow = a.engine.NowMS()
-			a.engine.Pause()
-			a.State.Playing = false
+			a.pauseAtCurrent()
 		} else if a.engine != nil {
 			s.startNow = a.State.Now
 		}

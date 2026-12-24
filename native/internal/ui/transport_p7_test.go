@@ -209,15 +209,35 @@ func TestP7PlaybackWithEngine(t *testing.T) {
 	if !a.State.Playing || a.State.Now < 150 {
 		t.Fatalf("playing=%v now=%v", a.State.Playing, a.State.Now)
 	}
-	// 暂停：回到本次起播位置（0）
+	// 暂停：停在当前位置（不回退到起播点 0）
 	a.togglePlay()
 	if a.State.Playing {
 		t.Fatalf("pause failed")
 	}
-	if math.Abs(a.State.Now) > 1 {
-		t.Fatalf("pause should rewind to playStart 0, got %v", a.State.Now)
+	paused := a.State.Now
+	if paused < 150 || paused > 1200 {
+		t.Fatalf("pause should hold at current position, got %v", paused)
 	}
-	// 从 1000ms 起播，暂停后仍回到 1000ms
+	// 再播放：从暂停位置继续，不回退
+	a.togglePlay()
+	if !a.State.Playing {
+		t.Fatalf("resume failed (deviceErr=%q)", eng.State().DeviceErr)
+	}
+	if math.Abs(a.State.Now-paused) > 60 {
+		t.Fatalf("resume should start from paused %v, got %v", paused, a.State.Now)
+	}
+	time.Sleep(150 * time.Millisecond)
+	a.Tick()
+	resumed := a.State.Now
+	if resumed < paused+60 || resumed > paused+450 {
+		t.Fatalf("resume should advance from %v, got %v", paused, resumed)
+	}
+	a.togglePlay()
+	held := a.State.Now
+	if held < paused+60 {
+		t.Fatalf("second pause should hold at current position ≥%v, got %v", paused+60, held)
+	}
+	// 从 1000ms 暂停位置起播，暂停后停在播放到的当前位置（≈1000+200ms）
 	a.seekTo(1000)
 	if a.State.Now != 1000 {
 		t.Fatalf("seek now=%v", a.State.Now)
@@ -226,10 +246,11 @@ func TestP7PlaybackWithEngine(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	a.Tick()
 	a.togglePlay()
-	if math.Abs(a.State.Now-1000) > 1 {
-		t.Fatalf("pause after seek got %v want 1000", a.State.Now)
+	paused2 := a.State.Now
+	if paused2 < 1080 || paused2 > 1500 {
+		t.Fatalf("pause after seek should hold around 1000+200ms, got %v", paused2)
 	}
-	// 0.5x：播放 300ms 时钟前进约 150ms
+	// 0.5x：从暂停位置起播，300ms 时钟前进约 150ms
 	a.toggleRate()
 	if a.State.Rate != 0.5 {
 		t.Fatalf("rate=%v", a.State.Rate)
@@ -239,8 +260,8 @@ func TestP7PlaybackWithEngine(t *testing.T) {
 	a.Tick()
 	nowHalf := a.State.Now
 	a.togglePlay()
-	if nowHalf < 1080 || nowHalf > 1260 {
-		t.Fatalf("0.5x advance got %v (delta %v) want ~1000+150", nowHalf, nowHalf-1000)
+	if nowHalf < paused2+60 || nowHalf > paused2+350 {
+		t.Fatalf("0.5x advance got %v (delta %v) want ~%v+150", nowHalf, nowHalf-paused2, paused2)
 	}
 	// 延迟设置同步到引擎
 	a.changeDelay(-120)
