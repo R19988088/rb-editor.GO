@@ -147,6 +147,8 @@ func (a *App) drawDemoRfFrame6(c *canvas, L demoLayout) {
 	}
 	tick := demoRFFrameTick(d.now)
 	style := demoRFFrameStyleNorm(a.demoFrameStyle)
+	// v3.61：头像窗位于 frame_down 之下（官方 characard_s_you/rival 槽在 frame_down 之前绘制）。
+	a.drawDemoRfAvatars6(c, ox, oy, unit)
 	for _, q := range demoRFFrameLayers {
 		asset := fmt.Sprintf("rfui/gmframe%02d_%s", style, demoRFFrameTex(q, d.diff, localCol, rivalCol, tick))
 		if !c.r.HasImage(asset) {

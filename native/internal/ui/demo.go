@@ -2062,6 +2062,8 @@ func (a *App) enterDemo() {
 	d := a.buildDemo()
 	d.savedNow = a.State.Now
 	d.speed = demoDefaultSpeed
+	// v3.61：每次进入演示随机两位玩家的悠久角色卡头像（框体下方 YOU/RIVAL 头像窗）。
+	a.pickDemoAvatars()
 
 	if a.engine != nil {
 		if a.engine.State().Playing {
@@ -2278,6 +2280,8 @@ func (a *App) restartDemo() {
 		return
 	}
 	d.phase = demoPlaying
+	// v3.61：重新开始同样随机换一组 YOU/RIVAL 头像。
+	a.pickDemoAvatars()
 	a.demoSE.Reset()
 	a.demoSE.Play("se_tab", 0.25)
 	a.playDemoStartVoice(d, "SD_CV_BATTLESTART", 0.62, 0)

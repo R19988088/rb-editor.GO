@@ -6,7 +6,7 @@ import (
 	"io/fs"
 )
 
-//go:embed parts/*.png topslot.png cover.png colette/*.png gm/*.png rf/*.png rfui/*.png howto/*.png se/*.m4a se/shots/*.m4a voice/*.m4a
+//go:embed parts/*.png topslot.png cover.png colette/*.png gm/*.png rf/*.png rfui/*.png chara/*.png howto/*.png se/*.m4a se/shots/*.m4a voice/*.m4a
 var files embed.FS
 
 // se/shots/（v3.35）：从 ReflecBeatNext v1.2.3 APK 的 assets/bundled_skins/rbplus_shots.rbskin
@@ -33,6 +33,11 @@ var files embed.FS
 // （color_base / color_base_cover / main_base / main_skip_bt_text / record_change_bt_00 /
 // record_stone_info / stamp_base，沿用 +2px 边距），rfui 共 733 张。
 // 至此 6 代对局素材 rf/（618 张）+ 相关 UI 素材 rfui/（733 张）全部入库；尚未接线到界面。
+//
+// chara/：v3.61 起内嵌 6 代官方角色卡头像 characard_s_000..085（86 张 × 162×232，5.39 MB），
+// 来自原版 APK 解包的 assets/game/characard（已排除 998/999 的 EMPTY 占位卡）；用于演奏框体
+// 下方 YOU/RIVAL 两个透明头像窗（官方 gmframe 场景 characard_s_you / characard_s_rival 槽位：
+// 中心 (102,164) / (696,164)、贴图 162×232，经 140×90 窗口裁成头像）。
 
 // Read 读取内嵌素材，name 形如 "parts/note_red.png" 或 "topslot.png"。
 func Read(name string) ([]byte, error) {
