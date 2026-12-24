@@ -50,6 +50,10 @@ func (a *App) updateEditorHoverTip(x, y float32) {
 		a.uiTip = a.toolbarTipAt(x, y)
 		return
 	}
+	if y >= 0 && y < menuBarH {
+		a.uiTip = a.menuBarTipAt(x, y)
+		return
+	}
 	if x >= g.stageX && x < g.stageX+g.stageW && y >= g.transportY && y < g.transportY+g.transportH {
 		a.uiTip = a.transportTipAt(x, y)
 		return
@@ -174,6 +178,39 @@ func (a *App) toolbarTipAt(x, y float32) string {
 	}
 	if inRect(x, y, v.inX[1], v.inY[1]-2, v.inW, 20) {
 		return "判定线打击音音量"
+	}
+	return ""
+}
+
+// menuBarTipAt 顶部菜单栏的悬停提示（品牌、Github、皮肤切换、难度页签）。
+func (a *App) menuBarTipAt(x, y float32) string {
+	if a.r == nil {
+		return ""
+	}
+	c := newCanvas(a, a.r)
+	g := a.menuBarGeom(c)
+	if x >= 8 && x <= 48 {
+		return "RB谱面编辑器"
+	}
+	if inRect(x, y, g.github.L, g.github.T, g.github.w(), g.github.h()) {
+		return "打开 GitHub 仓库"
+	}
+	for i, tb := range g.skinBtns {
+		if inRect(x, y, tb.L, tb.T, tb.w(), tb.h()) {
+			if i == 0 {
+				return "使用经典皮肤"
+			}
+			return "使用悠久（6 代）皮肤"
+		}
+	}
+	for i, tb := range g.tabs {
+		if inRect(x, y, tb.L, tb.T, tb.w(), tb.h()) {
+			label := "当前难度"
+			if i >= 0 && i < len(g.tabLabels) {
+				label = g.tabLabels[i]
+			}
+			return label + "：点击切换难度；左右拖拽调整难度等级（1–12）"
+		}
 	}
 	return ""
 }

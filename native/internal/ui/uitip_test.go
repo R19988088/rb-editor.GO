@@ -1,10 +1,13 @@
 package ui
 
 import (
+	"strings"
 	"testing"
 
 	"rbeditor/internal/render"
 )
+
+func containsStr(s, sub string) bool { return strings.Contains(s, sub) }
 
 func TestEditorHoverTips(t *testing.T) {
 	a := newFixTestApp(t)
@@ -34,6 +37,17 @@ func TestEditorHoverTips(t *testing.T) {
 	a.MouseMove(tx, ty)
 	if a.uiTip != toolTipText(ToolNote) {
 		t.Fatalf("tool hover tip=%q want %q", a.uiTip, toolTipText(ToolNote))
+	}
+
+	// 顶部菜单栏：Github / 难度页签悬停提示
+	gmb := a.menuBarGeom(c)
+	a.MouseMove(gmb.github.L+gmb.github.w()/2, gmb.github.T+gmb.github.h()/2)
+	if a.uiTip != "打开 GitHub 仓库" {
+		t.Fatalf("github tip=%q", a.uiTip)
+	}
+	a.MouseMove(gmb.tabs[1].L+gmb.tabs[1].w()/2, gmb.tabs[1].T+gmb.tabs[1].h()/2)
+	if a.uiTip == "" || !containsStr(a.uiTip, "难度等级（1–12）") {
+		t.Fatalf("difficulty tab tip=%q", a.uiTip)
 	}
 
 	// 播放条：倍速 − 按钮 / 数值框 / ＋ 按钮 / 进度条
