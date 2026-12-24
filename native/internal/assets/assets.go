@@ -6,7 +6,7 @@ import (
 	"io/fs"
 )
 
-//go:embed parts/*.png topslot.png cover.png colette/*.png gm/*.png rf/*.png rfui/*.png chara/*.png howto/*.png se/*.m4a se/shots/*.m4a voice/*.m4a
+//go:embed parts/*.png topslot.png cover.png colette/*.png gm/*.png rf/*.png rfui/*.png chara/*.png r6/result/*.png r6/music/*.png r6/bg/*.png r6/anim/*.json howto/*.png se/*.m4a se/shots/*.m4a voice/*.m4a
 var files embed.FS
 
 // se/shots/（v3.35）：从 ReflecBeatNext v1.2.3 APK 的 assets/bundled_skins/rbplus_shots.rbskin

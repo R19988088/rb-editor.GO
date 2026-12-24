@@ -462,6 +462,10 @@ type demoState struct {
 	shakeT        float64 // v3.26：最近一次 BigBang 命中时的 animT（秒）；<0 表示尚未触发震屏
 	finishAtMS    float64 // v3.46：进入 demoFinished 时的墙钟毫秒（全连/EXC 官方演出计时起点；0=未记录）
 	clearShowSkip bool    // v3.46：全连/EXC 演出被点击跳过 → 直接进完成卡片
+	// v3.62：悠久官方结算入场（clear_00/failed_00）与结算面板状态。
+	resultStartMS   float64 // 入场动画起算墙钟 ms（0=finishAtMS + 全连演出时长自动推导）
+	resultIntroSkip bool    // 入场动画被点击跳过
+	resultCoverTex  string  // 结算封面纹理名（prepareDemoResultCover 预载）
 
 	hoverPause, hoverExit, hoverReplay, hoverBack bool
 	hoverSpd, hoverRestart                        bool
@@ -2091,6 +2095,7 @@ func (a *App) enterDemo() {
 		a.demoSE = newDemoSEBank(a.engine)
 	}
 	a.demoSE.Reset()
+	a.prepareDemoResultCover(d)
 	a.demo = d
 	a.demoSE.Play("se_window_open", 0.40)
 	a.playDemoStartVoice(d, "SD_CV_REFLECBEAT", 0.62, 0)
@@ -2300,6 +2305,8 @@ func (a *App) restartDemo() {
 	d.clearMix = 0
 	d.finishAtMS = 0
 	d.clearShowSkip = false
+	d.resultStartMS = 0
+	d.resultIntroSkip = false
 	d.lastTick = time.Now()
 	// 重播时重新起播音频：BGM 比谱面短时首次播放末尾已切到墙钟（useEngine=false），
 	// 这里只要工程有音频就重新尝试接管，保证「再看一遍」同样带 BGM 与打击音。
@@ -2403,6 +2410,8 @@ func (a *App) demoSeek(t float64) {
 	d.shakeT = -10
 	d.finishAtMS = 0
 	d.clearShowSkip = false
+	d.resultStartMS = 0
+	d.resultIntroSkip = false
 	// 按前缀重放连击：CPU MISS 断连（与 demoAdvanceHits 同口径），maxCombo 取前缀历史最大值。
 	combo, maxCombo := 0, 0
 	for d.hitIdx < len(d.hits) && d.hits[d.hitIdx].t <= d.now+0.001 {
@@ -2509,6 +2518,8 @@ func (a *App) demoTick() bool {
 			d.phase = demoFinished
 			d.finishAtMS = float64(time.Now().UnixMilli())
 			d.clearShowSkip = false
+			d.resultStartMS = 0
+			d.resultIntroSkip = false
 			if d.useEngine && a.engine != nil {
 				a.engine.Pause()
 			}
@@ -2673,6 +2684,18 @@ func (a *App) demoKeyDown(vk uint32, mods uint32) bool {
 		a.restartDemo()
 	case 'H':
 		a.openDemoHowto(1)
+	case win32.VK_RETURN:
+		if d.phase == demoFinished && d.isReflesia() {
+			nowMS := float64(time.Now().UnixMilli())
+			if a.demoRFClearShowActiveAt(nowMS) {
+				d.clearShowSkip = true
+				d.resultStartMS = nowMS
+			} else if a.demoRFResultIntroActiveAt(d, nowMS) {
+				d.resultIntroSkip = true
+			} else if a.demoRFResultPanelReadyAt(d, nowMS) {
+				a.exitDemo()
+			}
+		}
 	case win32.VK_LEFT:
 		a.demoSeek(d.now - 2000)
 	case win32.VK_RIGHT:
@@ -2736,9 +2759,11 @@ func (a *App) demoMouseMove(x, y float32) {
 		d.hoverDiff[i] = L.diffBtns[i].contains(x, y) && a.diffHasNotes(chart.DIFFS[i])
 	}
 	// v3.46：悠久皮肤全连/EXC 演出进行中不响应卡片按钮悬停（演出期间点击=跳过，见 demoMouseDown）。
-	showOn := a.demoRFClearShowActiveAt(float64(time.Now().UnixMilli()))
-	d.hoverReplay = d.phase == demoFinished && !showOn && L.replayBtn.contains(x, y)
-	d.hoverBack = d.phase == demoFinished && !showOn && L.backBtn.contains(x, y)
+	nowMS := float64(time.Now().UnixMilli())
+	showOn := a.demoRFClearShowActiveAt(nowMS)
+	rfResult := d.isReflesia() && d.phase == demoFinished && (a.demoRFResultIntroActiveAt(d, nowMS) || a.demoRFResultPanelReadyAt(d, nowMS))
+	d.hoverReplay = d.phase == demoFinished && !showOn && !rfResult && L.replayBtn.contains(x, y)
+	d.hoverBack = d.phase == demoFinished && !showOn && !rfResult && L.backBtn.contains(x, y)
 }
 
 func (a *App) demoMouseLeave() {
@@ -2856,14 +2881,23 @@ func (a *App) demoMouseDown(x, y float32) {
 		a.setDemoSpeed(demoSpeedFromX(L, x))
 	case L.restartBtn.contains(x, y):
 		a.restartDemo()
+	case d.phase == demoFinished && a.demoRFResultPanelReadyAt(d, float64(time.Now().UnixMilli())) && demoRFResultNextRect(L).contains(x, y):
+		a.exitDemo()
 	case d.phase == demoFinished && L.replayBtn.contains(x, y):
 		a.restartDemo()
 	case d.phase == demoFinished && L.backBtn.contains(x, y):
 		a.exitDemo()
 	default:
-		// v3.46：悠久皮肤全连/EXC 演出播放中，点到按钮/进度条之外的场地任意位置 → 跳过演出直接进「演奏完成」卡片。
-		if d.phase == demoFinished && a.demoRFClearShowActiveAt(float64(time.Now().UnixMilli())) {
-			d.clearShowSkip = true
+		// v3.46：悠久皮肤全连/EXC 演出播放中，点到按钮/进度条之外的场地任意位置 → 跳过演出直接进入场动画。
+		if d.phase == demoFinished {
+			nowMS := float64(time.Now().UnixMilli())
+			if a.demoRFClearShowActiveAt(nowMS) {
+				d.clearShowSkip = true
+				d.resultStartMS = nowMS
+			} else if a.demoRFResultIntroActiveAt(d, nowMS) {
+				// v3.62：点击跳过 120 帧官方入场动画，直接进详细分数面板。
+				d.resultIntroSkip = true
+			}
 		}
 	}
 }
@@ -4729,6 +4763,10 @@ func (a *App) drawDemoFinished(c *canvas, L demoLayout) {
 	d := a.demo
 	// v3.46：悠久皮肤全连/EXC 官方演出期间先播演出（点击跳过），播完再画完成卡片。
 	if a.drawDemoRFClearShow(c, L) {
+		return
+	}
+	// v3.62：悠久皮肤播完官方演出后进入原版 6 代结算（入场动画 + 详细分数面板）。
+	if a.drawDemoRFResult6(c, L) {
 		return
 	}
 	c.r.FillRect(rect(0, 0, c.w, c.h), rgba(4, 7, 12, 0.70))

@@ -816,9 +816,32 @@ func (r *Renderer) radialBrush(cx, cy, ox, oy, rx, ry float32, stops []Stop) uin
 	return brush
 }
 
+// gradientDirect 报告该渐变是否绕过固定 8 色标缓存直连绘制（见 FillLinearGradient）。
+func gradientDirect(stops []Stop) bool { return len(stops) > 8 }
+
 // FillLinearGradient 用线性渐变填充矩形。
 func (r *Renderer) FillLinearGradient(rect Rect, x1, y1, x2, y2 float32, stops ...Stop) {
 	if r.rt == 0 || rect.Empty() || len(stops) == 0 {
+		return
+	}
+	// 超过 8 个色标的渐变（如经典判定线 59 段 shader 采样）不进固定 8 槽缓存：
+	// 这类渐变每帧颜色随拍脉冲变化，缓存无命中收益，直接建一次性画刷绘制后释放。
+	if gradientDirect(stops) {
+		coll := r.createStops(stops)
+		if coll == 0 {
+			return
+		}
+		props := linearGradProps{StartX: x1, StartY: y1, EndX: x2, EndY: y2}
+		var brush uintptr
+		hr := win32.ComMethod(r.rt, rtCreateLinearGradientBrush,
+			uintptr(unsafe.Pointer(&props)), 0, coll, uintptr(unsafe.Pointer(&brush)))
+		win32.ComRelease(&coll)
+		if win32.ComFailed(hr) || brush == 0 {
+			return
+		}
+		d := [4]float32{rect.L, rect.T, rect.R, rect.B}
+		win32.ComMethod(r.rt, rtFillRectangle, uintptr(unsafe.Pointer(&d)), brush)
+		win32.ComRelease(&brush)
 		return
 	}
 	brush := r.linearBrush(x1, y1, x2, y2, stops)

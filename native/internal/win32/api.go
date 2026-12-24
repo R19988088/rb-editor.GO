@@ -47,7 +47,7 @@ var (
 	procKillTimer                     = user32.NewProc("KillTimer")
 	procMessageBoxW                   = user32.NewProc("MessageBoxW")
 	procGetForegroundWindow           = user32.NewProc("GetForegroundWindow")
-	procPostMessage                  = user32.NewProc("PostMessageW")
+	procPostMessage                   = user32.NewProc("PostMessageW")
 	procSetForegroundWindow           = user32.NewProc("SetForegroundWindow")
 	procIsIconic                      = user32.NewProc("IsIconic")
 	procGetWindowLongPtrW             = user32.NewProc("GetWindowLongPtrW")
@@ -55,7 +55,7 @@ var (
 	procSetFocus                      = user32.NewProc("SetFocus")
 	procGetKeyState                   = user32.NewProc("GetKeyState")
 
-	procGetModuleHandleW = kernel32.NewProc("GetModuleHandleW")
+	procGetModuleHandleW   = kernel32.NewProc("GetModuleHandleW")
 	procGetCurrentThreadID = kernel32.NewProc("GetCurrentThreadId")
 
 	procSetProcessDpiAwareness = shcore.NewProc("SetProcessDpiAwareness")
@@ -156,6 +156,7 @@ const (
 	VK_CONTROL = 0x11
 	VK_MENU    = 0x12
 	VK_ESCAPE  = 0x1B
+	VK_RETURN  = 0x0D
 	VK_SPACE   = 0x20
 	VK_BACK    = 0x08
 	VK_DELETE  = 0x2E
