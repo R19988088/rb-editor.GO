@@ -261,6 +261,7 @@ func (a *App) MouseDown(x, y float32, button int, mods uint32) {
 	if a.r == nil {
 		return
 	}
+	a.uiTip = ""
 	// 游戏演示模式：只响应顶栏按钮 / 结束卡片按钮
 	if a.demo != nil && a.demo.active {
 		if button == 0 {
@@ -575,6 +576,7 @@ func (a *App) MouseMove(x, y float32) {
 		return
 	}
 	a.updateMenuHover(x, y)
+	a.updateEditorHoverTip(x, y)
 	g := a.geom()
 	mx, my := fieldLocal(g, x, y)
 	inside := mx >= 0 && mx < g.fieldW && my >= 0 && my < g.fieldH
@@ -680,6 +682,7 @@ func (a *App) MouseLeave() {
 	if a.r == nil || a.prompt != nil {
 		return
 	}
+	a.uiTip = ""
 	if a.demo != nil && a.demo.active {
 		a.demoMouseLeave()
 		return
@@ -1194,7 +1197,7 @@ func (a *App) Wheel(delta int, x, y float32, mods uint32) bool {
 
 func (a *App) scrollBy(deltaY float64) {
 	msPerPx := 1 / a.pxPerMs()
-	target := math.Max(0, a.State.Now-deltaY*3*msPerPx)
+	target := a.clampNowMS(a.State.Now - deltaY*3*msPerPx)
 	a.setNow(target)
 }
 

@@ -1788,7 +1788,8 @@ func (a *App) buildDemo() *demoState {
 		}
 	}
 
-	// 起点 = 最早入场时刻（不早于 0）；终点 = 最后一个命中 + 1.5s 收尾
+	// 起点 = 最早入场时刻（不早于 0）；有音频时再向前预卷到音频 0 对应时刻，
+	// 这样调节 offset 后从头演奏不会裁掉 offset 前面的音频（原版悠久/经典同样从音频开头播放）。
 	minStart := math.Inf(1)
 	for i := range d.notes {
 		if s := d.notes[i].head.spawnAt(); s < minStart {
@@ -1797,6 +1798,12 @@ func (a *App) buildDemo() *demoState {
 	}
 	if math.IsInf(minStart, 1) || minStart < 0 {
 		minStart = 0
+	}
+	if st.HasAudio {
+		pre := -(st.Lead + math.Round(st.Delay))
+		if pre < minStart {
+			minStart = pre
+		}
 	}
 	d.startMS = minStart
 	lastT := d.startMS
@@ -2060,7 +2067,7 @@ func (a *App) enterDemo() {
 		}
 		a.State.Playing = false
 		// 演示从 1.0x 起步（右侧控件可调 1.0–3.0）；其余（音量 / 延迟 / 打击音开关）沿用用户设置。
-		// 音频提前量固定 1500ms；谱面 offset 只是编辑器音符区域起点的布局参数，不影响音频与游戏场地。
+		// 有效音频偏移 = 谱面 offset（Lead，ms）+ 偏移补偿（Delay，ms），演示与编辑器共用同一引擎参数；官方场地几何不变。
 		a.pushSettingsToEngine()
 		a.engine.SetRate(1.0) // 演示固定 1.0x 歌曲速度；右侧速度只作用于音符飞行速度
 		a.engine.SetNotes(a.currentNotes())
@@ -2082,8 +2089,25 @@ func (a *App) enterDemo() {
 	a.demoSE.Reset()
 	a.demo = d
 	a.demoSE.Play("se_window_open", 0.40)
-	a.playDemoVoice("SD_CV_REFLECBEAT", 0.62)
+	a.playDemoStartVoice(d, "SD_CV_REFLECBEAT", 0.62, 0)
 	a.demoAdvanceHits()
+}
+
+// playDemoStartVoice 播放开局/难度播报语音：demo 有 pre-roll（startMS<0，从音频 0 起播）时
+// 延迟到谱面时间 0 再播，保持与之前「语音贴着 0 时刻音乐起播」的相对时机一致。
+func (a *App) playDemoStartVoice(d *demoState, name string, gain float64, extraDelay time.Duration) {
+	if a == nil || a.demoSE == nil || name == "" {
+		return
+	}
+	delay := extraDelay
+	if d != nil && d.startMS < 0 {
+		delay += time.Duration(math.Round(-d.startMS)) * time.Millisecond
+	}
+	if delay > 0 {
+		a.demoSE.PlayVoiceAfter(name, delay, gain)
+		return
+	}
+	a.demoSE.PlayVoice(name, gain)
 }
 
 // exitDemo 退出演示模式，并把音频引擎 / 播放头还原到进入前。
@@ -2180,8 +2204,8 @@ func (a *App) demoSwitchDifficulty(diff chart.Difficulty) {
 	a.demo = nd
 	a.demoSE.Reset()
 	a.demoSE.Play("se_select", 0.45)
-	a.playDemoVoice(demoDifficultyVoice(diff), 0.65)
-	a.demoSE.PlayVoiceAfter("SD_CV_BATTLESTART", 340*time.Millisecond, 0.62)
+	a.playDemoStartVoice(nd, demoDifficultyVoice(diff), 0.65, 0)
+	a.playDemoStartVoice(nd, "SD_CV_BATTLESTART", 0.62, 340*time.Millisecond)
 	a.demoAdvanceHits()
 }
 
@@ -2254,7 +2278,7 @@ func (a *App) restartDemo() {
 	d.phase = demoPlaying
 	a.demoSE.Reset()
 	a.demoSE.Play("se_tab", 0.25)
-	a.playDemoVoice("SD_CV_BATTLESTART", 0.62)
+	a.playDemoStartVoice(d, "SD_CV_BATTLESTART", 0.62, 0)
 	d.now = d.startMS
 	d.combo = 0
 	d.maxCombo = 0

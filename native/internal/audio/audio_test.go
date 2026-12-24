@@ -352,6 +352,16 @@ func TestRateResyncAndDelay(t *testing.T) {
 	if math.Abs(float64(fr[0]-wantDelay)) > 1e-5 {
 		t.Errorf("delay 起点 got %v want %v", fr[0], wantDelay)
 	}
+	// 延迟不限制 ±5000ms：大延迟/大负延迟原样记录
+	e.StopPlayback()
+	e.SetDelay(99999)
+	if got := e.State().DelayMS; got != 99999 {
+		t.Errorf("SetDelay 大正值 got %v want 99999", got)
+	}
+	e.SetDelay(-99999)
+	if got := e.State().DelayMS; got != -99999 {
+		t.Errorf("SetDelay 大负值 got %v want -99999", got)
+	}
 }
 
 func TestNudgeAndScroll(t *testing.T) {
@@ -416,10 +426,36 @@ func TestSetLeadShiftsBgmStart(t *testing.T) {
 	if math.Abs(float64(body[960*2]-y)) > 1e-5 {
 		t.Fatalf("resync 后 lead 起点 got %v want %v", body[960*2], y)
 	}
-	// 越界钳制
+	// 按需求不设上下限：负值与大值原样保留，NaN 兜底回默认提前量。
 	e.SetLead(-50)
-	if got := e.State().LeadMS; got != 0 {
-		t.Fatalf("SetLead(-50) got %v want 0", got)
+	if got := e.State().LeadMS; got != -50 {
+		t.Fatalf("SetLead(-50) got %v want -50", got)
+	}
+	e.SetLead(999999)
+	if got := e.State().LeadMS; got != 999999 {
+		t.Fatalf("SetLead(999999) got %v want 999999", got)
+	}
+	e.SetLead(math.NaN())
+	if got := e.State().LeadMS; got != ClientLeadMS {
+		t.Fatalf("SetLead(NaN) got %v want %v", got, ClientLeadMS)
+	}
+}
+
+func TestLeadPlusDelayShiftsBgmStart(t *testing.T) {
+	e, _ := newTestEngine(48000)
+	dec := makeDecoded(48000, 4.0, true)
+	e.SetAudio(PrepareDecoded(dec))
+	e.SetHitSound(chart.SideSound{})
+	// 有效音频偏移 = 谱面 offset（Lead） + 偏移补偿（Delay）：978 + 50 = 1028ms。
+	e.SetLead(978)
+	e.SetDelay(50)
+	e.Seek(0)
+	e.Play()
+	e.testRender(960)
+	fr := e.testRender(1)
+	want := dec.Channels[0][49344] // 1028ms × 48kHz = 49344
+	if math.Abs(float64(fr[0]-want)) > 1e-5 {
+		t.Fatalf("lead+delay 起点 got %v want %v", fr[0], want)
 	}
 }
 

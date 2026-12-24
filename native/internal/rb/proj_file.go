@@ -256,10 +256,17 @@ func migrateChart(raw json.RawMessage) *chart.ChartData {
 			out.FlyTime = v
 		}
 	}
-	if r, ok := fields["noteOffset"]; ok {
+	if r, ok := fields["offsetMs"]; ok {
 		if v, ok := parseRawNumber(r); ok {
-			vv := chart.ClampNoteOffset(v)
-			out.NoteOffset = &vv
+			vv := chart.ClampOffset(v)
+			out.OffsetMS = &vv
+		}
+	} else if r, ok := fields["noteOffset"]; ok {
+		// v2.2 曾把「谱面 offset」误存为 noteOffset（px，默认 62）。按用户确认的音频对齐语义，
+		// 旧工程里改过的非默认值迁回音频 offset（ms）；默认 62 不迁移，保持默认 1500。
+		if v, ok := parseRawNumber(r); ok && v != chart.DefaultNoteOffset {
+			vv := chart.ClampOffset(v)
+			out.OffsetMS = &vv
 		}
 	}
 	return out

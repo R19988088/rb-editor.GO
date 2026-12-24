@@ -93,10 +93,16 @@ func (a *App) drawField(c *canvas, g stageGeom) {
 
 func (a *App) buildGrid(g stageGeom, zoom float64) chart.GridResult {
 	px := a.pxPerMs()
-	span := float64(g.bodyHState) / px
 	now := a.State.Now
-	from := now - 0.9*span
-	to := now + 1.7*span
+	// 与音符区域一致：可见场地 y∈[bodyT, hState] 对应 judgeY-(t-now)*px，按偏移动态换算时间范围。
+	top := now + float64(g.judgeY-g.bodyT)/px
+	bottom := now + float64(g.judgeY-g.hState)/px
+	if bottom > top {
+		bottom, top = top, bottom
+	}
+	pad := 24 / px
+	from := bottom - pad
+	to := top + pad
 	margin := math.Max(1000, (to-from)*0.6)
 	quant := float64(a.State.Quant)
 	if quant <= 0 {
@@ -178,6 +184,7 @@ func (c *canvas) drawLane(x, y, w, h float32, col render.Color, border bool) {
 }
 
 // dashedVPhysical 绘制 1 物理像素宽的竖向虚线（3 on / 2 off 物理像素，锚定在 y0 的物理像素）。
+// 用一条自定义虚线样式的 D2D DrawLine 绘制，替代逐物理行数百次 FillRect（旧实现每帧约 800+ 次调用）。
 func (c *canvas) dashedVPhysical(x, y0, y1 float32, col render.Color, leftEdge bool) {
 	var colPx int
 	if leftEdge {
@@ -187,15 +194,10 @@ func (c *canvas) dashedVPhysical(x, y0, y1 float32, col render.Color, leftEdge b
 	}
 	row0 := int(math.Round(float64(y0 * c.scale)))
 	row1 := int(math.Round(float64(y1 * c.scale)))
-	inv := 1 / c.scale
-	for r := row0; r < row1; r++ {
-		if ((r - row0) % 5) < 3 {
-			c.r.FillRect(render.Rect{
-				L: float32(colPx) * inv, T: float32(r) * inv,
-				R: float32(colPx+1) * inv, B: float32(r+1) * inv,
-			}, col)
-		}
+	if row1 <= row0 {
+		return
 	}
+	c.r.DrawDashedVLinePhysical(float32(colPx)+0.5, float32(row0), float32(row1), col, c.scale, 3, 2)
 }
 
 func (a *App) drawWaveCol(c *canvas, g stageGeom) {

@@ -205,7 +205,7 @@ func main() {
 		check("新建音符吸附量化", len(a.State.Notes) == 1 && approx(a.State.Notes[0].Time, expT, 0.01), fmt.Sprintf("got %v want %v", a.State.Notes[0].Time, expT))
 		if len(a.State.Notes) == 1 {
 			n := a.State.Notes[0]
-			check("新建音符 vo/random/fly 默认", n.IsVo() && !n.IsRandom() && n.Fly != nil && approx(*n.Fly, 2000, 0.01), fmt.Sprintf("vo=%v rnd=%v fly=%v", n.IsVo(), n.IsRandom(), n.Fly))
+			check("新建音符 vo/random/fly 默认", !n.IsVo() && !n.IsRandom() && n.Fly != nil && approx(*n.Fly, 2000, 0.01), fmt.Sprintf("vo=%v rnd=%v fly=%v", n.IsVo(), n.IsRandom(), n.Fly))
 			// 在另一条轨道上按下并向上拖出长按
 			lx, ly := e.noteXY(a, chart.SideRed, 1, false, 1200)
 			lx2, ly2 := e.noteXY(a, chart.SideRed, 1, false, 1600)

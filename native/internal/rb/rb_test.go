@@ -929,7 +929,7 @@ func TestValidateChart(t *testing.T) {
 	topWarn := ValidateChart(vchart(func(c *chart.ChartData) {
 		c.Notes = []chart.MNote{note(func(n *chart.MNote) { n.ID = "a"; n.Top = chart.Bool(true); n.Random = chart.Bool(true); n.Vo = chart.Bool(true) })}
 	}))
-	if !hasIssue(topWarn, "warn", "随机轨道") || !hasIssue(topWarn, "warn", "斜向入场") {
+	if !hasIssue(topWarn, "warn", "随机轨道") || !hasIssue(topWarn, "warn", "VO") {
 		t.Fatalf("top warnings=%+v", topWarn)
 	}
 	overlap := ValidateChart(vchart(func(c *chart.ChartData) {

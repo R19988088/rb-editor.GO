@@ -9,10 +9,10 @@ import (
 
 // 右侧栏「谱面 offset」字段的交互：拖拽调值 + 双击编辑。
 //
-// 该字段是音符区域起点（判定线）距舞台底部的高度（px），只上下移动编辑器里的音符/
-// 网格/判定线，不是音频时间偏移，也不改变导出 .rb 的时间。
+// 该字段是谱面 offset：当前难度谱面时间 0 对应的音频毫秒（默认 1500），
+// 与「偏移补偿」叠加为有效音频偏移，参与编辑器播放/波形/时长、导出时间平移与演示模式。
 //
-//   - 在字段上按住左右拖拽：1px = 1px（向右加=判定线上移，向左减=下移，范围 24..420），
+//   - 在字段上按住左右拖拽：1px = 1ms（向右加=音频偏移变大，向左减，不设上下限，取整 ms），
 //     整次拖拽合并成一步撤销；拖拽中不进入文本编辑；
 //   - 在字段上双击：进入文本编辑并全选，输入数字后回车/失焦提交；
 //   - 单击（没拖动）不进入编辑。
@@ -57,7 +57,7 @@ func (a *App) rpOffsetFieldDown(x, y float32) {
 		return
 	}
 	a.offClick = offsetClickInfo{}
-	a.offDrag = &offsetDragState{startX: x, orig: a.State.NoteOffset, cur: a.State.NoteOffset}
+	a.offDrag = &offsetDragState{startX: x, orig: a.State.Lead, cur: a.State.Lead}
 }
 
 // rpOffsetFieldUp 谱面 offset 字段松手：结束拖拽；没拖动的单击记下来（供双击判定）。
@@ -69,7 +69,7 @@ func (a *App) rpOffsetFieldUp(x, y float32) {
 	}
 }
 
-// dragOffsetField 谱面 offset 字段拖拽中：按水平位移调当前难度的音符区域起点高度（1px = 1px）。
+// dragOffsetField 谱面 offset 字段拖拽中：按水平位移调当前难度的音频 offset（1px = 1ms）。
 func (a *App) dragOffsetField(x float32) {
 	d := a.offDrag
 	if d == nil {
@@ -82,7 +82,7 @@ func (a *App) dragOffsetField(x float32) {
 		}
 		d.dragging = true
 	}
-	v := chart.ClampNoteOffset(d.orig + math.Round(float64(dx)))
+	v := chart.ClampOffset(d.orig + math.Round(float64(dx)))
 	if v == d.cur {
 		return
 	}

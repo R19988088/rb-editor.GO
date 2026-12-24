@@ -85,12 +85,12 @@ type waveChunkSlot struct {
 	k       int
 	name    string
 	lastUse uint64
+	buf     []byte // 复用预乘 BGRA 像素缓冲，避免每次跨块重建都分配/拷贝/GC
 }
 
 type waveCache struct {
-	slots   [3][waveChunkSlots]waveChunkSlot
-	frame   uint64
-	scratch []byte
+	slots [3][waveChunkSlots]waveChunkSlot
+	frame uint64
 }
 
 // resetWaveCache 释放所有缓存块位图（换音频 / 清空音频时调用）。
@@ -106,7 +106,6 @@ func (a *App) resetWaveCache() {
 		}
 	}
 	cache.frame = 0
-	cache.scratch = nil
 }
 
 // spectrumRowColor 返回 tMs 时刻的波形颜色（与 bucketColor 同一套频谱帧映射，但保留原始 8bit RGB
@@ -142,6 +141,16 @@ func spectrumRowColor(spec *BandAnalysis, tMs float64) (uint8, uint8, uint8, uin
 // 栅格化进 rgba（直通 RGBA，宽 w 像素）。msPerRow 是每个物理像素行对应的时间。
 // 每行取该行时间区间内的 min/max 包络，在水平方向 1 物理像素精度地填充，形成平滑的细线包络。
 func rasterWaveChunk(rgba []byte, w int, k int, spanMs, msPerRow float64, wf *waveformHi, spec *BandAnalysis) {
+	rasterWaveChunkTo(rgba, w, k, spanMs, msPerRow, wf, spec, false)
+}
+
+// rasterWaveChunkPremultipliedBGRA 与 rasterWaveChunk 栅格化结果完全一致，但直接输出
+// 预乘 BGRA，供波形缓存上传 GPU 时零拷贝、零逐像素转换使用。
+func rasterWaveChunkPremultipliedBGRA(rgba []byte, w int, k int, spanMs, msPerRow float64, wf *waveformHi, spec *BandAnalysis) {
+	rasterWaveChunkTo(rgba, w, k, spanMs, msPerRow, wf, spec, true)
+}
+
+func rasterWaveChunkTo(rgba []byte, w int, k int, spanMs, msPerRow float64, wf *waveformHi, spec *BandAnalysis, premulBGRA bool) {
 	if w <= 0 || len(rgba) < w*4 || wf == nil || spanMs <= 0 || msPerRow <= 0 {
 		return
 	}
@@ -195,16 +204,28 @@ func rasterWaveChunk(rgba []byte, w int, k int, spanMs, msPerRow float64, wf *wa
 		}
 		cr, cg, cb, ca := spectrumRowColor(spec, tc)
 		row := rgba[r*w*4:]
-		for x := xl; x < xr; x++ {
-			p := row[x*4:]
-			p[0], p[1], p[2], p[3] = cr, cg, cb, ca
+		if premulBGRA {
+			// 直接写预乘 BGRA，避免上传前整块逐像素转换（大块 1MB+ 每帧拷贝/分配）。
+			a32 := uint32(ca)
+			pr := uint8((uint32(cr)*a32 + 127) / 255)
+			pg := uint8((uint32(cg)*a32 + 127) / 255)
+			pb := uint8((uint32(cb)*a32 + 127) / 255)
+			for x := xl; x < xr; x++ {
+				p := row[x*4:]
+				p[0], p[1], p[2], p[3] = pb, pg, pr, ca
+			}
+		} else {
+			for x := xl; x < xr; x++ {
+				p := row[x*4:]
+				p[0], p[1], p[2], p[3] = cr, cg, cb, ca
+			}
 		}
 	}
 }
 
 // drawWaveRegionCached 用分块位图缓存绘制区域 [x0,x1] 的波形（以区域中心为轴对称展开）。
 // 时间→屏幕映射与 legacy 完全一致：y(T) = bodyT + (tRef + (h-62)/px - T) * px，
-// 其中 tRef = Now + ClientLeadMS + Delay；调用方负责裁剪。
+// 其中 tRef = Now + Lead + Delay；调用方负责裁剪。
 func (a *App) drawWaveRegionCached(c *canvas, g stageGeom, region int, x0, x1 float32) {
 	wf := a.waveHi
 	if wf == nil || wf.buckets <= 0 || wf.durationMs <= 0 || x1 <= x0 {
@@ -232,7 +253,7 @@ func (a *App) drawWaveRegionCached(c *canvas, g stageGeom, region int, x0, x1 fl
 	if spanMs <= 0 {
 		return
 	}
-	tRef := a.State.Now + audio.ClientLeadMS + a.State.Delay
+	tRef := a.State.Now + a.State.Lead + a.State.Delay
 	base := float64(h - 62)
 	tTop := tRef + base/px
 	tBot := tTop - float64(h)/px
@@ -297,12 +318,15 @@ func (a *App) drawWaveRegionCached(c *canvas, g stageGeom, region int, x0, x1 fl
 				slot.name = "wavecache/r" + strconv.Itoa(region) + "s" + strconv.Itoa(victim)
 			}
 			need := wPhys * hPhys * 4
-			if cap(cache.scratch) < need {
-				cache.scratch = make([]byte, need)
+			buf := slot.buf
+			if cap(buf) < need {
+				buf = make([]byte, need)
+			} else {
+				buf = buf[:need]
 			}
-			buf := cache.scratch[:need]
-			rasterWaveChunk(buf, wPhys, k, spanMs, msPerRow, wf, ver.spec)
-			c.r.PutImage(slot.name, wPhys, hPhys, buf)
+			rasterWaveChunkPremultipliedBGRA(buf, wPhys, k, spanMs, msPerRow, wf, ver.spec)
+			slot.buf = buf
+			c.r.PutImagePremultipliedBGRA(slot.name, wPhys, hPhys, buf)
 			slot.used = true
 			slot.ver = ver
 			slot.k = k

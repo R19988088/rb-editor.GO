@@ -15,12 +15,12 @@ import (
 // 游戏客户端（REFLEC BEAT plus）对 bgm/pre 条目的音频格式要求，来自项目文档
 // （reflect-beat-plus-rb-format/README.md §7.2、§8.4、§10 与 web-src/SPEC.md:157）：
 //   - M4A（MP4 容器），ftyp 主 brand 为 mp42（官方包兼容列表 M4A / mp42 / isom / ndia）
-//   - AAC-LC，44.1 kHz，立体声，约 128 kbps，2 字节 AudioSpecificConfig = 12 10
+//   - AAC-LC，44.1 kHz，立体声；文档约 128 kbps，按用户要求提升到 3 倍（384 kbps）
 //   - 不能带 edit list（edts/elst）或 sgpd/sbgp，否则客户端报 Audio decoder returned an empty clip
 const (
 	GameSampleRate = 44100
 	GameChannels   = 2
-	GameBitrate    = 128000
+	GameBitrate    = 384000
 )
 
 // GameAudioIssue 按文档检查音频字节是否符合游戏客户端要求：
@@ -271,7 +271,7 @@ func (m *memWriteSeeker) Seek(offset int64, whence int) (int64, error) {
 }
 
 // EncodeGameM4A 把已解码 PCM 转成游戏客户端可播放的 M4A：
-// AAC-LC、44.1 kHz、立体声、128 kbps，ftyp 主 brand mp42，无 edts/sgpd/sbgp，
+// AAC-LC、44.1 kHz、立体声、384 kbps（原 128 kbps 的 3 倍），ftyp 主 brand mp42，无 edts/sgpd/sbgp，
 // AudioSpecificConfig = 12 10。全程纯 Go（go-aac 编码 + go-m4a 封装），不依赖 ffmpeg。
 func EncodeGameM4A(dec *DecodedAudio) ([]byte, error) {
 	if dec == nil || dec.Frames <= 0 || len(dec.Channels) == 0 || dec.SampleRate <= 0 {

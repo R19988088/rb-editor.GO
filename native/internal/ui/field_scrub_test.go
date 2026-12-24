@@ -409,8 +409,9 @@ func TestP8FieldPlayheadDragWhilePlayingPausesAtCurrent(t *testing.T) {
 		t.Fatalf("拖拽进度应暂停播放")
 	}
 	want := playNow - 200/px
-	if want < 0 {
-		want = 0
+	// 有音频时允许拖到 offset 之前，但不应越过音频 0（minNowMS）。
+	if lo := a.minNowMS(); want < lo {
+		want = lo
 	}
 	if math.Abs(a.State.Now-want) > 60 {
 		t.Fatalf("播放中倒带位置=%v want ≈%v (playNow=%v)", a.State.Now, want, playNow)

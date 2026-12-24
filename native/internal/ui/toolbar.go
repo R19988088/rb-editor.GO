@@ -347,8 +347,8 @@ func (a *App) drawToolbar(c *canvas) {
 		// 分隔线
 		divY := spY + speedH + 10
 		c.fillRaw(bx, divY, bw, 1, colLineSft)
-		// VO checkbox（place.vo=true → on={!place.vo}=false）
-		a.drawCheck(c, !a.State.Place.Vo, "直着下落（VO）", bx, divY+1+9)
+		// VO checkbox（place.vo=true = 勾选「直着下落（VO）」→ 新音符 voFlag 2）
+		a.drawCheck(c, a.State.Place.Vo, "直着下落（VO）", bx, divY+1+9)
 	})
 	y += h4 + tbCardGap
 

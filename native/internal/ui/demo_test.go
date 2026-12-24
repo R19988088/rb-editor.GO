@@ -1161,7 +1161,7 @@ func TestDemoPanelSwitch(t *testing.T) {
 		{ID: "m2", Side: chart.SideRed, Lane: 2, Time: 1200, Kind: chart.KindNote},
 	}
 	a.diffStore = map[chart.Difficulty]chartSnapshot{
-		chart.Medium: {Notes: medNotes, FlyTime: 2400, Version: 13, NoteOffset: chart.DefaultNoteOffset},
+		chart.Medium: {Notes: medNotes, FlyTime: 2400, Version: 13, OffsetMS: chart.DefaultOffsetMS},
 	}
 	a.Render()
 	c := newCanvas(a, a.r)

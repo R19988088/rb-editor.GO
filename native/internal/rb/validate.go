@@ -103,7 +103,7 @@ func ValidateChart(c *chart.ChartData) []Issue {
 			out = append(out, Issue{"warn", "上排音符 " + n.ID + " 不能是随机轨道（客户端只随机主轨）"})
 		}
 		if n.IsVo() && n.IsTop() {
-			out = append(out, Issue{"warn", "上排音符 " + n.ID + " 不该斜向入场"})
+			out = append(out, Issue{"warn", "上排音符 " + n.ID + " 不该带 VO（直着下落）"})
 		}
 	}
 

@@ -57,13 +57,21 @@ func (e *Engine) startBgmLocked() {
 	dec := e.loaded.Decoded
 	durSec := dec.Duration()
 	offsetSec := (e.offsetRef + e.leadMs + float64(e.delayMs)) / 1000
+	start := e.renderFrame + int64(math.Round(0.02*float64(e.devRate)))
+	// 时钟/打击音调度始终从 anchorFrame=start 起算；负的有效偏移（谱面时间对应音频 0 之前）
+	// 用静音预卷延迟 BGM 真正开始，而不是把音频直接夹到 0 提前起播（避免整段音频错位）。
+	e.anchorFrame = start
+	if offsetSec < 0 {
+		delayFrames := int64(math.Round((-offsetSec) / e.rate * float64(e.devRate)))
+		if delayFrames < 0 {
+			delayFrames = 0
+		}
+		start += delayFrames
+		offsetSec = 0
+	}
 	if offsetSec > durSec {
 		offsetSec = durSec
 	}
-	if offsetSec < 0 {
-		offsetSec = 0
-	}
-	start := e.renderFrame + int64(math.Round(0.02*float64(e.devRate)))
 	e.bgmStartFrame = start
 	e.bgmStartSrcPos = offsetSec * float64(dec.SampleRate)
 	e.bgmRate = e.rate
@@ -76,7 +84,7 @@ func (e *Engine) dspPosLocked() float64 {
 		return e.offsetRef
 	}
 	cur := float64(e.renderFrame) / float64(e.devRate)
-	startAt := float64(e.bgmStartFrame) / float64(e.devRate)
+	startAt := float64(e.anchorFrame) / float64(e.devRate)
 	return e.offsetRef + (cur-startAt)*1000*e.rate
 }
 
@@ -102,7 +110,7 @@ func (e *Engine) playLocked() (bool, func(bool)) {
 	e.playStart = e.offsetRef
 	e.startBgmLocked()
 	if e.hitSound.Red || e.hitSound.Blue {
-		e.startSchedulerLocked(e.offsetRef, e.bgmStartFrame)
+		e.startSchedulerLocked(e.offsetRef, e.anchorFrame)
 	} else {
 		e.stopSchedulerLocked()
 	}
@@ -172,7 +180,7 @@ func (e *Engine) Seek(ms float64) {
 		e.playStart = e.offsetRef
 		e.startBgmLocked()
 		if e.hitSound.Red || e.hitSound.Blue {
-			e.startSchedulerLocked(e.offsetRef, e.bgmStartFrame)
+			e.startSchedulerLocked(e.offsetRef, e.anchorFrame)
 		} else {
 			e.stopSchedulerLocked()
 		}
@@ -188,6 +196,18 @@ func (e *Engine) Seek(ms float64) {
 	e.mu.Unlock()
 }
 
+// minOffsetRefLocked 返回允许的最早谱面时间：有音频时允许滚到音频 0 对应时刻
+// （即 -(lead+delay)，前提是总偏移为正），这样 offset 前面的音频也能查看/起播。
+func (e *Engine) minOffsetRefLocked() float64 {
+	if e.loaded == nil || e.loaded.Decoded == nil || e.loaded.Decoded.Frames == 0 {
+		return 0
+	}
+	if off := e.leadMs + float64(e.delayMs); off > 0 {
+		return -off
+	}
+	return 0
+}
+
 // Nudge 方向键微调（对应 nudge(delta)）：改 offsetRef + 平滑时钟，播放中 80ms 防抖 resync。
 func (e *Engine) Nudge(delta float64) {
 	e.mu.Lock()
@@ -195,7 +215,7 @@ func (e *Engine) Nudge(delta float64) {
 	if e.duration > 0 {
 		maxV = e.duration
 	}
-	target := math.Max(0, math.Min(maxV, e.nowMS+delta))
+	target := math.Max(e.minOffsetRefLocked(), math.Min(maxV, e.nowMS+delta))
 	e.offsetRef = target
 	e.nowMS = target
 	e.smPerf = e.nowFn()
@@ -209,10 +229,10 @@ func (e *Engine) Nudge(delta float64) {
 
 // ScrollTo 滚轮滚动（对应 scrollBy 算完 target 之后的部分）：改 offsetRef + 平滑时钟，播放中 140ms 防抖 resync。
 func (e *Engine) ScrollTo(target float64) {
-	if target < 0 {
-		target = 0
-	}
 	e.mu.Lock()
+	if lo := e.minOffsetRefLocked(); target < lo {
+		target = lo
+	}
 	e.offsetRef = target
 	e.nowMS = target
 	e.smPerf = e.nowFn()
@@ -239,7 +259,7 @@ func (e *Engine) resyncLocked() {
 	e.stopSchedulerLocked()
 	e.startBgmLocked()
 	if e.hitSound.Red || e.hitSound.Blue {
-		e.startSchedulerLocked(e.offsetRef, e.bgmStartFrame)
+		e.startSchedulerLocked(e.offsetRef, e.anchorFrame)
 	}
 	now := e.nowFn()
 	e.smPerf = now

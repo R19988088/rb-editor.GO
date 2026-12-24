@@ -110,6 +110,8 @@ func (a *App) DropFiles(paths []string) {
 				return
 			}
 			a.project.lastDir = filepath.Dir(p)
+			a.project.projPath = p
+			a.project.lastRuby = p
 			a.showToast("已打开 "+filepath.Base(p), false)
 			return
 		default:

@@ -11,25 +11,30 @@ import (
 func TestNormalizePlacement(t *testing.T) {
 	base := Placement{Num: 5, Den: 4}
 	got := NormalizePlacement(Placement{Num: 5, Den: 4, Random: true})
-	if got != (Placement{Num: 5, Den: 4, Vo: true, Random: true}) {
+	if got != (Placement{Num: 5, Den: 4, Random: true}) {
 		t.Fatalf("got %+v", got)
 	}
 	if got := NormalizePlacement(base); got != base {
 		t.Fatalf("got %+v", got)
 	}
-	normal := Placement{Num: 5, Den: 8, Vo: true, Random: true}
-	if got := NormalizePlacement(normal); got != normal {
+	// 直着下落（Vo=true）不能开随机：强制回普通入场（Vo=false）
+	voRandom := Placement{Num: 5, Den: 8, Vo: true, Random: true}
+	if got := NormalizePlacement(voRandom); got != (Placement{Num: 5, Den: 8, Vo: false, Random: true}) {
 		t.Fatalf("got %+v", got)
 	}
 }
 
 func TestPatchPlacement(t *testing.T) {
 	base := Placement{Num: 5, Den: 4}
-	if got := PatchPlacement(base, PlacementPatch{Random: Bool(true)}); got != (Placement{Num: 5, Den: 4, Vo: true, Random: true}) {
+	if got := PatchPlacement(base, PlacementPatch{Random: Bool(true)}); got != (Placement{Num: 5, Den: 4, Random: true}) {
 		t.Fatalf("got %+v", got)
 	}
-	random := Placement{Num: 5, Den: 4, Vo: true, Random: true}
-	if got := PatchPlacement(random, PlacementPatch{Vo: Bool(false)}); got != (Placement{Num: 5, Den: 4}) {
+	random := Placement{Num: 5, Den: 4, Random: true}
+	if got := PatchPlacement(random, PlacementPatch{Vo: Bool(true)}); got != (Placement{Num: 5, Den: 4, Vo: true}) {
+		t.Fatalf("got %+v", got)
+	}
+	// 取消「直着下落」不会误删随机
+	if got := PatchPlacement(Placement{Num: 5, Den: 4, Vo: true, Random: false}, PlacementPatch{Vo: Bool(false)}); got != (Placement{Num: 5, Den: 4}) {
 		t.Fatalf("got %+v", got)
 	}
 	if got := PatchPlacement(base, PlacementPatch{Den: Num(8)}); got != (Placement{Num: 10, Den: 8}) {
@@ -45,11 +50,11 @@ func TestPatchPlacement(t *testing.T) {
 
 func TestApplyPlacementToNote(t *testing.T) {
 	n := MNote{Vo: Bool(false), Random: Bool(false)}
-	if got := ApplyPlacementToNote(n, NotePlacementPatch{Random: Bool(true)}); !got.IsVo() || !got.IsRandom() || got.Vo == nil || got.Random == nil {
+	if got := ApplyPlacementToNote(n, NotePlacementPatch{Random: Bool(true)}); got.IsVo() || !got.IsRandom() || got.Vo == nil || got.Random == nil {
 		t.Fatalf("got %+v", got)
 	}
 	n2 := MNote{Vo: Bool(true), Random: Bool(true)}
-	if got := ApplyPlacementToNote(n2, NotePlacementPatch{Vo: Bool(false)}); got.IsVo() || got.IsRandom() {
+	if got := ApplyPlacementToNote(n2, NotePlacementPatch{Vo: Bool(true)}); !got.IsVo() || got.IsRandom() {
 		t.Fatalf("got %+v", got)
 	}
 	n3 := MNote{Vo: Bool(false), Random: Bool(false), Lane: 3}
@@ -68,10 +73,10 @@ func TestRandomEnabled(t *testing.T) {
 		top  bool
 		want bool
 	}{
-		{Placement{Random: true, Vo: true}, false, true},
-		{Placement{Random: true, Vo: false}, false, false},
-		{Placement{Random: true, Vo: true}, true, false},
-		{Placement{Random: false, Vo: true}, false, false},
+		{Placement{Random: true, Vo: false}, false, true},
+		{Placement{Random: true, Vo: true}, false, false},
+		{Placement{Random: true, Vo: false}, true, false},
+		{Placement{Random: false, Vo: false}, false, false},
 	}
 	for _, c := range cases {
 		if got := RandomEnabled(c.p, c.top); got != c.want {

@@ -77,7 +77,7 @@ type State struct {
 	Playing  bool
 	Now      float64
 	Duration float64
-	AudioMS  float64 // 音频原始总长（ms；0 = 无音频）。谱面时间轴总长 Duration = AudioMS − audio.ClientLeadMS
+	AudioMS  float64 // 音频原始总长（ms；0 = 无音频）。谱面时间轴总长 Duration = AudioMS − Lead
 
 	Waveform *Waveform
 	Spectrum *BandAnalysis
@@ -87,7 +87,7 @@ type State struct {
 	HitVol     float64
 	Rate       float64
 	Delay      float64
-	NoteOffset float64 // 当前难度的谱面 offset：音符区域起点（判定线）距舞台底部高度（px，默认 62）
+	Lead     float64 // 当前难度的谱面 offset：谱面时间 0 对应的音频毫秒（默认 1500；与 Delay 叠加为有效音频偏移）
 	HasAudio   bool
 	CoverData  []byte
 }
@@ -101,7 +101,7 @@ func DefaultState() State {
 		Place: chart.Placement{
 			Num:    chart.DEFAULTNUM,
 			Den:    chart.DEFAULTDEN,
-			Vo:     true,
+			Vo:     false, // 默认不勾选「直着下落（VO）」= 普通入场（voFlag 0，有角度）
 			Random: false,
 		},
 		ShowRandom: true,
@@ -116,7 +116,7 @@ func DefaultState() State {
 		MusicVol:   1,
 		HitVol:     1,
 		Rate:       1,
-		Delay:      70,
-		NoteOffset: chart.DefaultNoteOffset,
+		Delay: 70,
+		Lead:  chart.DefaultOffsetMS,
 	}
 }

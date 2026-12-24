@@ -188,6 +188,19 @@ func (r *Renderer) PutImage(name string, w, h int, rgba []byte) {
 	r.images[name] = &imageData{w: w, h: h, pixels: px}
 }
 
+// PutImagePremultipliedBGRA 直接接管调用方提供的预乘 BGRA 像素（不拷贝、不二次预乘）。
+// 供波形分块缓存等复用像素缓冲的高频动态位图使用；调用方不可在替换前再修改该切片。
+func (r *Renderer) PutImagePremultipliedBGRA(name string, w, h int, px []byte) {
+	if w <= 0 || h <= 0 || len(px) < w*h*4 {
+		return
+	}
+	if b, ok := r.bitmaps[name]; ok {
+		win32.ComRelease(&b)
+		delete(r.bitmaps, name)
+	}
+	r.images[name] = &imageData{w: w, h: h, pixels: px[:w*h*4]}
+}
+
 // ImageSize 返回命名图片的像素尺寸。
 func (r *Renderer) ImageSize(name string) (int, int) {
 	d, ok := r.images[name]

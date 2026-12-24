@@ -1,7 +1,6 @@
 package rb
 
 import (
-	"fmt"
 	"sort"
 	"strconv"
 
@@ -182,18 +181,22 @@ func ChartChains(c *RbChart) [][]string {
 
 // MarkSim 同侧同时押：同一侧、同一时间（±1ms）有 2 个以上音符。
 func MarkSim(notes []chart.MNote) []chart.MNote {
-	counts := map[string]int{}
-	key := func(n *chart.MNote) string {
-		return fmt.Sprintf("%s:%s", n.Side, strconv.FormatFloat(jsRound(n.Time), 'f', -1, 64))
+	type simKey struct {
+		side chart.Side
+		t    int64
+	}
+	counts := make(map[simKey]int, len(notes))
+	keyOf := func(n *chart.MNote) simKey {
+		return simKey{side: n.Side, t: int64(jsRound(n.Time))}
 	}
 	for i := range notes {
-		counts[key(&notes[i])]++
+		counts[keyOf(&notes[i])]++
 	}
 	dirty := false
 	out := make([]chart.MNote, len(notes))
 	for i := range notes {
 		n := notes[i]
-		sim := counts[key(&n)] > 1
+		sim := counts[keyOf(&n)] > 1
 		if sim == n.IsSim() {
 			out[i] = n
 			continue

@@ -126,9 +126,20 @@ func (v *noteView) sxLane(side chart.Side, lane float64, top bool) float32 {
 func (v *noteView) syTime(t float64) float32 { return v.g.fieldT + v.yTime(t) }
 
 func (v *noteView) visibleRange() chart.TimeRange {
-	h := float64(v.g.bodyHState)
-	span := h / v.px
-	return chart.TimeRange{From: v.now - 0.9*span, To: v.now + 1.7*span}
+	// 场地 body 的屏幕 y 范围是 [bodyT, hState]（field 局部坐标）；音符 y=judgeY-(t-now)*px。
+	// 按当前 judgeY 反推整个可见场地对应的时间段，哨兵/极端布局下也不会漏画底部音符。
+	px := v.px
+	if !(px > 0) {
+		h := float64(v.g.bodyHState)
+		return chart.TimeRange{From: v.now - h, To: v.now + h}
+	}
+	top := v.now + float64(v.g.judgeY-v.g.bodyT)/px
+	bottom := v.now + float64(v.g.judgeY-v.g.hState)/px
+	if bottom > top {
+		bottom, top = top, bottom
+	}
+	pad := 24 / px
+	return chart.TimeRange{From: bottom - pad, To: top + pad}
 }
 
 // ── Chain 连线 ──────────────────────────────────────────────────────────

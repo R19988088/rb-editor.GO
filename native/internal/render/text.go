@@ -3,7 +3,7 @@
 package render
 
 import (
-	"fmt"
+	"math"
 	"runtime"
 	"unsafe"
 
@@ -49,9 +49,31 @@ func (st TextStyle) normalized() TextStyle {
 	return st
 }
 
+type textFormatKey struct {
+	family   string
+	sizeBits uint32
+	lineBits uint32
+	weight   int
+	align    int
+	valign   int
+	wrap     bool
+}
+
+type textLayoutKey struct {
+	text    string
+	format  uintptr
+	wBits   uint32
+	hBits   uint32
+	opts    uint8
+	tabular bool
+}
+
 func (r *Renderer) textFormat(st TextStyle) uintptr {
 	st = st.normalized()
-	key := fmt.Sprintf("%s|%.2f|%d|%d|%d|%.2f|%t", st.Family, st.Size, st.Weight, st.Align, st.VAlign, st.LineHeight, st.Wrap)
+	key := textFormatKey{
+		family: st.Family, sizeBits: math.Float32bits(st.Size), lineBits: math.Float32bits(st.LineHeight),
+		weight: st.Weight, align: st.Align, valign: st.VAlign, wrap: st.Wrap,
+	}
 	if f, ok := r.formats[key]; ok {
 		return f
 	}
@@ -106,6 +128,60 @@ func (r *Renderer) textFormat(st TextStyle) uintptr {
 	return f
 }
 
+// textLayout 返回缓存的 IDWriteTextLayout：同类文本只在首次出现时创建布局（含 shaping/换行/对齐
+// 与 tabular-nums OpenType 特性），之后每帧直接 DrawTextLayout，避免 D2D DrawText 每帧内部重建布局。
+func (r *Renderer) textLayout(text string, format uintptr, w, h float32, opts uintptr, tabular bool) uintptr {
+	if format == 0 || r.dwrite == 0 || text == "" {
+		return 0
+	}
+	key := textLayoutKey{
+		text: text, format: format, wBits: math.Float32bits(w), hBits: math.Float32bits(h),
+		opts: uint8(opts), tabular: tabular,
+	}
+	if lay, ok := r.layouts[key]; ok {
+		return lay
+	}
+	u := win32.UTF16Slice(text)
+	if len(u) == 0 {
+		return 0
+	}
+	var layout uintptr
+	hr := win32.ComMethod(r.dwrite, dwCreateTextLayout,
+		uintptr(unsafe.Pointer(&u[0])), uintptr(len(u)), format,
+		f32(w), f32(h), uintptr(unsafe.Pointer(&layout)))
+	runtime.KeepAlive(u)
+	if win32.ComFailed(hr) || layout == 0 {
+		return 0
+	}
+	if tabular {
+		if !r.applyTnum(layout) {
+			win32.ComRelease(&layout)
+			return 0
+		}
+	}
+	const maxLayouts = 4096
+	if len(r.layouts) >= maxLayouts {
+		// 淘汰最早的一半（播放中时间数字每帧变化，不能无限增长）；保留近期热布局。
+		drop := len(r.layoutOrder) / 2
+		if drop < 1 {
+			drop = 1
+		}
+		for _, old := range r.layoutOrder[:drop] {
+			if old == key {
+				continue
+			}
+			if lay, ok := r.layouts[old]; ok {
+				win32.ComRelease(&lay)
+				delete(r.layouts, old)
+			}
+		}
+		r.layoutOrder = append([]textLayoutKey(nil), r.layoutOrder[drop:]...)
+	}
+	r.layouts[key] = layout
+	r.layoutOrder = append(r.layoutOrder, key)
+	return layout
+}
+
 // Text 在 rect 内绘制单行/多行文本（坐标与尺寸均为 CSS 逻辑像素）。
 func (r *Renderer) Text(text string, rect Rect, st TextStyle) {
 	if r.rt == 0 || text == "" || rect.Empty() {
@@ -120,21 +196,20 @@ func (r *Renderer) Text(text string, rect Rect, st TextStyle) {
 	if brush == 0 {
 		return
 	}
+	opts := uintptr(2) // D2D1_DRAW_TEXT_OPTIONS_CLIP
+	if st.NoClip {
+		opts = 0
+	}
+	if layout := r.textLayout(text, format, rect.W(), rect.H(), opts, st.Tabular); layout != 0 {
+		win32.ComMethod(r.rt, rtDrawTextLayout, packPoint(rect.L, rect.T), layout, brush, opts, 0)
+		return
+	}
+	// 布局创建失败时回落到 DrawText（保持原有可用性）。
 	u := win32.UTF16Slice(text)
 	if len(u) == 0 {
 		return
 	}
 	d := [4]float32{rect.L, rect.T, rect.R, rect.B}
-	opts := uintptr(2) // D2D1_DRAW_TEXT_OPTIONS_CLIP
-	if st.NoClip {
-		opts = 0
-	}
-	if st.Tabular && r.dwrite != 0 {
-		if r.drawTabular(&u, rect, format, brush, opts) {
-			runtime.KeepAlive(u)
-			return
-		}
-	}
 	win32.ComMethod(r.rt, rtDrawText,
 		uintptr(unsafe.Pointer(&u[0])), uintptr(len(u)), format,
 		uintptr(unsafe.Pointer(&d)), brush, opts, 0 /* DWRITE_MEASURING_MODE_NATURAL */)
@@ -159,23 +234,6 @@ func (r *Renderer) applyTnum(layout uintptr) bool {
 	hr = win32.ComMethod(layout, tlSetTypography, typo, fullRange)
 	win32.ComRelease(&typo)
 	return !win32.ComFailed(hr)
-}
-
-// drawTabular 用 IDWriteTextLayout + IDWriteTypography 启用 tnum 后绘制文本。
-func (r *Renderer) drawTabular(u *[]uint16, rect Rect, format, brush, opts uintptr) bool {
-	var layout uintptr
-	hr := win32.ComMethod(r.dwrite, dwCreateTextLayout,
-		uintptr(unsafe.Pointer(&(*u)[0])), uintptr(len(*u)), format,
-		f32(rect.W()), f32(rect.H()), uintptr(unsafe.Pointer(&layout)))
-	if win32.ComFailed(hr) || layout == 0 {
-		return false
-	}
-	defer win32.ComRelease(&layout)
-	if !r.applyTnum(layout) {
-		return false
-	}
-	win32.ComMethod(r.rt, rtDrawTextLayout, packPoint(rect.L, rect.T), layout, brush, opts, 0)
-	return true
 }
 
 // Measure 返回文本在给定样式下的排版尺寸（CSS 逻辑像素）。

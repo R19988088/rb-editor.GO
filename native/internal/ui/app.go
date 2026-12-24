@@ -115,7 +115,14 @@ type App struct {
 	hoverTipX    float32
 	hoverTipY    float32
 	mouseInField bool
-	lastStampMs  int64
+
+	// 编辑器通用悬停提示（工具栏 / 播放条 / 缩放栏，见 uitip.go）
+	uiTip         string
+	uiTipX        float32
+	uiTipY        float32
+	uiTipLines    []string
+	uiTipLinesFor string
+	lastStampMs   int64
 
 	bgName string
 	bgW    int
@@ -504,6 +511,9 @@ func (a *App) Render() {
 	// 右下角「游戏演示」悬浮按钮（弹窗 / 输入提示打开时隐藏）
 	if a.modal == nil && a.prompt == nil {
 		a.drawDemoButton(c)
+	}
+	if a.modal == nil && a.prompt == nil && a.menuOpen < 0 && a.uiTip != "" {
+		a.drawEditorHoverTip(c)
 	}
 	if a.modal != nil {
 		a.drawModal(c)

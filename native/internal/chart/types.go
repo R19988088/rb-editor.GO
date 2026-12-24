@@ -70,6 +70,8 @@ type MNote struct {
 	LongTime *float64 `json:"longTime,omitempty"`
 	Sim      *bool    `json:"sim,omitempty"`
 	Random   *bool    `json:"random,omitempty"`
+	// Vo 对应 voFlag：true = 直着下落（VO，voFlag=2，固定轨、x0=x1）；
+	// false/缺省 = 普通入场（voFlag=0，有随机入场角度、可随机轨道）。
 	Vo       *bool    `json:"vo,omitempty"`
 	Fly      *float64 `json:"fly,omitempty"`
 	Plain    *bool    `json:"plain,omitempty"`
@@ -140,10 +142,8 @@ type ChartData struct {
 	FlyTime   float64    `json:"flyTime"`
 	// Meters 拍号分段（仅工程内使用；.rb 格式没有拍号字段，导出时忽略）。
 	Meters []MeterEvent `json:"meters,omitempty"`
-	// NoteOffset 是「谱面 offset」：音符区域起点（判定线）距舞台底部的高度（CSS 逻辑像素）。
-	// 只影响编辑器里谱面内容（音符 / 网格 / 判定线）的纵向位置，不影响音频与导出时间。
-	// 未设置（nil）= 62（与旧版 judgeY = hState − 62 一致）。
-	NoteOffset *float64 `json:"noteOffset,omitempty"`
+	// OffsetMS 是「谱面 offset」：谱面时间 0 对应的音频时间（毫秒）。未设置（nil）= 1500。
+	OffsetMS *float64 `json:"offsetMs,omitempty"`
 }
 
 // Bool 返回 bool 指针（构造 MNote 可选字段用）。

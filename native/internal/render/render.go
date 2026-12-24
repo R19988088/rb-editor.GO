@@ -228,6 +228,36 @@ type strokeKey struct {
 	width float32
 }
 
+type customStrokeKey struct {
+	on, off float32
+}
+
+// 渐变画刷缓存 key：编辑器每帧有几十个位置/色标固定的渐变（工具栏、卡片、按钮），
+// 缓存后只需 1 次绘制调用，避免每帧反复 CreateGradientStopCollection + Create*GradientBrush。
+type gradStopsKey struct {
+	n  int
+	st [8]Stop
+}
+
+type linearBrushKey struct {
+	x1, y1, x2, y2 float32
+	stops          gradStopsKey
+}
+
+type radialBrushKey struct {
+	cx, cy, ox, oy, rx, ry float32
+	stops                  gradStopsKey
+}
+
+func makeGradStopsKey(stops []Stop) (gradStopsKey, bool) {
+	if len(stops) == 0 || len(stops) > 8 {
+		return gradStopsKey{}, false
+	}
+	k := gradStopsKey{n: len(stops)}
+	copy(k.st[:], stops)
+	return k, true
+}
+
 // Renderer 持有 Direct2D / DirectWrite 工厂、窗口渲染目标与各类缓存资源。
 type Renderer struct {
 	hwnd    uintptr
@@ -252,9 +282,16 @@ type Renderer struct {
 
 	solid   map[Color]uintptr
 	strokes map[strokeKey]uintptr
-	formats map[string]uintptr
-	bitmaps map[string]uintptr
-	images  map[string]*imageData
+
+	customStrokes map[customStrokeKey]uintptr
+	linearBrushes map[linearBrushKey]uintptr
+	radialBrushes map[radialBrushKey]uintptr
+
+	formats     map[textFormatKey]uintptr
+	layouts     map[textLayoutKey]uintptr
+	layoutOrder []textLayoutKey
+	bitmaps     map[string]uintptr
+	images      map[string]*imageData
 
 	active bool
 }
@@ -268,13 +305,17 @@ func New(hwnd uintptr) (*Renderer, error) {
 		return nil, fmt.Errorf("无法加载 dwrite.dll: %w", err)
 	}
 	r := &Renderer{
-		hwnd:    hwnd,
-		dpi:     float32(win32.WindowDPI(hwnd)),
-		solid:   make(map[Color]uintptr),
-		strokes: make(map[strokeKey]uintptr),
-		formats: make(map[string]uintptr),
-		bitmaps: make(map[string]uintptr),
-		images:  make(map[string]*imageData),
+		hwnd:          hwnd,
+		dpi:           float32(win32.WindowDPI(hwnd)),
+		solid:         make(map[Color]uintptr),
+		strokes:       make(map[strokeKey]uintptr),
+		customStrokes: make(map[customStrokeKey]uintptr),
+		linearBrushes: make(map[linearBrushKey]uintptr),
+		radialBrushes: make(map[radialBrushKey]uintptr),
+		formats:       make(map[textFormatKey]uintptr),
+		layouts:       make(map[textLayoutKey]uintptr),
+		bitmaps:       make(map[string]uintptr),
+		images:        make(map[string]*imageData),
 	}
 	var f uintptr
 	iid := iidID2D1Factory
@@ -307,6 +348,15 @@ func New(hwnd uintptr) (*Renderer, error) {
 // Close 释放全部渲染资源。
 func (r *Renderer) Close() {
 	r.releaseTarget()
+	for _, l := range r.layouts {
+		win32.ComRelease(&l)
+	}
+	r.layouts = nil
+	r.layoutOrder = nil
+	for _, f := range r.formats {
+		win32.ComRelease(&f)
+	}
+	r.formats = nil
 	win32.ComRelease(&r.dwrite)
 	win32.ComRelease(&r.factory)
 }
@@ -324,6 +374,11 @@ func (r *Renderer) releaseTarget() {
 		win32.ComRelease(&s)
 		delete(r.strokes, k)
 	}
+	for k, s := range r.customStrokes {
+		win32.ComRelease(&s)
+		delete(r.customStrokes, k)
+	}
+	r.releaseGradientBrushes()
 	if r.rt != 0 && r.targetBmp != 0 {
 		win32.ComMethod(r.rt, dcSetTarget, 0)
 	}
@@ -519,6 +574,54 @@ func (r *Renderer) strokeStyle(cap, join, dash uint32, width float32) uintptr {
 	return style
 }
 
+// customDashStroke 返回自定义虚线 pattern 的描边样式；dashes 以线宽为倍数。
+// 这里固定方头/圆连接，并缓存样式对象避免每帧 CreateStrokeStyle。
+func (r *Renderer) customDashStroke(on, off float32) uintptr {
+	key := customStrokeKey{on: on, off: off}
+	if s, ok := r.customStrokes[key]; ok {
+		return s
+	}
+	fac, addRef := r.targetFactory()
+	if addRef {
+		defer win32.ComRelease(&fac)
+	}
+	props := strokeStyleProps{
+		StartCap: CapFlat, EndCap: CapFlat, DashCap: CapFlat,
+		LineJoin: JoinRound, MiterLimit: 4, DashStyle: 5, // D2D1_DASH_STYLE_CUSTOM
+	}
+	arr := [2]float32{on, off}
+	var style uintptr
+	hr := win32.ComMethod(fac, factoryCreateStrokeStyle,
+		uintptr(unsafe.Pointer(&props)), uintptr(unsafe.Pointer(&arr[0])), 2, uintptr(unsafe.Pointer(&style)))
+	runtime.KeepAlive(&arr)
+	if win32.ComFailed(hr) {
+		return 0
+	}
+	r.customStrokes[key] = style
+	return style
+}
+
+// DrawDashedVLinePhysical 以 1 物理像素宽绘制竖向虚线；xCenterPx / y0Px / y1Px / onPx / offPx
+// 均为物理像素，scale = DPI/96。用一条带自定义虚线样式的 D2D 线替代逐行数百次 FillRect。
+func (r *Renderer) DrawDashedVLinePhysical(xCenterPx, y0Px, y1Px float32, col Color, scale, onPx, offPx float32) {
+	if r.rt == 0 || y1Px <= y0Px || scale <= 0 || onPx <= 0 || offPx <= 0 {
+		return
+	}
+	b := r.solidBrush(col)
+	if b == 0 {
+		return
+	}
+	style := r.customDashStroke(onPx, offPx)
+	if style == 0 {
+		return
+	}
+	x := xCenterPx / scale
+	y0 := y0Px / scale
+	y1 := y1Px / scale
+	width := float32(1) / scale
+	win32.ComMethod(r.rt, rtDrawLine, packPoint(x, y0), packPoint(x, y1), b, f32(width), style)
+}
+
 // ── 基本图元 ──────────────────────────────────────────────────────────
 
 // FillRect 填充矩形。
@@ -639,25 +742,89 @@ func (r *Renderer) DrawLineEx(x1, y1, x2, y2 float32, c Color, width float32, ca
 	win32.ComMethod(r.rt, rtDrawLine, packPoint(x1, y1), packPoint(x2, y2), b, f32(width), style)
 }
 
+func (r *Renderer) releaseGradientBrushes() {
+	for k, b := range r.linearBrushes {
+		win32.ComRelease(&b)
+		delete(r.linearBrushes, k)
+	}
+	for k, b := range r.radialBrushes {
+		win32.ComRelease(&b)
+		delete(r.radialBrushes, k)
+	}
+}
+
+func (r *Renderer) linearBrush(x1, y1, x2, y2 float32, stops []Stop) uintptr {
+	stopsKey, ok := makeGradStopsKey(stops)
+	if !ok {
+		return 0
+	}
+	key := linearBrushKey{x1: x1, y1: y1, x2: x2, y2: y2, stops: stopsKey}
+	if b, ok := r.linearBrushes[key]; ok {
+		return b
+	}
+	if len(r.linearBrushes)+len(r.radialBrushes) >= 512 {
+		r.releaseGradientBrushes()
+	}
+	coll := r.createStops(stops)
+	if coll == 0 {
+		return 0
+	}
+	props := linearGradProps{StartX: x1, StartY: y1, EndX: x2, EndY: y2}
+	var brush uintptr
+	hr := win32.ComMethod(r.rt, rtCreateLinearGradientBrush,
+		uintptr(unsafe.Pointer(&props)), 0, coll, uintptr(unsafe.Pointer(&brush)))
+	win32.ComRelease(&coll)
+	if win32.ComFailed(hr) || brush == 0 {
+		return 0
+	}
+	if r.linearBrushes == nil {
+		r.linearBrushes = make(map[linearBrushKey]uintptr)
+	}
+	r.linearBrushes[key] = brush
+	return brush
+}
+
+func (r *Renderer) radialBrush(cx, cy, ox, oy, rx, ry float32, stops []Stop) uintptr {
+	stopsKey, ok := makeGradStopsKey(stops)
+	if !ok {
+		return 0
+	}
+	// 归一化为 D2D GradientOriginOffset（相对圆心偏移向量）。
+	key := radialBrushKey{cx: cx, cy: cy, ox: ox - cx, oy: oy - cy, rx: rx, ry: ry, stops: stopsKey}
+	if b, ok := r.radialBrushes[key]; ok {
+		return b
+	}
+	if len(r.linearBrushes)+len(r.radialBrushes) >= 512 {
+		r.releaseGradientBrushes()
+	}
+	coll := r.createStops(stops)
+	if coll == 0 {
+		return 0
+	}
+	props := radialGradProps{CenterX: cx, CenterY: cy, OffsetX: ox - cx, OffsetY: oy - cy, RadiusX: rx, RadiusY: ry}
+	var brush uintptr
+	hr := win32.ComMethod(r.rt, rtCreateRadialGradientBrush,
+		uintptr(unsafe.Pointer(&props)), 0, coll, uintptr(unsafe.Pointer(&brush)))
+	win32.ComRelease(&coll)
+	if win32.ComFailed(hr) || brush == 0 {
+		return 0
+	}
+	if r.radialBrushes == nil {
+		r.radialBrushes = make(map[radialBrushKey]uintptr)
+	}
+	r.radialBrushes[key] = brush
+	return brush
+}
+
 // FillLinearGradient 用线性渐变填充矩形。
 func (r *Renderer) FillLinearGradient(rect Rect, x1, y1, x2, y2 float32, stops ...Stop) {
 	if r.rt == 0 || rect.Empty() || len(stops) == 0 {
 		return
 	}
-	coll := r.createStops(stops)
-	if coll == 0 {
+	brush := r.linearBrush(x1, y1, x2, y2, stops)
+	if brush == 0 {
 		return
 	}
-	defer win32.ComRelease(&coll)
-	props := linearGradProps{StartX: x1, StartY: y1, EndX: x2, EndY: y2}
-	var brush uintptr
-	// CreateLinearGradientBrush(props, brushProperties(可选 nil), gradientStopCollection, **brush)
-	hr := win32.ComMethod(r.rt, rtCreateLinearGradientBrush,
-		uintptr(unsafe.Pointer(&props)), 0, coll, uintptr(unsafe.Pointer(&brush)))
-	if win32.ComFailed(hr) || brush == 0 {
-		return
-	}
-	defer win32.ComRelease(&brush)
 	d := [4]float32{rect.L, rect.T, rect.R, rect.B}
 	win32.ComMethod(r.rt, rtFillRectangle, uintptr(unsafe.Pointer(&d)), brush)
 }
@@ -679,50 +846,53 @@ func (r *Renderer) FillRoundedGradient(rect Rect, rx, ry, x1, y1, x2, y2 float32
 	if hh := rect.H() / 2; ry > hh {
 		ry = hh
 	}
-	coll := r.createStops(stops)
-	if coll == 0 {
+	brush := r.linearBrush(x1, y1, x2, y2, stops)
+	if brush == 0 {
 		return
 	}
-	defer win32.ComRelease(&coll)
-	props := linearGradProps{StartX: x1, StartY: y1, EndX: x2, EndY: y2}
-	var brush uintptr
-	hr := win32.ComMethod(r.rt, rtCreateLinearGradientBrush,
-		uintptr(unsafe.Pointer(&props)), 0, coll, uintptr(unsafe.Pointer(&brush)))
-	if win32.ComFailed(hr) || brush == 0 {
-		return
-	}
-	defer win32.ComRelease(&brush)
-	p := r.NewPath()
-	roundedRectPath(p, rect, rx, ry)
-	if !p.finish() {
-		p.release()
-		return
-	}
-	win32.ComMethod(r.rt, rtFillGeometry, p.geo, brush, 0)
-	p.release()
+	// 直接使用 D2D 原生圆角矩形填充（渐变画刷可作为普通画刷传入），
+	// 避免每帧为每个圆角渐变按钮新建 PathGeometry 并逐点调用 COM sink。
+	rr := roundedRect{rect: [4]float32{rect.L, rect.T, rect.R, rect.B}, rx: rx, ry: ry}
+	win32.ComMethod(r.rt, rtFillRoundedRectangle, uintptr(unsafe.Pointer(&rr)), brush)
 }
 
-// FillRoundedRing 用奇偶填充绘制圆角矩形内描边环（外轮廓与内轮廓之间的区域）。
+// FillRoundedRing 用内描边绘制圆角矩形环（外轮廓与内轮廓之间的区域）。
+// 用一条居中描边的 RoundedRectangle 实现，替代双轮廓 PathGeometry（每帧几十次路径构造）。
 func (r *Renderer) FillRoundedRing(rect Rect, rx, ry, width float32, col Color) {
 	if r.rt == 0 || rect.Empty() || width <= 0 || col.A <= 0 {
 		return
 	}
-	p := r.NewPath()
-	roundedRectPath(p, rect, rx, ry)
-	inner := Rect{L: rect.L + width, T: rect.T + width, R: rect.R - width, B: rect.B - width}
-	if inner.Empty() {
-		p.Fill(col)
+	if rx < 0 {
+		rx = 0
+	}
+	if ry < 0 {
+		ry = 0
+	}
+	if hw := rect.W() / 2; rx > hw {
+		rx = hw
+	}
+	if hh := rect.H() / 2; ry > hh {
+		ry = hh
+	}
+	if width*2 >= rect.W() || width*2 >= rect.H() {
+		r.FillRoundedRect(rect, rx, ry, col)
 		return
 	}
-	irx, iry := rx-width, ry-width
+	b := r.solidBrush(col)
+	if b == 0 {
+		return
+	}
+	// 描边中心线内缩 width/2：外沿落在 rect 上，内沿正好是 rect 向内收 width。
+	inner := Rect{L: rect.L + width/2, T: rect.T + width/2, R: rect.R - width/2, B: rect.B - width/2}
+	irx, iry := rx-width/2, ry-width/2
 	if irx < 0 {
 		irx = 0
 	}
 	if iry < 0 {
 		iry = 0
 	}
-	roundedRectPath(p, inner, irx, iry)
-	p.Fill(col)
+	rr := roundedRect{rect: [4]float32{inner.L, inner.T, inner.R, inner.B}, rx: irx, ry: iry}
+	win32.ComMethod(r.rt, rtDrawRoundedRectangle, uintptr(unsafe.Pointer(&rr)), b, f32(width), 0)
 }
 
 func roundedRectPath(p *Path, rc Rect, rx, ry float32) {
@@ -745,21 +915,10 @@ func (r *Renderer) FillRadialGradient(rect Rect, cx, cy, ox, oy, rx, ry float32,
 	if r.rt == 0 || rect.Empty() || len(stops) == 0 {
 		return
 	}
-	coll := r.createStops(stops)
-	if coll == 0 {
+	brush := r.radialBrush(cx, cy, ox, oy, rx, ry, stops)
+	if brush == 0 {
 		return
 	}
-	defer win32.ComRelease(&coll)
-	// 注意：D2D 的 GradientOriginOffset 是相对圆心的偏移向量，而非绝对坐标。
-	props := radialGradProps{CenterX: cx, CenterY: cy, OffsetX: ox - cx, OffsetY: oy - cy, RadiusX: rx, RadiusY: ry}
-	var brush uintptr
-	// CreateRadialGradientBrush(props, brushProperties(可选 nil), gradientStopCollection, **brush)
-	hr := win32.ComMethod(r.rt, rtCreateRadialGradientBrush,
-		uintptr(unsafe.Pointer(&props)), 0, coll, uintptr(unsafe.Pointer(&brush)))
-	if win32.ComFailed(hr) || brush == 0 {
-		return
-	}
-	defer win32.ComRelease(&brush)
 	d := [4]float32{rect.L, rect.T, rect.R, rect.B}
 	win32.ComMethod(r.rt, rtFillRectangle, uintptr(unsafe.Pointer(&d)), brush)
 }
@@ -769,28 +928,13 @@ func (r *Renderer) FillEllipseRadialGradient(cx, cy, rx, ry, ox, oy, gradR float
 	if r.rt == 0 || rx <= 0 || ry <= 0 || len(stops) == 0 {
 		return
 	}
-	coll := r.createStops(stops)
-	if coll == 0 {
-		return
-	}
-	defer win32.ComRelease(&coll)
 	// CSS `radial-gradient(circle at X Y, ...)` 的渐变圆心与色标原点重合；形状裁剪由外接椭圆决定。
-	props := radialGradProps{CenterX: ox, CenterY: oy, OffsetX: 0, OffsetY: 0, RadiusX: gradR, RadiusY: gradR}
-	var brush uintptr
-	hr := win32.ComMethod(r.rt, rtCreateRadialGradientBrush,
-		uintptr(unsafe.Pointer(&props)), 0, coll, uintptr(unsafe.Pointer(&brush)))
-	if win32.ComFailed(hr) || brush == 0 {
+	brush := r.radialBrush(ox, oy, ox, oy, gradR, gradR, stops)
+	if brush == 0 {
 		return
 	}
-	defer win32.ComRelease(&brush)
-	p := r.NewPath()
-	ellipsePath(p, cx, cy, rx, ry)
-	if !p.finish() {
-		p.release()
-		return
-	}
-	win32.ComMethod(r.rt, rtFillGeometry, p.geo, brush, 0)
-	p.release()
+	e := ellipse{cx: cx, cy: cy, rx: rx, ry: ry}
+	win32.ComMethod(r.rt, rtFillEllipse, uintptr(unsafe.Pointer(&e)), brush)
 }
 
 func ellipsePath(p *Path, cx, cy, rx, ry float32) {
@@ -804,17 +948,19 @@ func ellipsePath(p *Path, cx, cy, rx, ry float32) {
 }
 
 func (r *Renderer) createStops(stops []Stop) uintptr {
-	arr := make([]d2dGradientStop, len(stops))
+	var stopBuf [8]d2dGradientStop
+	var arr []d2dGradientStop
+	if len(stops) <= len(stopBuf) {
+		arr = stopBuf[:len(stops)]
+	} else {
+		arr = make([]d2dGradientStop, len(stops))
+	}
 	for i, s := range stops {
 		arr[i] = d2dGradientStop{Pos: s.Pos, R: s.Color.R, G: s.Color.G, B: s.Color.B, A: s.Color.A}
 	}
 	var coll uintptr
-	hr := win32.ComMethod(r.rt, rtCreateGradientStopCollection,
+	win32.ComMethod(r.rt, rtCreateGradientStopCollection,
 		uintptr(unsafe.Pointer(&arr[0])), uintptr(len(arr)), 0 /*PREMULTIPLIED*/, 0 /*CLAMP*/, uintptr(unsafe.Pointer(&coll)))
-	runtime.KeepAlive(arr)
-	if win32.ComFailed(hr) {
-		return 0
-	}
 	return coll
 }
 

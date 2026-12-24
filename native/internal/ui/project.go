@@ -35,6 +35,7 @@ type projectState struct {
 	audioPath  string // 音频来源路径（拖入/手输；仅会话内记忆，工程内仍嵌入音频字节）
 	lastDir    string // 最近一次打开/保存所在目录（仅会话内记忆）
 	lastRuby   string
+	projPath   string // 当前已加载/已保存的 .rbproj 路径；Ctrl+S 直接写回这里
 }
 
 type audioResult struct {
@@ -79,20 +80,76 @@ func (a *App) pushSettingsToEngine() {
 	a.engine.SetDelay(int(math.Round(a.State.Delay)))
 	a.engine.SetRate(a.State.Rate)
 	a.engine.SetHitSound(sideSoundOf(a.State.HitSound))
-	// 音频时间轴固定使用客户端提前量 1500 ms；谱面 offset 只是编辑器布局参数，不进音频引擎。
-	a.engine.SetLead(audio.ClientLeadMS)
+	// 有效音频偏移 = 谱面 offset（Lead，每难度）+ 偏移补偿（Delay，额外）。
+	a.engine.SetLead(a.State.Lead)
 }
 
-// refreshDuration 按音频原始总长重算时间轴总时长（无音频时不改）。
-// 音频时间轴固定 = AudioMS − audio.ClientLeadMS，不受谱面 offset（音符区域起点）影响。
+// refreshDuration 按音频原始总长与当前难度的谱面 offset 重算时间轴总时长（无音频时不改）。
 func (a *App) refreshDuration() {
 	if a.State.AudioMS > 0 {
-		a.State.Duration = math.Max(0, a.State.AudioMS-audio.ClientLeadMS)
+		a.State.Duration = math.Max(0, a.State.AudioMS-a.State.Lead)
 	}
 }
 
-// exportBaseDurationMs 是导出时算音频尾部用的时长：音频原始总长 − 1500（客户端固定提前量），
-// 与当前难度的谱面 offset 无关（rb.ExportPackage 里 audioEnd = DurationMs + 1500）。
+// effectiveAudioOffsetMS 是有效音频偏移：谱面 offset（Lead）+ 偏移补偿（Delay，取整 ms）。
+func (a *App) effectiveAudioOffsetMS() float64 {
+	return a.State.Lead + math.Round(a.State.Delay)
+}
+
+// minNowMS 是编辑器/播放允许的最早谱面时间。有音频时允许滚到音频 0 对应的谱面时间
+// （即 total offset 之前），这样调节 offset 后仍能查看/播放 offset 前面的音频。
+func (a *App) minNowMS() float64 {
+	if a.State.HasAudio {
+		if off := a.effectiveAudioOffsetMS(); off > 0 {
+			return -off
+		}
+	}
+	return 0
+}
+
+// clampNowMS 把谱面时间夹到可播放范围 [minNowMS, Duration]（无音频时长时不设上限）。
+func (a *App) clampNowMS(v float64) float64 {
+	lo := a.minNowMS()
+	if v < lo {
+		v = lo
+	}
+	if a.State.Duration > 0 && v > a.State.Duration {
+		v = a.State.Duration
+	}
+	return v
+}
+
+// applyLead 把当前谱面 offset 同步到引擎并重算时长（不记撤销、不改 Dirty）。
+func (a *App) applyLead() {
+	a.refreshDuration()
+	if a.engine != nil {
+		a.engine.SetLead(a.State.Lead)
+	}
+}
+
+// applyLeadChange 在偏移修改后保持音频在屏幕/输出中的位置不变：
+// 有效音频位置 = Now + Lead + Delay，所以 Lead 变化 Δ 时令 Now -= Δ，
+// 波形（按 Now+Lead+Delay 取样）原地不动，只让谱面网格/音符/黄色 BPM 线相对音频移动。
+// 旧值 oldLead 由调用方在改 State.Lead 之前保存。
+func (a *App) applyLeadChange(oldLead float64) {
+	newLead := a.State.Lead
+	delta := newLead - oldLead
+	a.refreshDuration()
+	if delta != 0 && a.State.HasAudio {
+		a.State.Now = a.clampNowMS(a.State.Now - delta)
+	}
+	if a.engine != nil {
+		a.engine.SetLead(newLead)
+		if delta != 0 && a.State.HasAudio {
+			a.engine.Seek(a.State.Now)
+			a.State.Playing = a.engine.State().Playing
+			a.State.Now = a.engine.NowMS()
+		}
+	}
+}
+
+// exportBaseDurationMs 是导出时算音频尾部用的时长：音频原始总长 − 1500（客户端固定提前量）；
+// 导出会按各难度自身的 offset 平移音符/BPM 时间（rb.ExportPackage）。
 func (a *App) exportBaseDurationMs() float64 {
 	if a.State.AudioMS > 0 {
 		return math.Max(0, a.State.AudioMS-audio.ClientLeadMS)
@@ -100,47 +157,49 @@ func (a *App) exportBaseDurationMs() float64 {
 	return a.State.Duration
 }
 
-// diffOffsetValue 返回某个难度当前的谱面 offset（音符区域起点距舞台底部高度，px）。
+// diffOffsetValue 返回某个难度当前的谱面 offset（时间 0 对应的音频毫秒）。
 func (a *App) diffOffsetValue(d chart.Difficulty) float64 {
 	if d == a.State.Difficulty {
-		return a.State.NoteOffset
+		return a.State.Lead
 	}
 	if s, ok := a.diffStore[d]; ok {
-		return s.NoteOffset
+		return s.OffsetMS
 	}
-	return chart.DefaultNoteOffset
+	return chart.DefaultOffsetMS
 }
 
-// setDifficultyOffset 设置某个难度的谱面 offset（音符区域起点高度，24..420 px，取整到 1px）。
-// 只影响编辑器里音符区域（音符 / 网格 / 判定线）的纵向位置，不碰音频与导出。
+// setDifficultyOffset 设置某个难度的谱面 offset（不设上下限，取整到 1 ms）。
+// 当前难度会同步引擎/时长/波形；其它难度只写存档。
 // 拖拽顶部难度页签时调用；当前难度进撤销栈由调用方负责。
 func (a *App) setDifficultyOffset(d chart.Difficulty, v float64) {
-	v = chart.ClampNoteOffset(v)
+	v = chart.ClampOffset(v)
 	if d == a.State.Difficulty {
-		if a.State.NoteOffset == v {
+		if a.State.Lead == v {
 			return
 		}
-		a.State.NoteOffset = v
+		old := a.State.Lead
+		a.State.Lead = v
 		a.State.Dirty = true
+		a.applyLeadChange(old)
 		return
 	}
 	s, ok := a.diffStore[d]
 	if !ok {
 		s = snapshotOfChart(chart.EmptyChart(150))
 	}
-	if s.NoteOffset == v {
+	if s.OffsetMS == v {
 		return
 	}
-	s.NoteOffset = v
+	s.OffsetMS = v
 	a.diffStore[d] = s
 	a.State.Dirty = true
 }
 
-// setChartOffset 在右侧栏「谱面 offset」输入框提交时调用：把当前难度的音符区域起点高度设为 v
-// （24..420 px，取整到 1px），整次提交记一步可撤销的编辑。
+// setChartOffset 在右侧栏「谱面 offset」输入框提交时调用：把当前难度的谱面 offset 设为 v
+// （不设上下限，取整到 1ms），整次提交记一步可撤销的编辑。
 func (a *App) setChartOffset(v float64) {
-	v = chart.ClampNoteOffset(v)
-	if a.State.NoteOffset == v {
+	v = chart.ClampOffset(v)
+	if a.State.Lead == v {
 		return
 	}
 	a.touch("rpoffset", true)
@@ -167,11 +226,9 @@ func (a *App) stopPlayback() {
 	a.State.Playing = false
 }
 
-// setNow 直接改播放头并同步到引擎（引擎滚动刷新）。t < 0 归零。
+// setNow 直接改播放头并同步到引擎（引擎滚动刷新）；有音频时允许滚到 offset 之前的音频区。
 func (a *App) setNow(t float64) {
-	if t < 0 {
-		t = 0
-	}
+	t = a.clampNowMS(t)
 	if a.engine != nil {
 		a.engine.ScrollTo(t)
 	}
@@ -185,11 +242,7 @@ func (a *App) nudgeNow(delta float64) {
 		a.State.Now = a.engine.NowMS()
 		return
 	}
-	max := math.Inf(1)
-	if a.State.Duration > 0 {
-		max = a.State.Duration
-	}
-	a.State.Now = math.Max(0, math.Min(max, a.State.Now+delta))
+	a.State.Now = a.clampNowMS(a.State.Now + delta)
 }
 
 // ── 谱面/元信息搬运 ─────────────────────────────────────────────────────
@@ -206,11 +259,11 @@ func snapshotOfChart(c *chart.ChartData) chartSnapshot {
 		Links:      append([]chart.Link(nil), c.Links...),
 		FlyTime:    c.FlyTime,
 		Version:    c.Version,
-		NoteOffset: chart.NoteOffsetOf(c),
+		OffsetMS:   chart.ChartOffset(c),
 	}
 }
 
-// chartDataOfSnapshot 把快照转回 ChartData；noteOffset 为默认 62 时不写字段（保持工程 JSON 精简）。
+// chartDataOfSnapshot 把快照转回 ChartData；offset 为默认 1500 时不写字段（保持工程 JSON 精简）。
 func chartDataOfSnapshot(s chartSnapshot) *chart.ChartData {
 	notes := append([]chart.MNote(nil), s.Notes...)
 	if notes == nil {
@@ -237,9 +290,9 @@ func chartDataOfSnapshot(s chartSnapshot) *chart.ChartData {
 		Version:   s.Version,
 		FlyTime:   s.FlyTime,
 	}
-	if s.NoteOffset != chart.DefaultNoteOffset {
-		v := s.NoteOffset
-		out.NoteOffset = &v
+	if s.OffsetMS != chart.DefaultOffsetMS {
+		v := s.OffsetMS
+		out.OffsetMS = &v
 	}
 	return out
 }
@@ -437,6 +490,7 @@ func (a *App) clearAudioDisplay() {
 
 	a.State.HasAudio = false
 	a.State.Duration = 0
+	a.State.AudioMS = 0
 	a.State.Waveform = nil
 	a.State.Spectrum = nil
 	a.waveHi = nil
@@ -486,6 +540,7 @@ func (a *App) importRBBytes(data []byte) error {
 	a.project.keyName = normalizeKey(p.KeyName)
 	a.project.audioBytes = cloneBytes(p.Bgm)
 	a.project.audioPath = ""
+	a.project.projPath = ""
 	a.pendingAudio = nil
 	if a.project.audioName == "" {
 		a.project.audioName = "bgm.m4a"
@@ -525,6 +580,9 @@ func (a *App) OpenPath(path string) error {
 	if err == nil {
 		a.project.lastDir = filepath.Dir(path)
 		a.project.lastRuby = path
+		if strings.EqualFold(filepath.Ext(path), ".rbproj") {
+			a.project.projPath = path
+		}
 	}
 	return err
 }
@@ -542,6 +600,7 @@ func (a *App) openProjectBytes(data []byte) error {
 	a.clearAudioDisplay()
 
 	a.project.raw = nil
+	a.project.projPath = ""
 	a.project.meta.Info = proj.Meta.Info.Clone()
 	a.project.meta.Cover = cloneBytes(proj.Meta.Cover)
 	a.project.audioBytes = cloneBytes(proj.Audio)
@@ -720,6 +779,7 @@ func (a *App) cmdOpenProject() {
 		return
 	}
 	a.project.lastDir = filepath.Dir(p)
+	a.project.projPath = p
 }
 
 // writeFileAtomic 先写临时文件再改名覆盖（与旧版桌面外壳一致）。
@@ -735,7 +795,25 @@ func writeFileAtomic(dst string, data []byte) error {
 	return nil
 }
 
+// cmdSaveProject 保存工程：已加载/保存过的 .rbproj 直接写回原路径（Ctrl+S 不弹窗）；
+// 只有新建或刚导入 .rb、尚无工程路径时才弹出保存文件对话框。
 func (a *App) cmdSaveProject() {
+	if path := a.project.projPath; path != "" {
+		bytes, err := a.buildProjectBytes()
+		if err != nil {
+			msgBox(a.hwnd, "保存失败："+err.Error(), win32.MB_OK|win32.MB_ICONERROR)
+			return
+		}
+		if err := writeFileAtomic(path, bytes); err != nil {
+			msgBox(a.hwnd, "保存失败："+err.Error(), win32.MB_OK|win32.MB_ICONERROR)
+			return
+		}
+		a.project.lastDir = filepath.Dir(path)
+		a.project.lastRuby = path
+		a.State.Dirty = false
+		a.showToast("已保存到 "+path, false)
+		return
+	}
 	bytes, err := a.buildProjectBytes()
 	if err != nil {
 		msgBox(a.hwnd, "保存失败："+err.Error(), win32.MB_OK|win32.MB_ICONERROR)
@@ -753,6 +831,7 @@ func (a *App) cmdSaveProject() {
 	}
 	a.project.lastDir = filepath.Dir(path)
 	a.project.lastRuby = path
+	a.project.projPath = path
 	a.State.Dirty = false
 	a.showToast("已保存到 "+path, false)
 }
@@ -925,9 +1004,8 @@ func (a *App) Tick() bool {
 		st := a.engine.State()
 		if st.Playing != a.State.Playing || math.Abs(now-a.State.Now) > 0.001 {
 			a.State.Playing = st.Playing
-			if now < 0 {
-				now = 0
-			}
+			// 允许负谱面时间（offset 前的音频预卷）：不能把引擎时钟夹回 0，否则停在预卷/offset 前的位置
+			// 会被 UI 强行拉回起始线，再点播放也不是「停在哪从哪开始」。
 			a.State.Now = now
 			dirty = true
 		}
@@ -1064,6 +1142,13 @@ func clampF(v, lo, hi float64) float64 {
 	return v
 }
 
+func roundDelay(v float64) int {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0
+	}
+	return int(math.Round(v))
+}
+
 func settingsFromState(s State) settingsData {
 	return settingsData{
 		Zoom:       clampF(s.Zoom, 0.25, 4),
@@ -1071,7 +1156,7 @@ func settingsFromState(s State) settingsData {
 		SplitTop:   s.SplitTop,
 		MusicVol:   int(math.Round(clampF(s.MusicVol*100, 0, 100))),
 		HitVol:     int(math.Round(clampF(s.HitVol*100, 0, 100))),
-		Delay:      int(math.Round(clampF(s.Delay, -5000, 5000))),
+		Delay:      roundDelay(s.Delay),
 	}
 }
 
@@ -1082,7 +1167,7 @@ func (a *App) applySettings(sd settingsData) {
 	a.State.SplitTop = sd.SplitTop
 	a.State.MusicVol = clampF(float64(sd.MusicVol), 0, 100) / 100
 	a.State.HitVol = clampF(float64(sd.HitVol), 0, 100) / 100
-	a.State.Delay = float64(int(math.Round(clampF(float64(sd.Delay), -5000, 5000))))
+	a.State.Delay = float64(sd.Delay)
 	a.pushSettingsToEngine()
 }
 

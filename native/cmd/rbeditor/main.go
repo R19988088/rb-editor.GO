@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"runtime/pprof"
 	"sort"
 	"strconv"
 	"time"
@@ -32,12 +33,30 @@ func main() {
 	// 隐藏基准：RBE_BENCH_FRAMES=N + RBE_BENCH_OUT=路径，连续绘制 N 帧后写统计并退出。
 	benchN, _ := strconv.Atoi(os.Getenv("RBE_BENCH_FRAMES"))
 	benchOut := os.Getenv("RBE_BENCH_OUT")
+	benchPlay := os.Getenv("RBE_BENCH_PLAY") != ""
+	benchPlayStarted := false
+	benchPlayFrame := -1
+	profPath := os.Getenv("RBE_CPU_PROFILE")
+	if profPath != "" {
+		if pf, err := os.Create(profPath); err == nil {
+			_ = pprof.StartCPUProfile(pf)
+			defer func() {
+				pprof.StopCPUProfile()
+				_ = pf.Close()
+			}()
+		}
+	}
 	var benchTimes []float64
 
 	handlers := win32.Handlers{
 		OnPaint: func() {
 			if r == nil || app == nil {
 				return
+			}
+			if benchN > 0 && benchPlay && !benchPlayStarted && app.State.HasAudio {
+				app.KeyDown(0x20, 0) // 空格播放：测试真实播放+滚动时波形块重建的帧耗时
+				benchPlayStarted = true
+				benchPlayFrame = len(benchTimes)
 			}
 			t0 := time.Now()
 			if r.Begin(render.Hex(0x070a0f)) {
@@ -47,15 +66,33 @@ func main() {
 			if benchN > 0 {
 				benchTimes = append(benchTimes, float64(time.Since(t0).Microseconds())/1000)
 				if len(benchTimes) >= benchN {
-					sort.Float64s(benchTimes)
-					pick := func(q float64) float64 { return benchTimes[int(float64(len(benchTimes)-1)*q)] }
+					raw := append([]float64(nil), benchTimes...)
+					sorted := append([]float64(nil), raw...)
+					sort.Float64s(sorted)
+					pick := func(a []float64, q float64) float64 { return a[int(float64(len(a)-1)*q)] }
 					sum := 0.0
-					for _, v := range benchTimes {
+					for _, v := range raw {
 						sum += v
 					}
-					msg := fmt.Sprintf("frames=%d avg=%.3fms p50=%.3fms p95=%.3fms max=%.3fms", len(benchTimes), sum/float64(len(benchTimes)), pick(0.5), pick(0.95), pick(1))
+					mod := fmt.Sprintf("frames=%d avg=%.3fms p50=%.3fms p95=%.3fms max=%.3fms", len(raw), sum/float64(len(raw)), pick(sorted, 0.5), pick(sorted, 0.95), pick(sorted, 1))
+					// 排除首帧（首次上传皮肤位图/建默认布局）后的稳态帧，检查滚动/播放中是否还有卡顿尖峰。
+					if len(raw) > 1 {
+						warm := append([]float64(nil), raw[1:]...)
+						sort.Float64s(warm)
+						over25 := 0
+						slow := ""
+						for i, v := range raw {
+							if v > 25 {
+								over25++
+								if i > 0 {
+									slow += fmt.Sprintf(" #%d=%.1fms", i, v)
+								}
+							}
+						}
+						mod += fmt.Sprintf(" warmP95=%.3fms maxWarm=%.3fms over25ms=%d playFrame=%d warmSlow:%s", pick(warm, 0.95), warm[len(warm)-1], over25, benchPlayFrame, slow)
+					}
 					if benchOut != "" {
-						_ = os.WriteFile(benchOut, []byte(msg), 0644)
+						_ = os.WriteFile(benchOut, []byte(mod), 0644)
 					}
 					benchN = 0
 					win32.PostClose(win.Handle())

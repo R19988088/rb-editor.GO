@@ -15,10 +15,15 @@ type transportGeom struct {
 	time1X, time2X      float32
 	timeW               float32
 	seekX, seekY, seekW float32
-	rateX, rateW        float32
-	centerY             float32
-	contentTop          float32
-	left                float32
+	// 倍速步进控件：− [数值] ＋（步进 0.1，范围 0.1~1.0）
+	rateX, rateY       float32
+	rateDecX, rateValX float32
+	rateIncX           float32
+	rateBtnW, rateBtnH float32
+	rateValW, rateW    float32
+	centerY            float32
+	contentTop         float32
+	left               float32
 }
 
 func (a *App) transportGeom(c *canvas, g stageGeom) transportGeom {
@@ -34,10 +39,12 @@ func (a *App) transportGeom(c *canvas, g stageGeom) transportGeom {
 	t.barW = barTxtW + 12
 	t.barH = lhMono11 + 2
 	t.timeW = 62
-	t.rateW = c.measure("1x", c.textStyle(11, 400, render.Hex(0xe3f1ff))) + 14
-	if t.rateW < 34 {
-		t.rateW = 34
-	}
+	const rateBtnW float32 = 22
+	const rateGap float32 = 5
+	const rateValW float32 = 46
+	t.rateBtnW, t.rateBtnH = rateBtnW, 22
+	t.rateValW = rateValW
+	t.rateW = rateBtnW + rateGap + rateValW + rateGap + rateBtnW
 	// 「延迟」已移到右侧栏「偏移补偿」，播放条不再占位，进度条吃满剩余宽度
 	fixed := 30 + (8 + t.barW) + t.timeW + t.timeW + t.rateW
 	const gaps = 12 * 4
@@ -61,6 +68,10 @@ func (a *App) transportGeom(c *canvas, g stageGeom) transportGeom {
 	t.time2X = x
 	x += t.timeW + 12
 	t.rateX = x
+	t.rateY = t.centerY - t.rateBtnH/2
+	t.rateDecX = x
+	t.rateValX = x + rateBtnW + rateGap
+	t.rateIncX = t.rateValX + rateValW + rateGap
 	return t
 }
 
@@ -86,6 +97,8 @@ func (a *App) pauseAtCurrent() {
 	a.State.Now = a.engine.NowMS()
 }
 
+// togglePlay 空格 / 底部播放按钮：从界面当前停住的播放头继续。
+// 播放前显式把引擎 Seek 到 State.Now，忽略引擎内部可能独立记录的旧进度/起播点。
 func (a *App) togglePlay() {
 	if a.engine == nil || !a.State.HasAudio {
 		// 对应上游 onKey Space 的 `if (bufferRef.current)` 与 play() 的无 buffer 直接返回
@@ -96,7 +109,9 @@ func (a *App) togglePlay() {
 		a.pauseAtCurrent()
 		return
 	}
+	a.State.Now = a.clampNowMS(a.State.Now)
 	a.engine.SetNotes(a.currentNotes())
+	a.engine.Seek(a.State.Now)
 	a.engine.Play()
 	st = a.engine.State()
 	a.State.Playing = st.Playing
@@ -105,10 +120,37 @@ func (a *App) togglePlay() {
 	}
 }
 
-func (a *App) toggleRate() {
-	next := 0.5
-	if a.State.Rate != 1 {
-		next = 1
+// 倍速步进常量：0.1~1.0，每次点击 ±0.1（用整数「十分位」计算，避免浮点累计漂移）。
+const (
+	rateMinTenths = 1
+	rateMaxTenths = 10
+)
+
+func rateTenths(r float64) int {
+	if math.IsNaN(r) || math.IsInf(r, 0) {
+		return rateMaxTenths
+	}
+	t := int(math.Round(r * 10))
+	if t < rateMinTenths {
+		t = rateMinTenths
+	}
+	if t > rateMaxTenths {
+		t = rateMaxTenths
+	}
+	return t
+}
+
+// setRateTenths 设置播放倍速（钳到 0.1~1.0），并同步到音频引擎。
+func (a *App) setRateTenths(t int) {
+	if t < rateMinTenths {
+		t = rateMinTenths
+	}
+	if t > rateMaxTenths {
+		t = rateMaxTenths
+	}
+	next := float64(t) / 10
+	if a.State.Rate == next {
+		return
 	}
 	a.State.Rate = next
 	if a.engine != nil {
@@ -116,23 +158,40 @@ func (a *App) toggleRate() {
 	}
 }
 
-// changeDelay 延迟设置（-5000..5000 取整；播放中由引擎 160ms 防抖 resync）。
+// stepRate 点击 − / ＋：每次改变 0.1，范围 0.1~1.0。
+func (a *App) stepRate(delta int) {
+	a.setRateTenths(rateTenths(a.State.Rate) + delta)
+}
+
+// changeDelay 延迟设置（取整毫秒，不设范围限制；播放中由引擎 160ms 防抖 resync）。
+// 偏移补偿也是有效 offset 的一部分：修改时同样保持音频显示/播放位置不动，只移动谱面黄线/音符。
 func (a *App) changeDelay(v float64) {
 	if math.IsNaN(v) || math.IsInf(v, 0) {
 		v = 0
 	}
-	next := math.Max(-5000, math.Min(5000, math.Round(v)))
+	old := math.Round(a.State.Delay)
+	next := math.Round(v)
 	a.State.Delay = next
+	delta := next - old
+	if delta != 0 && a.State.HasAudio {
+		a.State.Now = a.clampNowMS(a.State.Now - delta)
+	}
 	if a.engine != nil {
 		a.engine.SetDelay(int(next))
+		if delta != 0 && a.State.HasAudio {
+			a.engine.Seek(a.State.Now)
+			a.State.Playing = a.engine.State().Playing
+			a.State.Now = a.engine.NowMS()
+		}
 	}
 }
 
 func (a *App) seekTo(ms float64) {
-	maxV := math.Max(a.State.Duration, 1)
-	if ms < 0 {
-		ms = 0
+	lo := a.minNowMS()
+	if ms < lo {
+		ms = lo
 	}
+	maxV := math.Max(a.State.Duration, 1)
 	if ms > maxV {
 		ms = maxV
 	}
@@ -153,8 +212,9 @@ func (a *App) seekFromX(t transportGeom, x float32) {
 	if val > 1 {
 		val = 1
 	}
-	maxV := math.Max(a.State.Duration, 1)
-	a.seekTo(val * maxV)
+	lo := a.minNowMS()
+	hi := math.Max(a.State.Duration, lo+1)
+	a.seekTo(lo + val*(hi-lo))
 }
 
 // ── 点击 / 拖动命中 ──────────────────────────────────────────────────────
@@ -168,8 +228,16 @@ func (a *App) transportMouseDown(x, y float32, mods uint32) bool {
 		a.togglePlay()
 		return true
 	}
-	if inRect(x, y, t.rateX, t.centerY-15, t.rateW, 30) {
-		a.toggleRate()
+	if inRect(x, y, t.rateDecX, t.rateY, t.rateBtnW, t.rateBtnH) {
+		a.stepRate(-1)
+		return true
+	}
+	if inRect(x, y, t.rateIncX, t.rateY, t.rateBtnW, t.rateBtnH) {
+		a.stepRate(+1)
+		return true
+	}
+	if inRect(x, y, t.rateX, t.rateY, t.rateW, t.rateBtnH) {
+		// 数值框与按钮间的空隙也吞掉，避免穿透到舞台下方；数值框本身只读。
 		return true
 	}
 	if inRect(x, y, t.seekX, t.seekY-2, t.seekW, 20) {

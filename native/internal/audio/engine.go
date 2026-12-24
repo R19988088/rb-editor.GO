@@ -98,6 +98,7 @@ type Engine struct {
 	dev         *wasapiHandle
 
 	bgmActive      bool
+	anchorFrame    int64 // 播放/调度时钟起点帧（offsetRef 对应的输出帧；负 offset 预卷时早于 bgmStartFrame）
 	bgmStartFrame  int64
 	bgmEndFrame    int64
 	bgmStartSrcPos float64
@@ -340,13 +341,8 @@ func (e *Engine) SetEffectVolume(v float64) {
 	e.mu.Unlock()
 }
 
-// SetDelay 设置谱面延迟（-5000..5000ms 取整）；播放中会 160ms 防抖后 resync。
+// SetDelay 设置谱面延迟（取整毫秒，不设范围限制）；播放中会 160ms 防抖后 resync。
 func (e *Engine) SetDelay(ms int) {
-	if ms < -5000 {
-		ms = -5000
-	} else if ms > 5000 {
-		ms = 5000
-	}
 	e.mu.Lock()
 	e.delayMs = ms
 	if e.playing {
@@ -358,11 +354,8 @@ func (e *Engine) SetDelay(ms int) {
 // SetLead 设置谱面 offset：谱面时间 0 对应的音频毫秒数（默认 ClientLeadMS = 1500）。
 // 只影响 BGM 起播位置（audioPos = 谱面时间 + lead + delay）；播放中会 160ms 防抖后 resync。
 func (e *Engine) SetLead(ms float64) {
-	if math.IsNaN(ms) || ms < 0 {
-		ms = 0
-	}
-	if ms > 600000 {
-		ms = 600000
+	if math.IsNaN(ms) || math.IsInf(ms, 0) {
+		ms = ClientLeadMS
 	}
 	e.mu.Lock()
 	e.leadMs = ms
@@ -372,7 +365,7 @@ func (e *Engine) SetLead(ms float64) {
 	e.mu.Unlock()
 }
 
-// SetRate 设置播放倍速（0.5 或 1）；播放中会 60ms 防抖后 resync。
+// SetRate 设置播放倍速（编辑器 0.1~1.0，步进 0.1）；播放中会 60ms 防抖后 resync。
 func (e *Engine) SetRate(rate float64) {
 	e.mu.Lock()
 	e.rate = rate

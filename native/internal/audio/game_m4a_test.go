@@ -69,6 +69,38 @@ func TestEncodeGameM4AFromOgg(t *testing.T) {
 	}
 }
 
+// TestEncodeGameM4ABitrateTripled 验证游戏 M4A 编码目标码率已从 128kbps 提升到 3 倍（384kbps），
+// 编码噪声信号后的平均码率应明显高于旧码率（AAC ABR 对上界有缓冲模型限制）。
+func TestEncodeGameM4ABitrateTripled(t *testing.T) {
+	if GameBitrate != 384000 {
+		t.Fatalf("GameBitrate=%d want 384000 (3x 128kbps)", GameBitrate)
+	}
+	const sr = 44100
+	n := sr // 1 秒立体声伪随机噪声，频谱丰富能逼近 ABR 目标
+	l := make([]float32, n)
+	r := make([]float32, n)
+	var seed uint32 = 123456789
+	next := func() float32 {
+		seed = seed*1664525 + 1013904223
+		return (float32(seed>>8)/float32(1<<23) - 1) * 0.35
+	}
+	for i := 0; i < n; i++ {
+		l[i] = next()
+		r[i] = next()
+	}
+	out, err := EncodeGameM4A(&DecodedAudio{SampleRate: sr, Channels: [][]float32{l, r}, Frames: n})
+	if err != nil {
+		t.Fatalf("EncodeGameM4A: %v", err)
+	}
+	if s := GameAudioIssue(out); s != "" {
+		t.Fatalf("encoded m4a not game-compatible: %q", s)
+	}
+	kbps := float64(len(out)*8) / 1000.0
+	if kbps < 250 {
+		t.Fatalf("average bitrate=%.1fkbps too low; expected near 384kbps (3x 128kbps)", kbps)
+	}
+}
+
 // TestEncodeGameM4AMono48k 单声道 48kHz 输入：重采样 + 复制到立体声后仍生成合规 M4A。
 func TestEncodeGameM4AMono48k(t *testing.T) {
 	const sr = 48000

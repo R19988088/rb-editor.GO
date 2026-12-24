@@ -57,10 +57,10 @@ func TestRightPanelEditAndOffset(t *testing.T) {
 		t.Fatalf("readonly bpm field should not focus, got %d", a.rpFocus)
 	}
 
-	// 谱面 offset 字段：默认 62（音符区域起点 / 判定线距舞台底部高度 px）；
-	// 单击不编辑，双击进入文本编辑后提交 180（上下移动音符，不影响音频位置）
-	if got := a.rpInputs[rpChartOffsetIdx].String(); got != "62" {
-		t.Fatalf("chart offset field=%q want 62", got)
+	// 谱面 offset 字段：默认 1500（谱面时间 0 对应的音频毫秒）；
+	// 单击不编辑，双击进入文本编辑后提交 978（音频对齐偏移，不影响音符布局）
+	if got := a.rpInputs[rpChartOffsetIdx].String(); got != "1500" {
+		t.Fatalf("chart offset field=%q want 1500", got)
 	}
 	offBox := rp.boxes[rpChartOffsetIdx]
 	ox, oy := offBox.L+20, (offBox.T+offBox.B)/2
@@ -74,24 +74,24 @@ func TestRightPanelEditAndOffset(t *testing.T) {
 	if a.rpFocus != rpChartOffsetIdx {
 		t.Fatalf("双击后 chart offset focus=%d want %d", a.rpFocus, rpChartOffsetIdx)
 	}
-	for _, r := range "180" {
+	for _, r := range "978" {
 		a.Char(r)
 	}
-	if a.State.NoteOffset != 62 {
-		t.Fatalf("chart offset 提交前不应生效: %v", a.State.NoteOffset)
+	if a.State.Lead != 1500 {
+		t.Fatalf("chart offset 提交前不应生效: %v", a.State.Lead)
 	}
 	a.KeyDown(vkReturn, 0)
-	if a.rpFocus != -1 || a.State.NoteOffset != 180 {
-		t.Fatalf("chart offset commit focus=%d noteOffset=%v want 180", a.rpFocus, a.State.NoteOffset)
+	if a.rpFocus != -1 || a.State.Lead != 978 {
+		t.Fatalf("chart offset commit focus=%d lead=%v want 978", a.rpFocus, a.State.Lead)
 	}
-	if got := a.rpInputs[rpChartOffsetIdx].String(); got != "180" {
-		t.Fatalf("chart offset field after commit=%q want 180", got)
+	if got := a.rpInputs[rpChartOffsetIdx].String(); got != "978" {
+		t.Fatalf("chart offset field after commit=%q want 978", got)
 	}
-	if !a.Undo() || a.State.NoteOffset != 62 {
-		t.Fatalf("undo chart offset: noteOffset=%v want 62", a.State.NoteOffset)
+	if !a.Undo() || a.State.Lead != 1500 {
+		t.Fatalf("undo chart offset: lead=%v want 1500", a.State.Lead)
 	}
-	if !a.Redo() || a.State.NoteOffset != 180 {
-		t.Fatalf("redo chart offset: noteOffset=%v want 180", a.State.NoteOffset)
+	if !a.Redo() || a.State.Lead != 978 {
+		t.Fatalf("redo chart offset: lead=%v want 978", a.State.Lead)
 	}
 }
 

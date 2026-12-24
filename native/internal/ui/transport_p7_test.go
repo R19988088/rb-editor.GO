@@ -17,16 +17,46 @@ func TestP7TransportClicks(t *testing.T) {
 	c := newCanvas(a, a.r)
 	g := a.stageLayout(c)
 	tg := a.transportGeom(c, g)
+	if tg.seekX+tg.seekW > tg.rateX+0.5 || tg.rateIncX+tg.rateBtnW > g.stageX+g.stageW+0.5 {
+		t.Fatalf("transport layout overlap/overflow: seekR=%v rateX=%v rateR=%v stageR=%v", tg.seekX+tg.seekW, tg.rateX, tg.rateIncX+tg.rateBtnW, g.stageX+g.stageW)
+	}
 
-	// 倍速按钮 1x ↔ 0.5x
-	clickAt(a, tg.rateX+tg.rateW/2, tg.centerY)
-	if a.State.Rate != 0.5 {
-		t.Fatalf("rate after click=%v want 0.5", a.State.Rate)
-	}
-	clickAt(a, tg.rateX+tg.rateW/2, tg.centerY)
+	// 倍速步进控件 − [数值] ＋：步进 0.1，范围 0.1~1.0
 	if a.State.Rate != 1 {
-		t.Fatalf("rate after 2nd click=%v want 1", a.State.Rate)
+		t.Fatalf("default rate=%v want 1", a.State.Rate)
 	}
+	decX, decY := tg.rateDecX+tg.rateBtnW/2, tg.rateY+tg.rateBtnH/2
+	incX, incY := tg.rateIncX+tg.rateBtnW/2, tg.rateY+tg.rateBtnH/2
+	clickAt(a, incX, incY) // 顶格不可再升
+	if a.State.Rate != 1 {
+		t.Fatalf("rate after + at max=%v want 1", a.State.Rate)
+	}
+	clickAt(a, decX, decY)
+	if math.Abs(a.State.Rate-0.9) > 1e-9 {
+		t.Fatalf("rate after - click=%v want 0.9", a.State.Rate)
+	}
+	clickAt(a, incX, incY)
+	if math.Abs(a.State.Rate-1) > 1e-9 {
+		t.Fatalf("rate after + click=%v want 1", a.State.Rate)
+	}
+	for i := 0; i < 20; i++ {
+		clickAt(a, decX, decY)
+	}
+	if math.Abs(a.State.Rate-0.1) > 1e-9 {
+		t.Fatalf("rate floored at=%v want 0.1", a.State.Rate)
+	}
+	clickAt(a, incX, incY)
+	if math.Abs(a.State.Rate-0.2) > 1e-9 {
+		t.Fatalf("rate after + from min=%v want 0.2", a.State.Rate)
+	}
+	if got := fmtRate(0.3); got != "0.3" {
+		t.Fatalf("fmtRate(0.3)=%q want 0.3", got)
+	}
+	clickAt(a, tg.rateValX+tg.rateValW/2, tg.rateY+tg.rateBtnH/2) // 数值框只读，不改变速度
+	if math.Abs(a.State.Rate-0.2) > 1e-9 {
+		t.Fatalf("readonly value box changed rate to %v", a.State.Rate)
+	}
+	a.setRateTenths(10)
 
 	// 进度条点击中点 → 5000ms；拖动到 3/4 → 7500ms
 	a.State.Duration = 10000
@@ -77,7 +107,7 @@ func TestP7TransportClicks(t *testing.T) {
 	if a.State.Delay != 123 {
 		t.Fatalf("offset after esc=%v want 123", a.State.Delay)
 	}
-	// 超范围截断 + 点击外部提交
+	// 不限制范围：输入 99999 原样生效 + 点击外部提交
 	a.MouseDown(ox, oy, 0, 0)
 	for _, r := range "99999" {
 		a.Char(r)
@@ -85,8 +115,8 @@ func TestP7TransportClicks(t *testing.T) {
 	a.MouseUp(ox, oy, 0, 0)
 	a.MouseDown(5, 5, 0, 0) // 顶栏菜单区 → 失焦提交
 	a.menuOpen = -1
-	if a.rpFocus != -1 || a.State.Delay != 5000 {
-		t.Fatalf("offset clamp/focusout focus=%v delay=%v", a.rpFocus, a.State.Delay)
+	if a.rpFocus != -1 || a.State.Delay != 99999 {
+		t.Fatalf("offset 不应限制范围/focusout focus=%v delay=%v", a.rpFocus, a.State.Delay)
 	}
 	// 清空后 Enter 提交为 0
 	a.MouseDown(ox, oy, 0, 0)
@@ -251,7 +281,7 @@ func TestP7PlaybackWithEngine(t *testing.T) {
 		t.Fatalf("pause after seek should hold around 1000+200ms, got %v", paused2)
 	}
 	// 0.5x：从暂停位置起播，300ms 时钟前进约 150ms
-	a.toggleRate()
+	a.setRateTenths(5)
 	if a.State.Rate != 0.5 {
 		t.Fatalf("rate=%v", a.State.Rate)
 	}

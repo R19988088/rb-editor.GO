@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math"
 	"strconv"
-	"strings"
 
 	"rbeditor/internal/chart"
 	"rbeditor/internal/render"
@@ -22,7 +21,7 @@ type stageGeom struct {
 	bodyT, bodyH                   float32 // CSS 布局 body 高度（field__bg/grid 用）
 	hState                         float32 // Playfield 中 h 状态：field.clientHeight（取整）
 	bodyHState                     float32 // hState - 48（ruler/wavecol/side body 用）
-	judgeY                         float32 // hState - NoteOffset（音符区域起点距底部高度，默认 62）
+	judgeY                         float32 // hState - 固定判定线基准 62（音符区域起点，布局常量）
 }
 
 func (a *App) stageLayout(c *canvas) stageGeom {
@@ -59,11 +58,7 @@ func (a *App) stageLayout(c *canvas) stageGeom {
 	g.bodyH = g.fieldH - 48
 	g.hState = float32(math.Round(float64(g.fieldH)))
 	g.bodyHState = g.hState - 48
-	off := a.State.NoteOffset
-	if off <= 0 {
-		off = chart.DefaultNoteOffset
-	}
-	g.judgeY = g.hState - float32(off)
+	g.judgeY = g.hState - float32(chart.DefaultNoteOffset)
 	return g
 }
 
@@ -244,25 +239,54 @@ func (a *App) drawTransport(c *canvas, g stageGeom) {
 
 	// 进度条
 	val := float32(0)
-	maxV := a.State.Duration
-	if maxV < 1 {
-		maxV = 1
+	lo := a.minNowMS()
+	hi := math.Max(a.State.Duration, lo+1)
+	if hi > lo {
+		val = float32((a.State.Now - lo) / (hi - lo))
 	}
-	val = float32(a.State.Now / maxV)
 	c.drawRange(t.seekX, t.seekY, t.seekW, 16, val, true)
 
 	// 右时间（总时长）
 	c.text(formatTime(a.State.Duration), render.Rect{L: t.time2X, T: centerY - lhMono11/2, R: t.time2X + t.timeW, B: centerY + lhMono11/2}, timeSt)
 
-	// 倍速按钮（1x / 0.5x）
-	rateLabel := "1x"
-	if a.State.Rate != 1 {
-		rateLabel = fmtRate(a.State.Rate) + "x"
-	}
-	c.drawPlayButton(t.rateX, centerY-15, t.rateW, 30, rateLabel, 11, 400)
+	// 倍速步进控件：− [数值框] ＋（每次 ±0.1，范围 0.1x~1.0x；数值框只读）
+	a.drawRateStepper(c, t)
 }
 
-// drawPlayButton 绘制圆形/椭圆渐变按钮（播放键与倍速键）。
+// drawRateStepper 绘制底部播放条右端的倍速步进控件（与左下缩放栏 − [数值] ＋ 同一视觉语言）。
+func (a *App) drawRateStepper(c *canvas, t transportGeom) {
+	tenths := rateTenths(a.State.Rate)
+	btnFill := render.Hex(0x111a26)
+	btnBorder := render.Hex(0x263144)
+	btnText := render.Hex(0xa9b8cd)
+	offBorder := render.Hex(0x1a2433)
+	offText := render.Hex(0x46556c)
+	valFill := render.Hex(0x0b1119)
+	valBorder := render.Hex(0x33415a)
+
+	drawBtn := func(x float32, label string, enabled bool) {
+		border, txt := offBorder, offText
+		if enabled {
+			border, txt = btnBorder, btnText
+		}
+		c.roundBoxBorder(x, t.rateY, t.rateBtnW, t.rateBtnH, 6, btnFill, border, c.bw)
+		st := c.textStyle(13, 400, txt)
+		st.Align = 1
+		st.VAlign = 1
+		c.text(label, render.Rect{L: x, T: t.rateY, R: x + t.rateBtnW, B: t.rateY + t.rateBtnH}, st)
+	}
+	drawBtn(t.rateDecX, "−", tenths > rateMinTenths)
+
+	c.roundBoxBorder(t.rateValX, t.rateY, t.rateValW, t.rateBtnH, 6, valFill, valBorder, c.bw)
+	stVal := c.monoStyle(11, 500, render.Hex(0xe3f1ff))
+	stVal.Align = 1
+	stVal.VAlign = 1
+	c.text(fmtRate(float64(tenths)/10)+"x", render.Rect{L: t.rateValX, T: t.rateY, R: t.rateValX + t.rateValW, B: t.rateY + t.rateBtnH}, stVal)
+
+	drawBtn(t.rateIncX, "＋", tenths < rateMaxTenths)
+}
+
+// drawPlayButton 绘制圆形/椭圆渐变按钮（播放键）。
 func (c *canvas) drawPlayButton(x, y, w, h float32, label string, fs float32, weight int) {
 	cx, cy := x+w/2, y+h/2
 	rx, ry := w/2, h/2
@@ -288,11 +312,10 @@ func (c *canvas) drawPlayButton(x, y, w, h float32, label string, fs float32, we
 	c.text(label, render.Rect{L: x, T: y, R: x + w, B: y + h}, st)
 }
 
+// fmtRate 把倍速格式化为一位小数（1.0 / 0.9 / … / 0.1）。
 func fmtRate(r float64) string {
-	if r == math.Trunc(r) {
-		return fmt.Sprintf("%.0f", r)
-	}
-	return strings.TrimRight(strings.TrimRight(fmt.Sprintf("%.2f", r), "0"), ".")
+	t := rateTenths(r)
+	return string([]byte{'0' + byte(t/10), '.', '0' + byte(t%10)})
 }
 
 func formatTime(ms float64) string {
@@ -303,5 +326,19 @@ func formatTime(ms float64) string {
 	m := total / 60000
 	s := (total / 1000) % 60
 	rem := total % 1000
+	if m < 100 {
+		// 定长模板手写数字，避免播放时每帧 fmt.Sprintf 的反射/格式化开销。
+		var b [9]byte
+		b[0] = byte('0' + m/10)
+		b[1] = byte('0' + m%10)
+		b[2] = ':'
+		b[3] = byte('0' + s/10)
+		b[4] = byte('0' + s%10)
+		b[5] = '.'
+		b[6] = byte('0' + rem/100)
+		b[7] = byte('0' + (rem/10)%10)
+		b[8] = byte('0' + rem%10)
+		return string(b[:])
+	}
 	return fmt.Sprintf("%02d:%02d.%03d", m, s, rem)
 }

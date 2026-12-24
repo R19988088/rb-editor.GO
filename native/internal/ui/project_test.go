@@ -75,12 +75,12 @@ func TestP7SettingsRoundTrip(t *testing.T) {
 		t.Fatalf("defaults mismatch: %+v", a.State)
 	}
 
-	// 越界值按上游 clamp
+	// 延迟不限制范围：99999ms 原样保留（其余字段仍按原 clamp）
 	if err := os.WriteFile(path, []byte(`{"zoom":99,"showRandom":false,"splitTop":true,"musicVol":300,"hitVol":-5,"delay":99999}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	a.loadSettingsFrom(path)
-	if a.State.Zoom != 4 || a.State.ShowRandom || !a.State.SplitTop || a.State.MusicVol != 1 || a.State.HitVol != 0 || a.State.Delay != 5000 {
+	if a.State.Zoom != 4 || a.State.ShowRandom || !a.State.SplitTop || a.State.MusicVol != 1 || a.State.HitVol != 0 || a.State.Delay != 99999 {
 		t.Fatalf("clamp mismatch: %+v", a.State)
 	}
 

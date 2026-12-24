@@ -21,8 +21,8 @@ type chartSnapshot struct {
 	Meters     []chart.MeterEvent
 	Links      []chart.Link
 	FlyTime    float64
-	Version    float64
-	NoteOffset float64 // 谱面 offset：音符区域起点（判定线）距舞台底部高度（px，默认 62）
+	Version   float64
+	OffsetMS  float64 // 谱面 offset：谱面时间 0 对应的音频毫秒（默认 1500）
 }
 
 type historyState struct {
@@ -99,7 +99,7 @@ func (a *App) snapshot() chartSnapshot {
 		Links:      append([]chart.Link(nil), a.State.Links...),
 		FlyTime:    a.State.FlyTime,
 		Version:    a.State.Version,
-		NoteOffset: a.State.NoteOffset,
+		OffsetMS:   a.State.Lead,
 	}
 }
 
@@ -111,7 +111,9 @@ func (a *App) restore(s chartSnapshot) {
 	a.State.Links = append([]chart.Link(nil), s.Links...)
 	a.State.FlyTime = s.FlyTime
 	a.State.Version = s.Version
-	a.State.NoteOffset = s.NoteOffset
+	oldLead := a.State.Lead
+	a.State.Lead = s.OffsetMS
+	a.applyLeadChange(oldLead)
 }
 
 func (a *App) hist() *historyState {

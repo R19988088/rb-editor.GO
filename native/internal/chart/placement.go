@@ -5,6 +5,8 @@ import (
 )
 
 // 放置参数：下落时间（分数形式 n/d）/ 入场（voFlag）/ 随机轨道。
+// Vo=true 表示勾选「直着下落（VO）」：voFlag=2，竖直直落、固定轨；
+// Vo=false 表示普通入场：voFlag=0，有随机入场角度，可开随机轨道。
 type Placement struct {
 	Num        float64 `json:"num"`
 	Den        float64 `json:"den"`
@@ -137,16 +139,16 @@ func SpeedNumAfterDrag(baseNum, dx, dy float64) float64 {
 	return math.Max(minV, round3(baseNum+steps*SPEEDDRAGSTEP))
 }
 
-// NormalizePlacement 随机为真时强制 voFlag=2（普通入场）。
+// NormalizePlacement 随机为真时强制普通入场（Vo=false，voFlag=0）。
 func NormalizePlacement(p Placement) Placement {
-	if !p.Random || p.Vo {
+	if !p.Random || !p.Vo {
 		return p
 	}
-	p.Vo = true
+	p.Vo = false
 	return p
 }
 
-// PatchPlacement 把工具栏的一次改动应用到放置参数（保持 voFlag 0 与随机互斥）。
+// PatchPlacement 把工具栏的一次改动应用到放置参数（保持 VO 直着下落与随机互斥）。
 func PatchPlacement(p Placement, patch PlacementPatch) Placement {
 	next := p
 	if patch.Num != nil {
@@ -167,25 +169,27 @@ func PatchPlacement(p Placement, patch PlacementPatch) Placement {
 	if patch.JustReflec != nil {
 		next.JustReflec = *patch.JustReflec
 		if *patch.JustReflec {
-			// 金色 JustReflec 是普通直落音符，不能与随机轨道同时开启。
+			// 金色 JustReflec 不能与随机轨道同时开启。
 			next.Random = false
 		}
 	}
 	if patch.Den != nil && patch.Num == nil && p.Den > 0 && *patch.Den > 0 {
 		next.Num = round3((p.Num * *patch.Den) / p.Den)
 	}
-	if patch.Vo != nil && !*patch.Vo {
+	// 用户勾上「直着下落（VO）」时，随机必须一起关掉
+	if patch.Vo != nil && *patch.Vo {
 		next.Random = false
 	}
+	// 用户勾上「随机」时，入场自动切成普通入场（voFlag 0）
 	if next.Random {
-		next.Vo = true
+		next.Vo = false
 	}
 	return next
 }
 
-// RandomEnabled 上排音符不允许随机；随机也只对普通入场（voFlag 2）生效。
+// RandomEnabled 上排音符不允许随机；随机也只对普通入场（Vo=false，voFlag 0）生效。
 func RandomEnabled(p Placement, top bool) bool {
-	return p.Random && p.Vo && !top
+	return p.Random && !p.Vo && !top
 }
 
 // NotePlacementPatch 是对音符应用放置改动的补丁。
@@ -216,14 +220,14 @@ func ApplyPlacementToNote(note MNote, patch NotePlacementPatch) MNote {
 			next.Random = Bool(false)
 		}
 	}
-	if patch.Vo != nil && !*patch.Vo {
+	if patch.Vo != nil && *patch.Vo {
 		next.Random = Bool(false)
 	}
 	if next.IsRandom() && next.IsTop() {
 		next.Random = Bool(false)
 	}
 	if next.IsRandom() {
-		next.Vo = Bool(true)
+		next.Vo = Bool(false)
 	}
 	if !next.IsJustReflec() {
 		// 长按 / 滑条 / 上排音符没有 JustReflec 语义，避免残留脏标志。
