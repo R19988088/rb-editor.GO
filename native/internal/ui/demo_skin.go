@@ -79,6 +79,11 @@ func demoRFLongHeadBgAsset(o *demoObj) string {
 
 // drawDemoRFNote 画 6 代音符头；长按头与 DLL 0x10155a00 一致走加法混合 (3,3)。
 func (a *App) drawDemoRFNote(c *canvas, o *demoObj, cx, cy, sz, deg float32) bool {
+	return a.drawDemoRFNoteAlpha(c, o, cx, cy, sz, deg, 1)
+}
+
+// drawDemoRFNoteAlpha 同 drawDemoRFNote，alpha 为整张音符头的整体不透明度（v3.51 入场淡入用）。
+func (a *App) drawDemoRFNoteAlpha(c *canvas, o *demoObj, cx, cy, sz, deg, alpha float32) bool {
 	if c == nil || c.r == nil || o == nil || sz <= 0 {
 		return false
 	}
@@ -86,16 +91,23 @@ func (a *App) drawDemoRFNote(c *canvas, o *demoObj, cx, cy, sz, deg float32) boo
 	if asset == "" || !c.r.HasImage(asset) {
 		return false
 	}
+	draw := func(img string, r render.Rect) {
+		if alpha < 0.999 {
+			c.r.DrawImageOpacity(img, r, alpha)
+		} else {
+			c.r.DrawImage(img, r)
+		}
+	}
 	if o.kind == demoObjLong {
 		c.r.SetAdditive(true)
 	}
 	if bg := demoRFLongHeadBgAsset(o); bg != "" && c.r.HasImage(bg) {
 		c.pushRotate(cx, cy, deg)
-		c.r.DrawImage(bg, rect(-sz/2, -sz/2, sz, sz))
+		draw(bg, rect(-sz/2, -sz/2, sz, sz))
 		c.resetTransform()
 	}
 	c.pushRotate(cx, cy, deg)
-	c.r.DrawImage(asset, rect(-sz/2, -sz/2, sz, sz))
+	draw(asset, rect(-sz/2, -sz/2, sz, sz))
 	c.resetTransform()
 	if o.kind == demoObjLong {
 		c.r.SetAdditive(false)

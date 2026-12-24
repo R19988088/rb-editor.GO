@@ -102,6 +102,7 @@ func demoRFHitFxAsset(age float64) (string, bool) {
 //   - 两柱共用 bomdef_31（geo 64×106），底边恒钉在命中点 y=1000、水平居中 x=125；
 //   - 宽系数 a：第 0..2 帧 2.0（宽 128），第 3 帧起每帧 −0.2，第 12 帧降到 0（之后不可见）；
 //   - 高系数 d：第一根 2.5→5.0→每帧 +0.1 封顶 6.0（高 636u）；第二根 4.0→8.0→每帧 +0.1 封顶 9.0（高 954u）。
+//
 // 第 0 帧 d=0（零高度）不绘制。
 func demoRFHitColumnsUX(frame int) (w1, h1, w2, h2 float32, ok bool) {
 	if frame < 0 || frame >= demoRFHitFxFrames {
@@ -201,6 +202,7 @@ func (a *App) drawDemoRfHitFx(c *canvas, L demoLayout, f demoFx, age float64, p 
 //     缩放 0.55222→0.61222→0.55222（前半程放大、后半程收回，第 60 帧最小）；
 //   - 两枚拱顶光弧 eff_just_head_{red,blue}：156×132，中心 x 对齐命中点、顶边在命中点上方 67；
 //     宽度按 1/1024 量化关键帧 0.80↔1.00 往返（周期 30 帧，两枚相差 15 帧）。
+//
 // 旧版把它当作 34 个 shape 的单张贴图逐帧替换（138×138 星爆 / 180 环 / 156 头各只画 1 帧），层数、尺寸、时长都不对。
 const (
 	demoRFJrFxFrames = 124
@@ -304,7 +306,7 @@ func (a *App) drawDemoRFJrFx(c *canvas, L demoLayout, f demoFx, age float64, p f
 	if c.r.HasImage(tailAsset) {
 		w, h := tailW*unit, tailH*unit
 		c.r.SetTransform(1, 0, 0, -1, x+c.ox, y+c.oy)
-		c.r.DrawImageOpacity(tailAsset, rect(-w/2, -(dir*87*unit + h/2), w, h), 1)
+		c.r.DrawImageOpacity(tailAsset, rect(-w/2, -(dir*87*unit+h/2), w, h), 1)
 		c.resetTransform()
 	}
 	// 两枚旋转圆环：中心 = 命中点。
@@ -344,6 +346,8 @@ func demoRFJudgeAsset(f demoFx) string {
 		return "rf/judge_great"
 	case demoJudgeGood:
 		return "rf/judge_good"
+	case demoJudgeMiss:
+		return "rf/judge_miss"
 	default:
 		if f.side == chart.SideBlue {
 			return "rf/judge_just_02"
@@ -352,10 +356,16 @@ func demoRFJudgeAsset(f demoFx) string {
 	}
 }
 
-// drawDemoRfJudge 画 6 代官方判定字（judge_* 贴图），位置/淡入淡出与 5 代浮字一致。
+// drawDemoRfJudge 画 6 代官方判定字（judge_* 贴图）。
+// v3.51：悠久（6 代 768×1360 场地）改走官方 gmparts caption 动画（按列落点 + 60fps 帧动画，
+// 30 帧寿命），p 为 demoFxLife（34 帧）进度；经典/旧口径场地保留原「命中点居中 + 淡入淡出」兜底。
 func (a *App) drawDemoRfJudge(c *canvas, L demoLayout, f demoFx, p float32, base float32) bool {
 	if c == nil || c.r == nil || f.jreflec {
 		return false
+	}
+	if L.view(f.side).reflesia {
+		frame := int(p*demoFxLifeFrames + 0.5)
+		return a.drawDemoRfCaption6(c, L, f, frame)
 	}
 	asset := demoRFJudgeAsset(f)
 	if !c.r.HasImage(asset) {
@@ -367,7 +377,6 @@ func (a *App) drawDemoRfJudge(c *canvas, L demoLayout, f demoFx, p float32, base
 	}
 	v := L.view(f.side)
 	x, y := v.pt(f.x, f.y)
-	// v3.49：判定字按 6 代官方原生像素（768 宽口径：JUST 94×42 / GREAT 126×34 / GOOD 118×34 / KEEP 98×34）等比绘制。
 	unit := v.rfUnit()
 	w := float32(iw-2) * unit
 	h := w * float32(ih) / float32(iw)

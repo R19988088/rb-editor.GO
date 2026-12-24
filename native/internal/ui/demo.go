@@ -120,7 +120,7 @@ func demoCurveFor(mode int, v float64) float64 {
 type demoCourtView struct {
 	side                   chart.Side
 	flipped                bool
-	reflesia               bool  // v3.49：悠久（6 代）768×1360 官方场地几何
+	reflesia               bool    // v3.49：悠久（6 代）768×1360 官方场地几何
 	boxL, boxT, boxR, boxB float32 // 视口 box（屏幕像素）
 	unit                   float64
 	x0, y0                 float64
@@ -319,6 +319,10 @@ type demoTraj struct {
 	u0, u1     float64 // 展开坐标（u1 已含镜像 + lane）
 	baseFly    float64 // 1.0x 时的基础飞行时长（ms），调速只改 start 不改 hit
 	start, hit float64 // 实际起飞 / 命中时间（谱面 ms）
+	// v3.51：悠久（6 代）音源物件入场等待拍（官方 source_entry_steps = 1 拍）：
+	// 在 [start−wait, start) 停在入场线，头部按 entry_alpha 由 0.7 放大到 1.0 并淡入；
+	// 经典皮肤与 JR 反射子球 wait=0（行为不变）。
+	wait, baseWait float64
 }
 
 // demoNode 是 slide 路径节点（归一化 x + 命中时间）。
@@ -408,19 +412,20 @@ type demoFx struct {
 	bigbangBig bool      // v3.27：BigBang 大/小形态
 	reflesia   bool      // v3.28：悠久专属音符（BigBang/Switch）命中特效；经典皮肤不绘制
 	bigNote    bool      // v3.32：上排大音符（TOP）命中 → 悠久金色光柱 + 星屑爆闪（exp1_bigbang 素材）
+	top        bool      // v3.51：上排（TOP）命中（官方判字 TOP 列 / TOP 行落点）
 	touchVar   int       // v3.30：悠久触点星芒 eff_just_* 形状变体 0..2（按命中次序确定性轮换）
 }
 
 type demoState struct {
-	active  bool
-	phase   demoPhase
-	title   string
-	diff    string
-	two     bool     // 红蓝两侧都有音符 → 2P 同屏（上 2P 蓝 / 下 1P 红，上下分屏）
-	hasRed  bool     // 至少有一颗红（1P）音符
-	hasBlue bool     // 至少有一颗蓝（2P）音符
-	skin    demoSkin // v3.28：自动演奏皮肤（悠久=6 代 / 经典=5 代原皮肤）
-	geoReflesia bool     // v3.49：演示轨迹/场地是否按 6 代官方 768×1360 几何构建
+	active      bool
+	phase       demoPhase
+	title       string
+	diff        string
+	two         bool        // 红蓝两侧都有音符 → 2P 同屏（上 2P 蓝 / 下 1P 红，上下分屏）
+	hasRed      bool        // 至少有一颗红（1P）音符
+	hasBlue     bool        // 至少有一颗蓝（2P）音符
+	skin        demoSkin    // v3.28：自动演奏皮肤（悠久=6 代 / 经典=5 代原皮肤）
+	geoReflesia bool        // v3.49：演示轨迹/场地是否按 6 代官方 768×1360 几何构建
 	lanes       demoLaneSet // v3.49：该演示使用的轨位/上排落点几何
 
 	startMS  float64 // 演示起点（谱面时间 ms）
@@ -1457,6 +1462,44 @@ func (t *demoTraj) setSpeed(speed float64) {
 		return
 	}
 	t.start = t.hit - t.baseFly/speed
+	if t.baseWait > 0 {
+		t.wait = t.baseWait / speed // v3.51：入场等待拍同样随倍速缩放，飞行段仍保持 baseFly/speed
+	}
+}
+
+// setWait 设置悠久（6 代）音源物件入场等待拍（ms）。等待占用的时间不能吃掉飞行段，
+// 上限取 baseFly−200ms（保证至少约 12 帧的可见飞行）。
+func (t *demoTraj) setWait(ms float64) {
+	if ms < 0 || math.IsNaN(ms) {
+		ms = 0
+	}
+	if max := t.baseFly - 200; ms > max {
+		ms = max
+	}
+	if ms < 0 || t.hit <= t.start {
+		ms = 0
+	}
+	t.baseWait, t.wait = ms, ms
+}
+
+// spawnAt 是音符在入场线出现的时刻（悠久=起飞前一拍；经典=起飞时刻）。
+func (t *demoTraj) spawnAt() float64 { return t.start - t.wait }
+
+// entryAlphaAt 是官方 SceneNote::entry_alpha：等待拍内 age/hold_beat_steps（0→1），起飞后恒 1。
+func (t *demoTraj) entryAlphaAt(now float64) float32 {
+	if t.wait <= 0 || now >= t.start {
+		return 1
+	}
+	e := (now - (t.start - t.wait)) / t.wait
+	if e <= 0 {
+		return 0
+	}
+	return float32(e)
+}
+
+// entryScaleAt 是官方 head_scale 的入场系数 0.7 + 0.3·entry_alpha。
+func (t *demoTraj) entryScaleAt(now float64) float32 {
+	return 0.7 + 0.3*t.entryAlphaAt(now)
 }
 
 // posAtK 是展开进度 k 处的位置（unclampedPositionAt，§4.4；k 越界夹到端点）。
@@ -1726,10 +1769,28 @@ func (a *App) buildDemo() *demoState {
 	d.applyCPUOpponent(uint64(uint32(st.RandSeed))*0x9e3779b97f4a7c15 + 0x43505501)
 	sort.SliceStable(d.hits, func(i, j int) bool { return d.hits[i].t < d.hits[j].t })
 
-	// 起点 = 最早起飞时刻（不早于 0）；终点 = 最后一个命中 + 1.5s 收尾
+	// v2.6：判定线 glowStrength 的拍脉冲需要 BPM 事件表（.so buildSceneSnapshot a60d0–a6168）。
+	if len(st.BPMEvents) > 0 {
+		d.bpms = append([]chart.BpmEvent(nil), st.BPMEvents...)
+		sort.SliceStable(d.bpms, func(i, j int) bool { return d.bpms[i].Time < d.bpms[j].Time })
+	}
+
+	// v3.51：悠久（6 代）音源物件入场等待一拍（官方 rbsim source_entry_steps：3600/到达时 BPM 帧）：
+	// 音符先在入场线由 70% 放大到 100% 并淡入（entry_alpha），再起飞。经典皮肤不启用。
+	if d.geoReflesia {
+		for i := range d.notes {
+			o := &d.notes[i]
+			bpm := demoBpmAtMS(d.bpms, o.hitT)
+			if bpm > 0 {
+				o.head.setWait(60000.0 / bpm)
+			}
+		}
+	}
+
+	// 起点 = 最早入场时刻（不早于 0）；终点 = 最后一个命中 + 1.5s 收尾
 	minStart := math.Inf(1)
 	for i := range d.notes {
-		if s := d.notes[i].head.start; s < minStart {
+		if s := d.notes[i].head.spawnAt(); s < minStart {
 			minStart = s
 		}
 	}
@@ -1750,12 +1811,22 @@ func (a *App) buildDemo() *demoState {
 	}
 	d.noteCount = len(d.hits)
 	d.now = d.startMS
-	// v2.6：判定线 glowStrength 的拍脉冲需要 BPM 事件表（.so buildSceneSnapshot a60d0–a6168）。
-	if len(st.BPMEvents) > 0 {
-		d.bpms = append([]chart.BpmEvent(nil), st.BPMEvents...)
-		sort.SliceStable(d.bpms, func(i, j int) bool { return d.bpms[i].Time < d.bpms[j].Time })
-	}
 	return d
+}
+
+// demoBpmAtMS 返回谱面时间 ms 处的 BPM（与 demoRFBeatPulseAt 同口径：默认 150，忽略非法事件）。
+func demoBpmAtMS(bpms []chart.BpmEvent, ms float64) float64 {
+	bpm := 150.0
+	for _, e := range bpms {
+		if !(e.Bpm > 0) || math.IsNaN(e.Time) || math.IsNaN(e.Bpm) {
+			continue
+		}
+		if e.Time > ms {
+			break
+		}
+		bpm = e.Bpm
+	}
+	return bpm
 }
 
 // demoBeatPulseAt 复刻 .so buildSceneSnapshot a60d0–a6168 的节拍脉冲：
@@ -2464,7 +2535,7 @@ func (a *App) demoAdvanceHits() {
 			// judge=4 → rec8(side0)/rec12(side1)，gmexp_effect.ifs）；只是不发 gmexp_00 exp1_just 那套普通命中爆炸。
 			// reflesia 标记供经典皮肤过滤（6 代专属）。
 			d.combo = 0
-			d.fx = append(d.fx, demoFx{t0: d.animT, x: ev.x, y: ev.y, side: ev.side, judge: demoJudgeMiss, small: ev.small, reflesia: true})
+			d.fx = append(d.fx, demoFx{t0: d.animT, x: ev.x, y: ev.y, side: ev.side, judge: demoJudgeMiss, small: ev.small, top: ev.top, reflesia: true})
 			continue
 		}
 		// v3.24：官方 SHOT 判定音（玩家取对应判定，CPU 对手用 RIVAL；长按尾/slide 节点 small 不重复播）。
@@ -2516,7 +2587,7 @@ func (a *App) demoAdvanceHits() {
 				fxGold = false
 			}
 		}
-		d.fx = append(d.fx, demoFx{t0: d.animT, x: ev.x, y: ev.y, side: ev.side, gold: fxGold, jreflec: fxJR, small: ev.small, keep: ev.keep, judge: ev.judge, bigbang: ev.bigbang, bigbangBig: ev.bigbangBig, reflesia: ev.bigbang || ev.reflesia, bigNote: ev.top && !ev.bigbang && !ev.small, touchVar: (d.hitOk + b2i(ev.side == chart.SideBlue)) % 3})
+		d.fx = append(d.fx, demoFx{t0: d.animT, x: ev.x, y: ev.y, side: ev.side, gold: fxGold, jreflec: fxJR, small: ev.small, keep: ev.keep, judge: ev.judge, bigbang: ev.bigbang, bigbangBig: ev.bigbangBig, reflesia: ev.bigbang || ev.reflesia, bigNote: ev.top && !ev.bigbang && !ev.small, top: ev.top, touchVar: (d.hitOk + b2i(ev.side == chart.SideBlue)) % 3})
 	}
 	if len(d.fx) > 0 {
 		out := d.fx[:0]
@@ -3748,7 +3819,7 @@ func (a *App) drawDemoObjects(c *canvas, L demoLayout) {
 	// 3. 飞行中的音符头
 	for i := range d.notes {
 		o := &d.notes[i]
-		if t > o.hitT || t < o.head.start {
+		if t > o.hitT || t < o.head.spawnAt() {
 			continue
 		}
 		a.drawDemoFly(c, L, o)
@@ -3856,12 +3927,12 @@ func (a *App) drawDemoWallFx(c *canvas, L demoLayout, t float64) {
 		if !refSkin && (o.kind == demoObjBigBang || o.kind == demoObjSwitch) {
 			continue // 经典皮肤不显示 BigBang/Switch，也不显示它们的起飞/撞墙光效
 		}
-		if t < o.head.start {
+		if t < o.head.spawnAt() {
 			continue
 		}
 		v := L.view(o.side)
-		// NoteBorn 光球（wallSpark variant0）
-		if age := t - o.head.start; age <= 220 {
+		// NoteBorn 光球（wallSpark variant0）：v3.51 起在入场线出现（spawnAt）时点亮。
+		if age := t - o.head.spawnAt(); age <= 220 {
 			grow, alpha := demoNoteBornAnim(age)
 			if alpha > 0.001 {
 				diam := float32(2 * grow * o.head.c * float64(v.runX()))
@@ -3929,7 +4000,9 @@ func (a *App) drawDemoFly(c *canvas, L demoLayout, o *demoObj) {
 	}
 	if refSkin {
 		// v3.49：悠久皮肤所有音符头（含 slide 金球）使用 6 代 gmobject 官方贴图（官方原生 72px，按 768 宽口径）。
-		sz := v.rfUnit() * float32(demoRFNoteSizeUX)
+		// v3.51：入场等待拍内按官方 head_scale(0.7+0.3·entry_alpha) 缩放、opacity=entry_alpha 淡入。
+		entry := o.head.entryAlphaAt(d.now)
+		sz := v.rfUnit() * float32(demoRFNoteSizeUX) * (0.7 + 0.3*entry)
 		ang := demoRotateDeg(v)
 		if o.kind == demoObjLong {
 			ang = demoLongCapDeg(L, o, o.head.kAt(d.now))
@@ -3937,12 +4010,16 @@ func (a *App) drawDemoFly(c *canvas, L demoLayout, o *demoObj) {
 		r, g, b := demoRGB(o.side, o.top || o.jreflec || o.target)
 		additive(true)
 		c.r.FillEllipseRadialGradient(sx, sy, sz*1.05, sz*1.05, sx, sy, sz*1.05,
-			render.Stop{Pos: 0, Color: rgba(r, g, b, 0.34)},
-			render.Stop{Pos: 0.55, Color: rgba(r, g, b, 0.14)},
+			render.Stop{Pos: 0, Color: rgba(r, g, b, 0.34*entry)},
+			render.Stop{Pos: 0.55, Color: rgba(r, g, b, 0.14*entry)},
 			render.Stop{Pos: 1, Color: rgba(r, g, b, 0)})
 		additive(false)
-		if !a.drawDemoRFNote(c, o, sx, sy, sz, ang) {
-			c.r.DrawImage(o.asset, rect(sx-sz/2, sy-sz/2, sz, sz))
+		if !a.drawDemoRFNoteAlpha(c, o, sx, sy, sz, ang, entry) {
+			if entry < 0.999 {
+				c.r.DrawImageOpacity(o.asset, rect(sx-sz/2, sy-sz/2, sz, sz), entry)
+			} else {
+				c.r.DrawImage(o.asset, rect(sx-sz/2, sy-sz/2, sz, sz))
+			}
 		}
 		if o.sim {
 			a.drawDemoRFSim(c, o, sx, sy, sz)
@@ -4189,10 +4266,14 @@ func (a *App) drawDemoFx(c *canvas, L demoLayout) {
 			c.r.SetAdditive(true)
 		}
 		// v3.43：悠久皮肤 MISS 判定 → 官方 exp_damage 序列（不画普通命中爆炸/判定字）。
+		// v3.51：MISS 判定字走官方 gmparts judge_miss 字幕（dy −10→0 + alpha 渐显）。
 		if refSkin && f.judge == demoJudgeMiss {
 			a.drawDemoRFExpDamageFx(c, L, f, age)
 			if c.r != nil {
 				c.r.SetAdditive(false)
+			}
+			if !f.small && p < float32(demoRFCaptionLife)/demoFxLifeFrames {
+				a.drawDemoRfJudge(c, L, f, p, base)
 			}
 			continue
 		}
@@ -4295,7 +4376,8 @@ func (a *App) drawDemoFx(c *canvas, L demoLayout) {
 		// v3.29：悠久皮肤改用 6 代官方 judge_* 判定字贴图（JUST/GREAT/GOOD），
 		// 经典皮肤保持 .so 字形浮字；JUST REFLEC +10 仍用浮字。
 		judgeDrawn := false
-		if refSkin && !f.jreflec && (!f.small || (f.keep && f.judge == demoJudgeJust)) && p < 0.85 {
+		// v3.51：悠久皮肤判定字改播官方 gmparts caption 帧动画（60fps，30 帧寿命）。
+		if refSkin && !f.jreflec && (!f.small || (f.keep && f.judge == demoJudgeJust)) && p < float32(demoRFCaptionLife)/demoFxLifeFrames {
 			judgeDrawn = a.drawDemoRfJudge(c, L, f, p, base)
 		}
 		if !judgeDrawn && !f.small && p < 0.85 {
@@ -4400,32 +4482,32 @@ func (a *App) drawDemoHUD(c *canvas, L demoLayout) {
 	// 中：连击（v3.49：悠久皮肤连击由场内官方 HUD 绘制，顶栏不再重复显示）
 	cx := c.w / 2
 	if !d.isReflesia() {
-	if d.combo > 0 {
-		pop := float32(1)
-		if dt := d.animT - d.lastHitAnim; dt >= 0 && dt < 0.16 {
-			pop = 1 + 0.30*float32(1-dt/0.16)
-		}
-		// v3.29：悠久皮肤用 6 代官方 combo_big_as_yellow 数字 + combo_big_yellow 标签；
-		// 贴图缺失时回退原文本方案。
-		if d.isReflesia() && a.drawDemoRfCombo(c, cx, d.combo, pop) {
-			// drawn
+		if d.combo > 0 {
+			pop := float32(1)
+			if dt := d.animT - d.lastHitAnim; dt >= 0 && dt < 0.16 {
+				pop = 1 + 0.30*float32(1-dt/0.16)
+			}
+			// v3.29：悠久皮肤用 6 代官方 combo_big_as_yellow 数字 + combo_big_yellow 标签；
+			// 贴图缺失时回退原文本方案。
+			if d.isReflesia() && a.drawDemoRfCombo(c, cx, d.combo, pop) {
+				// drawn
+			} else {
+				stNum := c.textStyle(22*pop, 800, render.Hex(0xffe19a))
+				stNum.Align = 1
+				stNum.VAlign = 1
+				stNum.Tabular = true
+				c.text(strconv.Itoa(d.combo), render.Rect{L: cx - 120, T: -2, R: cx + 120, B: 27}, stNum)
+				stLbl := c.textStyle(8.5, 600, render.Hex(0xb3955a))
+				stLbl.Align = 1
+				stLbl.VAlign = 1
+				c.text("COMBO", render.Rect{L: cx - 60, T: 26, R: cx + 60, B: 35}, stLbl)
+			}
 		} else {
-			stNum := c.textStyle(22*pop, 800, render.Hex(0xffe19a))
-			stNum.Align = 1
-			stNum.VAlign = 1
-			stNum.Tabular = true
-			c.text(strconv.Itoa(d.combo), render.Rect{L: cx - 120, T: -2, R: cx + 120, B: 27}, stNum)
-			stLbl := c.textStyle(8.5, 600, render.Hex(0xb3955a))
-			stLbl.Align = 1
-			stLbl.VAlign = 1
-			c.text("COMBO", render.Rect{L: cx - 60, T: 26, R: cx + 60, B: 35}, stLbl)
+			stR := c.textStyle(12, 600, render.Hex(0x5f7391))
+			stR.Align = 1
+			stR.VAlign = 1
+			c.text("READY", render.Rect{L: cx - 80, T: 2, R: cx + 80, B: 33}, stR)
 		}
-	} else {
-		stR := c.textStyle(12, 600, render.Hex(0x5f7391))
-		stR.Align = 1
-		stR.VAlign = 1
-		c.text("READY", render.Rect{L: cx - 80, T: 2, R: cx + 80, B: 33}, stR)
-	}
 	}
 
 	// 右：皮肤切换（经典 / 悠久）+ 按钮
