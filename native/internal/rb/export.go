@@ -8,9 +8,10 @@ import (
 
 // CHART_ENTRY 难度 → 谱面条目名。
 var CHART_ENTRY = map[chart.Difficulty]string{
-	chart.Basic:  "note_bas",
-	chart.Medium: "note_med",
-	chart.Hard:   "note_har",
+	chart.Basic:   "note_bas",
+	chart.Medium:  "note_med",
+	chart.Hard:    "note_har",
+	chart.Special: "note_spe",
 }
 
 // 客户端播放时音频起点固定后移 1500ms，所以 durationMs 不含这一段。
@@ -35,7 +36,22 @@ type ExportOptions struct {
 // ExportPackage 基于导入的包 / 工程里保存的原始条目重新打包。
 func ExportPackage(o ExportOptions) ([]byte, error) {
 	entries := NewOrderedBytes()
+	// 单 SPECIAL 包（只有 note_bas2/note_har2 本体，其它难度为空）：不把源包旧底稿 note_bas 原样带出去，
+	// 也不写空谱面，否则游戏会多出空的 Basic/Medium/Hard。
+	specialOnly := false
+	if sp := o.Charts[chart.Special]; sp != nil && len(sp.Notes) > 0 {
+		specialOnly = true
+		for _, d := range []chart.Difficulty{chart.Basic, chart.Medium, chart.Hard} {
+			if c := o.Charts[d]; c != nil && len(c.Notes) > 0 {
+				specialOnly = false
+				break
+			}
+		}
+	}
 	for _, name := range ENTRY_NAMES {
+		if specialOnly && (name == "note_bas" || name == "note_med" || name == "note_har") {
+			continue
+		}
 		if raw, ok := o.Raw.Get(name); ok && raw != nil {
 			entries.Set(name, raw)
 		}
@@ -43,9 +59,16 @@ func ExportPackage(o ExportOptions) ([]byte, error) {
 
 	for _, diff := range chart.DIFFS {
 		c := o.Charts[diff]
+		if specialOnly && diff != chart.Special {
+			continue
+		}
 		entry, hasEntry := CHART_ENTRY[diff]
 		if hasEntry != true {
 			continue
+		}
+		if diff == chart.Special && o.Meta.Info.SpecialEntry != "" {
+			// 保留源包 SPECIAL 条目名（note_bas2 / note_har2 / note_spe），游戏才能识别。
+			entry = o.Meta.Info.SpecialEntry
 		}
 		_, rawHas := o.Raw.Get(entry)
 		if (c == nil || len(c.Notes) == 0) && !rawHas {

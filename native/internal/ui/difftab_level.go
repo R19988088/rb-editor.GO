@@ -41,6 +41,8 @@ func (a *App) diffLevelValue(d chart.Difficulty) float64 {
 		return lv.Medium
 	case chart.Hard:
 		return lv.Hard
+	case chart.Special:
+		return lv.Special
 	}
 	return 0
 }
@@ -73,6 +75,8 @@ func (a *App) setDifficultyLevel(d chart.Difficulty, v float64) {
 		lv.Medium = v
 	case chart.Hard:
 		lv.Hard = v
+	case chart.Special:
+		lv.Special = v
 	}
 	a.project.meta.Info.Levels = &lv
 	a.State.Dirty = true

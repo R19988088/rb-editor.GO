@@ -13,11 +13,12 @@ import (
 	"rbeditor/internal/chart"
 )
 
-// Levels 是三个难度的等级。
+// Levels 是各难度的等级（Basic/Medium/Hard + 6 代 Special/WH）。
 type Levels struct {
-	Basic  float64 `json:"basic"`
-	Medium float64 `json:"medium"`
-	Hard   float64 `json:"hard"`
+	Basic   float64 `json:"basic"`
+	Medium  float64 `json:"medium"`
+	Hard    float64 `json:"hard"`
+	Special float64 `json:"special,omitempty"`
 }
 
 // Info 是 info plist 的字段（对应上游 RbInfo，全部可选，nil 表示该键不存在）。
@@ -32,6 +33,8 @@ type Info struct {
 	BpmMin      *float64 `json:"bpmMin,omitempty"`
 	BpmMax      *float64 `json:"bpmMax,omitempty"`
 	Levels      *Levels  `json:"levels,omitempty"`
+	// SpecialEntry 记录源包里 SPECIAL 谱面的条目名（note_bas2 / note_har2 / note_spe），导出时按原名写回。
+	SpecialEntry string `json:"specialEntry,omitempty"`
 }
 
 // Clone 深拷贝 Info。
@@ -111,11 +114,77 @@ var chartEntries = []struct {
 	{chart.Basic, "note_bas"},
 	{chart.Medium, "note_med"},
 	{chart.Hard, "note_har"},
+	{chart.Special, "note_spe"},
+}
+
+// parsePlistOptions 读取 info plist 里嵌套的 <key>Options</key><dict>…</dict>（K2 的 SPECIAL 标记，
+// 如 note_har2 / note_bas2）。parsePlistDict 只读顶层平铺键，这里单独扫一层。
+func parsePlistOptions(xmlStr string) map[string]float64 {
+	out := map[string]float64{}
+	const optKey = "<key>Options</key>"
+	i := strings.Index(xmlStr, optKey)
+	if i < 0 {
+		return out
+	}
+	rest := xmlStr[i+len(optKey):]
+	j := strings.Index(rest, "<dict>")
+	if j < 0 {
+		return out
+	}
+	rest = rest[j:]
+	depth, pos, end := 0, 0, -1
+	for {
+		o := strings.Index(rest[pos:], "<dict>")
+		c := strings.Index(rest[pos:], "</dict>")
+		if c < 0 {
+			break
+		}
+		if o >= 0 && o < c {
+			depth++
+			pos += o + len("<dict>")
+			continue
+		}
+		depth--
+		pos += c + len("</dict>")
+		if depth == 0 {
+			end = pos
+			break
+		}
+	}
+	if end < 0 {
+		return out
+	}
+	inner := rest[:end]
+	for {
+		k := strings.Index(inner, "<key>")
+		if k < 0 {
+			break
+		}
+		inner = inner[k+len("<key>"):]
+		ke := strings.Index(inner, "</key>")
+		if ke < 0 {
+			break
+		}
+		name := strings.TrimSpace(inner[:ke])
+		inner = inner[ke+len("</key>"):]
+		it := strings.Index(inner, "<integer>")
+		ie := strings.Index(inner, "</integer>")
+		if it < 0 || ie < 0 || ie < it {
+			continue
+		}
+		if v, err := strconv.ParseFloat(strings.TrimSpace(inner[it+len("<integer>"):ie]), 64); err == nil {
+			out[name] = v
+		}
+		inner = inner[ie+len("</integer>"):]
+	}
+	return out
 }
 
 func isRbff(b []byte) bool {
 	return len(b) > 4 && b[0] == 0x52 && b[1] == 0x42 && b[2] == 0x46 && b[3] == 0x46
 }
+
+func chartEmpty(c *RbChart) bool { return c == nil || len(c.Notes) == 0 }
 
 // ── 极简 plist 读取（对应 DOMParser + querySelector("plist > dict") 的平铺读取）──
 
@@ -276,6 +345,13 @@ func ParseInfo(xmlStr string) Info {
 	if v := num("Hard"); v != nil {
 		lv.Hard = *v
 	}
+	// 6 代白谱/SPECIAL 的等级键（不同来源写作 Special / WhiteHard / White）。
+	for _, k := range []string{"Special", "WhiteHard", "White"} {
+		if v := num(k); v != nil {
+			lv.Special = *v
+			break
+		}
+	}
 	info.Levels = &lv
 	return info
 }
@@ -313,18 +389,89 @@ func LoadRbPackage(data []byte) (*RbPackage, error) {
 		}
 	}
 
+	info := Info{}
+	infoXML := ""
+	if d, ok := entries["info"]; ok {
+		infoXML = string(d)
+		info = ParseInfo(infoXML)
+	}
+
+	// K2 的 SPECIAL 谱面：info.Options 标记 note_bas2 / note_har2，对应同名条目是 SPECIAL（白谱）。
+	opts := parsePlistOptions(infoXML)
+	specialEntry := ""
+	for _, cand := range []string{"note_bas2", "note_har2", "note_med2"} {
+		if opts[cand] > 0 {
+			if _, ok := entries[cand]; ok {
+				specialEntry = cand
+				break
+			}
+		}
+	}
+	if specialEntry == "" {
+		if _, ok := entries["note_spe"]; ok {
+			specialEntry = "note_spe"
+		} else if _, ok := entries["note_wh"]; ok {
+			specialEntry = "note_wh"
+		}
+	}
+
 	charts := map[chart.Difficulty]*RbChart{}
 	for _, ce := range chartEntries {
+		if ce.diff == chart.Special {
+			continue
+		}
 		if d, ok := entries[ce.entry]; ok {
 			if parsed, err := ParseRbff(d); err == nil {
 				charts[ce.diff] = parsed
 			}
 		}
 	}
+	if specialEntry != "" {
+		if d, ok := entries[specialEntry]; ok {
+			if parsed, err := ParseRbff(d); err == nil {
+				charts[chart.Special] = parsed
+			}
+		}
+		info.SpecialEntry = specialEntry
+	}
 
-	info := Info{}
-	if d, ok := entries["info"]; ok {
-		info = ParseInfo(string(d))
+	// 只有一个 SPECIAL 谱面的谱包（如 FLOWER / THE FALLEN）：note_bas2 是 SPECIAL 本体，
+	// note_bas 只是旧版底稿，不能当 BASIC 显示；把它的等级迁移到 Special，并清掉空难度等级。
+	if specialEntry == "note_bas2" && chartEmpty(charts[chart.Medium]) && chartEmpty(charts[chart.Hard]) {
+		if info.Levels == nil {
+			info.Levels = &Levels{}
+		}
+		if info.Levels.Special <= 0 {
+			info.Levels.Special = info.Levels.Basic
+		}
+		info.Levels.Basic, info.Levels.Medium, info.Levels.Hard = 0, 0, 0
+		delete(charts, chart.Basic)
+		if chartEmpty(charts[chart.Medium]) {
+			delete(charts, chart.Medium)
+		}
+		if chartEmpty(charts[chart.Hard]) {
+			delete(charts, chart.Hard)
+		}
+	} else if specialEntry == "note_har2" && chartEmpty(charts[chart.Basic]) && chartEmpty(charts[chart.Medium]) {
+		if info.Levels == nil {
+			info.Levels = &Levels{}
+		}
+		if info.Levels.Special <= 0 {
+			info.Levels.Special = info.Levels.Hard
+		}
+		info.Levels.Basic, info.Levels.Medium, info.Levels.Hard = 0, 0, 0
+		delete(charts, chart.Hard)
+	} else if specialEntry != "" {
+		if info.Levels == nil {
+			info.Levels = &Levels{}
+		}
+		if info.Levels.Special <= 0 {
+			if info.Levels.Hard > 0 {
+				info.Levels.Special = info.Levels.Hard
+			} else if info.Levels.Basic > 0 {
+				info.Levels.Special = info.Levels.Basic
+			}
+		}
 	}
 
 	sortedNames := append([]string{}, names...)

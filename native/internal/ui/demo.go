@@ -466,10 +466,18 @@ type demoState struct {
 	resultStartMS   float64 // 入场动画起算墙钟 ms（0=finishAtMS + 全连演出时长自动推导）
 	resultIntroSkip bool    // 入场动画被点击跳过
 	resultCoverTex  string  // 结算封面纹理名（prepareDemoResultCover 预载）
+	// v3.63：悠久（6 代）官方音效状态。
+	rfLongHoldUntil  float64 // 谱面时间：正在按住的长按/Switch 尾（0=无）；期间约每 280ms 播 long_loop
+	rfLongLoopWallMS int64   // 上一次 long_loop 的墙钟毫秒
+	rfDamageWallMS   int64   // 上一次 sys_shot_damage 的墙钟毫秒（节流）
+	rfResultOKPlayed bool    // 结算入场是否已播 sys_common_ok
+	rfNextClicked    bool    // 结算「次へ」点击：已播 sys_common_ok，退出时不再叠窗口音
+	rfPrevBestBP     int     // 本次演奏前的历史最佳达成率（×100），-1=无历史
+	rfBestDone       bool    // 本次结算是否已完成「读取历史最佳并写入新最佳」
 
 	hoverPause, hoverExit, hoverReplay, hoverBack bool
 	hoverSpd, hoverRestart                        bool
-	hoverDiff                                     [3]bool
+	hoverDiff                                     [4]bool
 	hoverSkin                                     [2]bool // v3.28：顶栏「经典 / 悠久」皮肤切换悬停
 	// v3.25：官方 HOW TO PLAY 弹层（how_1..6）与像素级暂停面板按钮交互
 	howtoPage       int  // 0=关闭，1..6=打开对应官方教程页
@@ -1586,7 +1594,7 @@ func (a *App) buildDemo() *demoState {
 	// v1.10.0：按 y1.y0.a() + .so LiveNote ctor 的完整规则算出每颗音符的 x0 / x1 / 折返 lane。
 	conv := demoBuildConv(notes, st)
 	verInt := demoVersion(st, notes)
-	hard := st.Difficulty == chart.Hard
+	hard := st.Difficulty == chart.Hard || st.Difficulty == chart.Special
 	plans := make([]demoPlan, len(notes))
 	order := make([]int, 0, len(notes))
 	for _, side := range []chart.Side{chart.SideRed, chart.SideBlue} {
@@ -1604,7 +1612,7 @@ func (a *App) buildDemo() *demoState {
 			return conv[order[x]].num < conv[order[y]].num
 		})
 		// 1P（红）先处理、2P（蓝）后处理，RNG 是同一个实例——顺序与 y0.i 一致。
-		demoPlanSide(notes, conv, order, verInt, d.two, hard, side, rng, plans, &d.lanes)
+		demoPlanSide(notes, conv, order, verInt, d.two, hard || d.geoReflesia, side, rng, plans, &d.lanes)
 	}
 	noteHit := make([]int, 0, len(notes)) // d.notes[i] 头部命中事件在 d.hits 中的下标（非普通命中记 -1）
 	for _, side := range []chart.Side{chart.SideRed, chart.SideBlue} {
@@ -2097,8 +2105,14 @@ func (a *App) enterDemo() {
 	a.demoSE.Reset()
 	a.prepareDemoResultCover(d)
 	a.demo = d
-	a.demoSE.Play("se_window_open", 0.40)
-	a.playDemoStartVoice(d, "SD_CV_REFLECBEAT", 0.62, 0)
+	if d.isReflesia() {
+		// 6 代官方：进入演奏立即播窗口音与「GAME READY」语音（不等歌曲 0 秒）。
+		a.demoSE.PlayR6("sys_window_open", 0.45)
+		a.demoSE.PlayR6("sys_vox_gameready1", 0.72)
+	} else {
+		a.demoSE.Play("se_window_open", 0.40)
+		a.playDemoStartVoice(d, "SD_CV_REFLECBEAT", 0.62, 0)
+	}
 	a.demoAdvanceHits()
 }
 
@@ -2127,8 +2141,14 @@ func (a *App) exitDemo() {
 	}
 	a.demo = d
 	a.demoSE.Reset()
-	a.demoSE.Play("se_window_close", 0.38)
-	a.playDemoVoice("SD_CV_THANKYOU", 0.55)
+	if d.isReflesia() {
+		if !d.rfNextClicked {
+			a.demoSE.PlayR6("sys_window_close", 0.42)
+		}
+	} else {
+		a.demoSE.Play("se_window_close", 0.38)
+		a.playDemoVoice("SD_CV_THANKYOU", 0.55)
+	}
 	d.active = false
 	a.demo = nil
 	a.demoBtnHover = false
@@ -2212,9 +2232,14 @@ func (a *App) demoSwitchDifficulty(diff chart.Difficulty) {
 	}
 	a.demo = nd
 	a.demoSE.Reset()
-	a.demoSE.Play("se_select", 0.45)
-	a.playDemoStartVoice(nd, demoDifficultyVoice(diff), 0.65, 0)
-	a.playDemoStartVoice(nd, "SD_CV_BATTLESTART", 0.62, 340*time.Millisecond)
+	if nd.isReflesia() {
+		a.demoSE.PlayR6("sys_select_difficulty", 0.62)
+		a.demoSE.PlayR6("sys_vox_gameready1", 0.70)
+	} else {
+		a.demoSE.Play("se_select", 0.45)
+		a.playDemoStartVoice(nd, demoDifficultyVoice(diff), 0.65, 0)
+		a.playDemoStartVoice(nd, "SD_CV_BATTLESTART", 0.62, 340*time.Millisecond)
+	}
 	a.demoAdvanceHits()
 }
 
@@ -2231,7 +2256,11 @@ func (a *App) setDemoSkin(sk demoSkin) {
 	// 切换皮肤时按新几何重建演示，并用 demoSeek 无缝回到当前演奏进度。
 	if d.geoReflesia != (sk == demoSkinReflesia) {
 		a.rebuildDemoForSkin(sk)
-		a.demoSE.Play("se_tab", 0.30)
+		if sk == demoSkinReflesia {
+			a.demoSE.PlayR6("sys_tab_change", 0.45)
+		} else {
+			a.demoSE.Play("se_tab", 0.30)
+		}
 		return
 	}
 	d.skin = sk
@@ -2247,7 +2276,11 @@ func (a *App) setDemoSkin(sk demoSkin) {
 		}
 		d.shakeT = -10
 	}
-	a.demoSE.Play("se_tab", 0.30)
+	if sk == demoSkinReflesia {
+		a.demoSE.PlayR6("sys_tab_change", 0.45)
+	} else {
+		a.demoSE.Play("se_tab", 0.30)
+	}
 }
 
 // rebuildDemoForSkin 在演示进行中切换皮肤且场地几何变化（经典 ↔ 悠久）时重建演示：
@@ -2288,8 +2321,13 @@ func (a *App) restartDemo() {
 	// v3.61：重新开始同样随机换一组 YOU/RIVAL 头像。
 	a.pickDemoAvatars()
 	a.demoSE.Reset()
-	a.demoSE.Play("se_tab", 0.25)
-	a.playDemoStartVoice(d, "SD_CV_BATTLESTART", 0.62, 0)
+	if d.isReflesia() {
+		a.demoSE.PlayR6("sys_common_ok", 0.58)
+		a.demoSE.PlayR6("sys_vox_gameready1", 0.70)
+	} else {
+		a.demoSE.Play("se_tab", 0.25)
+		a.playDemoStartVoice(d, "SD_CV_BATTLESTART", 0.62, 0)
+	}
 	d.now = d.startMS
 	d.combo = 0
 	d.maxCombo = 0
@@ -2307,6 +2345,12 @@ func (a *App) restartDemo() {
 	d.clearShowSkip = false
 	d.resultStartMS = 0
 	d.resultIntroSkip = false
+	d.rfLongHoldUntil = 0
+	d.rfLongLoopWallMS = 0
+	d.rfDamageWallMS = 0
+	d.rfResultOKPlayed = false
+	d.rfPrevBestBP = -1
+	d.rfBestDone = false
 	d.lastTick = time.Now()
 	// 重播时重新起播音频：BGM 比谱面短时首次播放末尾已切到墙钟（useEngine=false），
 	// 这里只要工程有音频就重新尝试接管，保证「再看一遍」同样带 BGM 与打击音。
@@ -2337,13 +2381,21 @@ func (a *App) toggleDemoPause() {
 			a.engine.Pause()
 		}
 		d.phase = demoPaused
-		a.demoSE.Play("se_window_open", 0.40)
+		if d.isReflesia() {
+			a.demoSE.PlayR6("sys_window_open", 0.45)
+		} else {
+			a.demoSE.Play("se_window_open", 0.40)
+		}
 		// 暂停时清空命中特效，避免暂停遮罩下半透明的爆炸/JUST 永久冻在屏幕上。
 		d.fx = d.fx[:0]
 		d.jrfx = d.jrfx[:0]
 	case demoPaused:
 		d.phase = demoPlaying
-		a.demoSE.Play("se_window_close", 0.38)
+		if d.isReflesia() {
+			a.demoSE.PlayR6("sys_window_close", 0.42)
+		} else {
+			a.demoSE.Play("se_window_close", 0.38)
+		}
 		d.lastTick = time.Now()
 		if d.useEngine && a.engine != nil {
 			a.engine.Seek(d.now)
@@ -2412,6 +2464,11 @@ func (a *App) demoSeek(t float64) {
 	d.clearShowSkip = false
 	d.resultStartMS = 0
 	d.resultIntroSkip = false
+	d.rfLongHoldUntil = 0
+	d.rfLongLoopWallMS = 0
+	d.rfResultOKPlayed = false
+	d.rfPrevBestBP = -1
+	d.rfBestDone = false
 	// 按前缀重放连击：CPU MISS 断连（与 demoAdvanceHits 同口径），maxCombo 取前缀历史最大值。
 	combo, maxCombo := 0, 0
 	for d.hitIdx < len(d.hits) && d.hits[d.hitIdx].t <= d.now+0.001 {
@@ -2520,6 +2577,10 @@ func (a *App) demoTick() bool {
 			d.clearShowSkip = false
 			d.resultStartMS = 0
 			d.resultIntroSkip = false
+			d.rfLongHoldUntil = 0
+			d.rfResultOKPlayed = false
+			d.rfPrevBestBP = -1
+			d.rfBestDone = false
 			if d.useEngine && a.engine != nil {
 				a.engine.Pause()
 			}
@@ -2541,7 +2602,15 @@ func (a *App) demoTick() bool {
 			d.fx = d.fx[:0]
 			d.jrfx = d.jrfx[:0]
 			a.playDemoFinishSE(d)
+			if d.isReflesia() && !d.rfBestDone {
+				// 结算前读取本次会话历史最佳，并把本次成绩写回（供 PREV BEST / NEW RECORD 使用）。
+				d.rfPrevBestBP = a.demoRFPrevBestBP(d)
+				cur := a.buildDemoRFResult6(d)
+				a.demoRFRememberBest(d, cur.ARBP)
+				d.rfBestDone = true
+			}
 		}
+		a.demoTickRFSE(d)
 	}
 	return true
 }
@@ -2578,13 +2647,27 @@ func (a *App) demoAdvanceHits() {
 			// judge=4 → rec8(side0)/rec12(side1)，gmexp_effect.ifs）；只是不发 gmexp_00 exp1_just 那套普通命中爆炸。
 			// reflesia 标记供经典皮肤过滤（6 代专属）。
 			d.combo = 0
+			if d.isReflesia() && a.demoSE != nil {
+				if now := time.Now().UnixMilli(); now-d.rfDamageWallMS >= 50 {
+					a.demoSE.PlayR6("sys_shot_damage", 0.55)
+					d.rfDamageWallMS = now
+				}
+			}
 			d.fx = append(d.fx, demoFx{t0: d.animT, x: ev.x, y: ev.y, side: ev.side, judge: demoJudgeMiss, small: ev.small, top: ev.top, reflesia: true})
 			continue
 		}
 		// v3.24：官方 SHOT 判定音（玩家取对应判定，CPU 对手用 RIVAL；长按尾/slide 节点 small 不重复播）。
 		if !ev.small {
-			if name := demoHitSEName(ev); name != "" {
+			if d.isReflesia() {
+				a.playDemoRFHitSE(d, ev)
+			} else if name := demoHitSEName(ev); name != "" {
 				a.demoSE.Play(name, 0.60)
+			}
+		} else if d.isReflesia() && ev.keep {
+			if ev.cpu {
+				a.demoSE.PlayR6("sys_shot_default1_rival", 0.55)
+			} else {
+				a.demoSE.PlayR6("sys_shot_default1_long_end", 0.55)
 			}
 		}
 		d.combo++
@@ -2613,7 +2696,15 @@ func (a *App) demoAdvanceHits() {
 				d.jrCount++
 				d.jrBonus += demoJustReflecBonus
 				fxJR = true
-				a.demoSE.Play("se_special", 0.55)
+				if d.isReflesia() {
+					if ev.cpu || (d.two && ev.side == chart.SideBlue) {
+						a.demoSE.PlayR6("sys_shot_default1_bigbang_rival", 0.60)
+					} else {
+						a.demoSE.PlayR6("sys_shot_default1_bigbang", 0.60)
+					}
+				} else {
+					a.demoSE.Play("se_special", 0.55)
+				}
 				// v3.23：方向不再自造——自动分支用 .so a5984/a5994 的 (主球 x1>0.5) 换算（demoJrAutoDir），
 				// CPU 分支用 rollJustReflec→nextBool（demoJrCPUDir）；jrDir==0 仅作为旧测试构造事件的兼容回落。
 				dir := ev.jrDir
@@ -2706,11 +2797,11 @@ func (a *App) demoKeyDown(vk uint32, mods uint32) bool {
 
 func (a *App) demoLayoutNow() demoLayout {
 	two := false
-	hard := a.State.Difficulty == chart.Hard
+	hard := a.State.Difficulty == chart.Hard || a.State.Difficulty == chart.Special
 	reflesia := false
 	if a.demo != nil {
 		two = a.demo.two
-		hard = a.demo.diff == string(chart.Hard)
+		hard = a.demo.diff == string(chart.Hard) || a.demo.diff == string(chart.Special)
 		reflesia = a.demo.isReflesia()
 	} else {
 		reflesia = a.editorSkin == demoSkinReflesia
@@ -2773,7 +2864,7 @@ func (a *App) demoMouseLeave() {
 	}
 	d.hoverPause, d.hoverExit, d.hoverReplay, d.hoverBack = false, false, false, false
 	d.hoverSpd, d.hoverRestart = false, false
-	d.hoverDiff = [3]bool{}
+	d.hoverDiff = [4]bool{}
 	d.hoverSkin = [2]bool{}
 	d.hoverHowto, d.hoverHowPrev, d.hoverHowNext, d.hoverHowClose = false, false, false, false
 	d.hoverFrameStyle = false
@@ -2882,6 +2973,10 @@ func (a *App) demoMouseDown(x, y float32) {
 	case L.restartBtn.contains(x, y):
 		a.restartDemo()
 	case d.phase == demoFinished && a.demoRFResultPanelReadyAt(d, float64(time.Now().UnixMilli())) && demoRFResultNextRect(L).contains(x, y):
+		if d.isReflesia() {
+			a.demoSE.PlayR6("sys_common_ok", 0.60)
+			d.rfNextClicked = true
+		}
 		a.exitDemo()
 	case d.phase == demoFinished && L.replayBtn.contains(x, y):
 		a.restartDemo()
@@ -2921,7 +3016,7 @@ type demoLayout struct {
 	skinBtns      [2]uiRect // v3.28：顶栏皮肤切换（[0]=经典 / [1]=悠久）
 	replayBtn     uiRect
 	backBtn       uiRect
-	diffBtns      [3]uiRect // 右侧难度切换按钮 Basic / Medium / Hard
+	diffBtns      [4]uiRect // 右侧难度切换按钮 Basic / Medium / Hard / Special（2×2）
 	spdTrack      uiRect    // 右侧速度滑块（左右拖拽 1.0–3.0，步进 0.1）
 	restartBtn    uiRect    // 右侧「重新开始」按钮
 	howtoBtn      uiRect    // 右侧「玩法说明」按钮（打开 IPA how_1..6 官方教程）
@@ -3018,18 +3113,22 @@ func demoLayoutAtMode(c *canvas, twoPlayer, reflesia bool) demoLayout {
 	)
 	panelL := c.w - L.padX - panelW
 	panelR := c.w - L.padX
-	totalH := diffLblH + 4 + diffBH + 16 + spdLblH + 6 + spdBH + 16 + restartH + 10 + howtoH
+	const diffGridGap float32 = 6
+	diffGridH := 2*diffBH + diffGridGap
+	totalH := diffLblH + 4 + diffGridH + 16 + spdLblH + 6 + spdBH + 16 + restartH + 10 + howtoH
 	if reflesia {
 		totalH += 8 + frameH
 	}
 	y := L.midY() - totalH/2
 	const dGap float32 = 6
-	dw := (panelW - 2*dGap) / 3
-	for i := 0; i < 3; i++ {
-		bx := panelL + float32(i)*(dw+dGap)
-		L.diffBtns[i] = uiRect{L: bx, T: y + diffLblH + 4, R: bx + dw, B: y + diffLblH + 4 + diffBH}
+	dw := (panelW - dGap) / 2
+	for i := 0; i < 4; i++ {
+		col, row := i%2, i/2
+		bx := panelL + float32(col)*(dw+dGap)
+		by := y + diffLblH + 4 + float32(row)*(diffBH+diffGridGap)
+		L.diffBtns[i] = uiRect{L: bx, T: by, R: bx + dw, B: by + diffBH}
 	}
-	y += diffLblH + 4 + diffBH + 16 + spdLblH + 6
+	y += diffLblH + 4 + diffGridH + 16 + spdLblH + 6
 	L.spdTrack = uiRect{L: panelL, T: y, R: panelR, B: y + spdBH}
 	y += spdBH + 16
 	L.restartBtn = uiRect{L: panelL, T: y, R: panelR, B: y + restartH}
@@ -3160,7 +3259,7 @@ func (a *App) drawDemo(c *canvas) {
 		return
 	}
 	L := demoLayoutAtMode(c, d.two, d.isReflesia())
-	L.hard = d.diff == string(chart.Hard)
+	L.hard = d.diff == string(chart.Hard) || d.diff == string(chart.Special)
 
 	// 1. 背景：shader_3 framePass（场地外侧 chrome）——classic theme=0 垂直渐变
 	//    top(16,25,38)→bottom(11,17,26)、对角斜纹、贴场地外框的 edge 光晕 + 描边。
@@ -3582,7 +3681,7 @@ func (a *App) drawDemoCourt(c *canvas, L demoLayout, side chart.Side, withBg boo
 		ttop, tbot = tbot, ttop
 	}
 	tw := v.runX() * 0.17
-	topIdxs := demoTopIdxs(L.hard)
+	topIdxs := demoTopIdxs(L.hard || refSkin)
 	for _, ti := range topIdxs {
 		if refSkin {
 			// v3.32：悠久官方 TOP 轨道无常驻竖柱；绿色光柱 top_assist_bg 只在命中特效里出现（见 drawDemoRfHitFx）。

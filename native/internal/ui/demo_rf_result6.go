@@ -45,6 +45,8 @@ type demoRFResult6Data struct {
 	Clear       bool
 	Excellent   bool
 	NewRecord   bool
+	ComboBonus  int // 曲末连击奖励（分数已含）
+	PrevBestBP  int // 历史最佳达成率 ×100；-1=本次会话无历史
 	SkillPoint  int
 	TotalSkill  int
 	RedJust     int
@@ -114,7 +116,19 @@ func (a *App) buildDemoRFResult6(d *demoState) demoRFResult6Data {
 	out.Rank = demoRFRankFromBP(bp)
 	out.Clear = bp >= demoRFClearThresholdBP(d.diff)
 	out.Excellent = bp >= 10000
-	out.NewRecord = true
+	if st.Total[0] > 0 && st.Judged[0] == st.Total[0] {
+		cb := st.MaxCombo[0] * 50 / st.Total[0]
+		if cb > 50 {
+			cb = 50
+		}
+		out.ComboBonus = cb
+	}
+	if d.rfBestDone {
+		out.PrevBestBP = d.rfPrevBestBP
+	} else {
+		out.PrevBestBP = -1
+	}
+	out.NewRecord = out.PrevBestBP < 0 || bp > out.PrevBestBP
 	// JUST COLLECTION：红/蓝两侧各自统计（全谱全部判定事件，含长按/滑条节点）。
 	for i := range d.hits {
 		h := d.hits[i]
@@ -135,6 +149,82 @@ func (a *App) buildDemoRFResult6(d *demoState) demoRFResult6Data {
 	out.SkillPoint = 80 + int(float64(bp)/100.0*3.2) + base[0]%40
 	out.TotalSkill = 1240 + out.SkillPoint
 	return out
+}
+
+// demoRFBestKey 是会话历史最佳的键：曲名 + 难度（同一工程内区分曲目与难度）。
+func (a *App) demoRFBestKey(d *demoState) string {
+	title := ""
+	if d != nil {
+		title = d.title
+	}
+	if a != nil {
+		if t := rbStr(a.project.meta.Info.Title); t != "" {
+			title = t
+		}
+	}
+	diff := ""
+	if d != nil {
+		diff = d.diff
+	}
+	return title + "|" + diff
+}
+
+// demoRFPrevBestBP 返回本次会话内该曲目/难度的历史最佳达成率（×100 bp）；无历史返回 -1。
+func (a *App) demoRFPrevBestBP(d *demoState) int {
+	if a == nil || a.demoBestAR == nil {
+		return -1
+	}
+	if v, ok := a.demoBestAR[a.demoRFBestKey(d)]; ok {
+		return v
+	}
+	return -1
+}
+
+// demoRFRememberBest 把本次达成率写入会话历史最佳（只增不减）。
+func (a *App) demoRFRememberBest(d *demoState, bp int) {
+	if a == nil {
+		return
+	}
+	if a.demoBestAR == nil {
+		a.demoBestAR = map[string]int{}
+	}
+	k := a.demoRFBestKey(d)
+	if v, ok := a.demoBestAR[k]; !ok || bp > v {
+		a.demoBestAR[k] = bp
+	}
+}
+
+// demoRFComma 给分数加千位分隔逗号（如 9,123）。
+func demoRFComma(n int) string {
+	neg := n < 0
+	if neg {
+		n = -n
+	}
+	s := fmt.Sprintf("%d", n)
+	if len(s) <= 3 {
+		if neg {
+			return "-" + s
+		}
+		return s
+	}
+	var b []byte
+	lead := len(s) % 3
+	if lead > 0 {
+		b = append(b, s[:lead]...)
+		if len(s) > lead {
+			b = append(b, ',')
+		}
+	}
+	for i := lead; i < len(s); i += 3 {
+		if i > lead || lead == 0 && i > 0 {
+			b = append(b, ',')
+		}
+		b = append(b, s[i:i+3]...)
+	}
+	if neg {
+		return "-" + string(b)
+	}
+	return string(b)
 }
 
 // ── 官方入场动画 AFP（clear_00 / failed_00） ────────────────────────────────
@@ -273,7 +363,10 @@ func (a *App) demoRFResultMeta(d *demoState) (title, artist string, bpm int, lev
 		if lv := info.Levels; lv != nil {
 			h := int(math.Round(lv.Hard))
 			levels[0], levels[1], levels[2] = int(math.Round(lv.Basic)), int(math.Round(lv.Medium)), h
-			levels[3] = h
+			levels[3] = int(math.Round(lv.Special))
+			if levels[3] <= 0 {
+				levels[3] = h
+			}
 		}
 	}
 	for i := range levels {
@@ -300,6 +393,8 @@ func (a *App) demoRFResultMeta(d *demoState) (title, artist string, bpm int, lev
 			diffIdx = 1
 		case string(chart.Hard):
 			diffIdx = 2
+		case string(chart.Special):
+			diffIdx = 3
 		}
 	}
 	return
@@ -429,14 +524,7 @@ func (a *App) drawDemoRFResultPanel(c *canvas, box render.Rect, u float32, res d
 		c.text(s, render.Rect{L: mx(x), T: my(y), R: mx(x + w), B: my(y + h)}, st)
 	}
 	diffKeys := [4]string{"b", "m", "h", "wh"}
-	diffIdx := 0
-	switch d.diff {
-	case string(chart.Medium):
-		diffIdx = 1
-	case string(chart.Hard):
-		diffIdx = 2
-	}
-	title, artist, bpm, levels, _ := a.demoRFResultMeta(d)
+	title, artist, bpm, levels, diffIdx := a.demoRFResultMeta(d)
 	title = demoRFTruncateRunes(title, 17)
 	artist = demoRFTruncateRunes(artist, 16)
 
@@ -511,6 +599,13 @@ func (a *App) drawDemoRFResultPanel(c *canvas, box render.Rect, u float32, res d
 	if res.Excellent {
 		textShadow(c, "EXCELLENT", box.L+box.W()/2, box.T+268*u, 24*u, gold, 1)
 	}
+	// 分数摘要行（原版 screen_result.go y=396：SCORE / COMBO BONUS / PREV BEST，居中 18 号白字带阴影）。
+	prevBest := "--.--%"
+	if res.PrevBestBP >= 0 {
+		prevBest = fmt.Sprintf("%.2f%%", float64(res.PrevBestBP)/100.0)
+	}
+	textShadow(c, fmt.Sprintf("SCORE %s   COMBO BONUS +%d   PREV BEST %s", demoRFComma(res.Score), res.ComboBonus, prevBest),
+		box.L+box.W()/2, box.T+396*u, 18*u, rgba(1, 1, 1, 0.96), 1)
 
 	// ── 詳細スコア面板 result_base_03（原版日文烘焙，750×382 @ (9,430)） ──
 	const px, py = float32(9.0), float32(430.0)
@@ -578,6 +673,18 @@ func (a *App) drawDemoRFResultPanel(c *canvas, box render.Rect, u float32, res d
 	blit("r6/result/main_decide_bt_base_sdw", 508, 1193, 232, 82)
 	blit("r6/result/main_decide_bt_base", 504, 1188, 240, 90)
 	blit("r6/result/main_decide_bt_text_00", 533, 1213, 176, 40)
+
+	// 底部左侧判定统计（原版 screen_result.go y=1214/1244；通关线 % 与 CLEAR/FAILED/EXCELLENT）。
+	clearWord := "FAILED"
+	if res.Excellent {
+		clearWord = "EXCELLENT"
+	} else if res.Clear {
+		clearWord = "CLEAR"
+	}
+	linePct := float64(demoRFClearThresholdBP(d.diff)) / 100.0
+	txt(fmt.Sprintf("通关线 %.0f%%   %s", linePct, clearWord), 24, 1204, 500, 28, 18, 700, rgba(1, 1, 1, 0.95), 0)
+	judgeStat := fmt.Sprintf("JUST %d  GREAT %d  GOOD %d  KEEP %d  MISS %d", res.Just, res.Great, res.Good, res.Keep, res.Miss)
+	txt(judgeStat, 24, 1236, 560, 26, 16, 600, render.RGBA(0xdd, 0xe6, 0xf5, 0xff), 0)
 
 	// 底部提示：原版结果页无声循环；编辑器演示用一行小字提示操作（不遮挡原版按钮）。
 	hint := "点击「次へ」/ Enter 返回编辑器    R 再看一遍    Esc 退出"

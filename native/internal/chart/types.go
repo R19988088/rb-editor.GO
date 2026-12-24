@@ -14,13 +14,14 @@ const (
 type Difficulty string
 
 const (
-	Basic  Difficulty = "Basic"
-	Medium Difficulty = "Medium"
-	Hard   Difficulty = "Hard"
+	Basic   Difficulty = "Basic"
+	Medium  Difficulty = "Medium"
+	Hard    Difficulty = "Hard"
+	Special Difficulty = "Special"
 )
 
 // DIFFS 是固定的难度顺序（与上游 DIFFS 一致）。
-var DIFFS = []Difficulty{Basic, Medium, Hard}
+var DIFFS = []Difficulty{Basic, Medium, Hard, Special}
 
 // NoteKind 是音符类型。
 type NoteKind string

@@ -256,9 +256,8 @@ func parseRbffV20(buf []byte) (*RbChart, error) {
 		} else if cpFirst[parent]+cpCnt[parent] != i {
 			return nil, errors.New("invalid Switch SOP sequence")
 		}
-		if delta < 0 {
-			return nil, errors.New("invalid Switch SOP delta")
-		}
+		// 实机语料（如 1k18_broken_w.ply）中 delta 可以是负数：base 是基准时刻（约 2304），
+		// delta = 检查点相对基准的提前量，绝对时间仍是 base+delta；只校验结果晚于父音符命中时刻。
 		if route < 0 || route&^3 != 0 {
 			return nil, errors.New("invalid Switch SOP route")
 		}

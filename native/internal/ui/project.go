@@ -531,8 +531,17 @@ func (a *App) importRBBytes(data []byte) error {
 	if err != nil {
 		return err
 	}
-	if p.Charts[chart.Basic] == nil && p.Charts[chart.Medium] == nil && p.Charts[chart.Hard] == nil {
+	if p.Charts[chart.Basic] == nil && p.Charts[chart.Medium] == nil && p.Charts[chart.Hard] == nil && p.Charts[chart.Special] == nil {
 		return errors.New("包里没有解析出谱面")
+	}
+	// 只有单一 SPECIAL 难度的包：若当前难度是空的，自动落到有谱面的难度上。
+	if c := p.Charts[a.State.Difficulty]; c == nil || len(c.Notes) == 0 {
+		for _, d := range []chart.Difficulty{chart.Hard, chart.Special, chart.Medium, chart.Basic} {
+			if c := p.Charts[d]; c != nil && len(c.Notes) > 0 {
+				a.State.Difficulty = d
+				break
+			}
+		}
 	}
 
 	a.project.raw = p.Raw
@@ -740,7 +749,7 @@ func (a *App) cmdImport() {
 		return
 	}
 	p, ok := win32.OpenFileDialog(a.hwnd, "导入 .rb 谱面", [][2]string{
-		{"RB 谱面 (*.rb)", "*.rb"},
+		{"RB 谱面 (*.rb;*.ply)", "*.rb;*.ply"},
 		{"所有文件 (*.*)", "*.*"},
 	}, a.project.lastDir)
 	if !ok {

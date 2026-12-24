@@ -50,7 +50,7 @@ var menuDefs = []menuDef{
 	}},
 }
 
-var diffLabels = []string{"Basic", "Medium", "Hard"}
+var diffLabels = []string{"Basic", "Medium", "Hard", "Special"}
 
 const (
 	diffTabPadX float32 = 10 // 难度页签左右内边距

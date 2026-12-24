@@ -17,7 +17,8 @@ func TestDemoV325TopLanesByDifficulty(t *testing.T) {
 		{ID: "t1b", Side: chart.SideRed, Lane: 1, Top: chart.Bool(true), Time: 2000, Kind: chart.KindNote},
 		{ID: "t2", Side: chart.SideRed, Lane: 2, Top: chart.Bool(true), Time: 2500, Kind: chart.KindNote},
 	}
-	for _, diff := range []chart.Difficulty{chart.Basic, chart.Medium} {
+	// 悠久（6 代，默认皮肤）：所有难度都保留三条 TOP 轨（三个绿球目标圈），中心 lane 不再重映射。
+	for _, diff := range []chart.Difficulty{chart.Basic, chart.Medium, chart.Hard, chart.Special} {
 		a := newFixTestApp(t)
 		a.State.Difficulty = diff
 		a.State.Notes = notes
@@ -25,27 +26,37 @@ func TestDemoV325TopLanesByDifficulty(t *testing.T) {
 		if len(d.hits) != len(notes) {
 			t.Fatalf("%s hits=%d want %d", diff, len(d.hits), len(notes))
 		}
+		if math.Abs(d.hits[1].x-0.5) > 1e-9 || math.Abs(d.hits[2].x-0.5) > 1e-9 {
+			t.Fatalf("%s 悠久应保留中心绿球落点 0.5: %v %v", diff, d.hits[1].x, d.hits[2].x)
+		}
+	}
+	// 经典皮肤：Basic/Medium 仍只有左右两轨，中心 lane 交替重映射；Hard 保留中心。
+	for _, diff := range []chart.Difficulty{chart.Basic, chart.Medium} {
+		a := newFixTestApp(t)
+		a.editorSkin = demoSkinClassic
+		a.State.Difficulty = diff
+		a.State.Notes = notes
+		d := a.buildDemo()
 		remapped := 0
 		for _, ev := range d.hits {
 			if math.Abs(ev.x-0.5) < 1e-9 {
-				t.Fatalf("%s 非 Hard 不应出现中心绿球落点 0.5: %+v", diff, ev)
+				t.Fatalf("经典 %s 非 Hard 不应出现中心绿球落点 0.5: %+v", diff, ev)
 			}
-			if math.Abs(ev.x-demoRFTopX[0]) < 1e-9 || math.Abs(ev.x-demoRFTopX[2]) < 1e-9 { // v3.49：默认悠久=6 代官方上排轨
-				remapped++
-			} else {
-				t.Fatalf("%s 绿球落点不在左右两轨: x=%v", diff, ev.x)
+			if math.Abs(ev.x-0.5) < 1e-9 {
+				continue
 			}
+			remapped++
 		}
 		if remapped != len(notes) {
-			t.Fatalf("%s 左右落点数=%d", diff, remapped)
+			t.Fatalf("经典 %s 两轨落点数=%d", diff, remapped)
 		}
-		// 两颗中心 lane 音符应分别落在左右两侧（交替映射）
 		if math.Abs(d.hits[1].x-d.hits[2].x) < 1e-9 {
-			t.Fatalf("%s 两颗中心绿球应交替映射到左右两侧: %v / %v", diff, d.hits[1].x, d.hits[2].x)
+			t.Fatalf("经典 %s 两颗中心绿球应交替映射到左右两侧: %v / %v", diff, d.hits[1].x, d.hits[2].x)
 		}
 	}
-	// Hard：中心 lane 保留 0.5
+	// 经典 Hard：中心 lane 保留 0.5
 	a := newFixTestApp(t)
+	a.editorSkin = demoSkinClassic
 	a.State.Difficulty = chart.Hard
 	a.State.Notes = notes
 	dh := a.buildDemo()

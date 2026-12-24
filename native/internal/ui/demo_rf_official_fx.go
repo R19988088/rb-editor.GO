@@ -263,8 +263,17 @@ func (a *App) drawDemoRFClearShow(c *canvas, L demoLayout) bool {
 	if c == nil || c.r == nil || d == nil || !a.demoRFClearShowActiveAt(float64(time.Now().UnixMilli())) {
 		return false
 	}
+	nowMS := float64(time.Now().UnixMilli())
+	if !a.demoRFClearShowActiveAt(nowMS) {
+		return false
+	}
+	age := nowMS - d.finishAtMS
 	kind := a.demoRFClearShowKind(d)
-	age := float64(time.Now().UnixMilli()) - d.finishAtMS
+	// v3.63：优先走按 RecollectBeat 官方 rbrender 对齐的新结束演出（遮罩/爆裂/逐字文字/五色光柱）。
+	if a.demoRFClearFinishDraw(c, L, d, kind, age) {
+		return true
+	}
+	_ = kind
 	cx, cy := c.w/2, L.midY()
 	unit := c.w / 640.0
 	fo := float32(1)

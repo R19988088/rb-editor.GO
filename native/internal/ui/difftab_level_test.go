@@ -7,13 +7,13 @@ import (
 	"rbeditor/internal/rb"
 )
 
-// TestDiffTabLevelDrag 顶部难度页签：显示三个难度各自的等级（info.Levels，默认 0），
+// TestDiffTabLevelDrag 顶部难度页签：显示四个难度各自的等级（info.Levels，默认 0），
 // 在页签上左右拖拽调整该难度的等级（每 8px 一级，钳到 1..12），没拖动的点击仍然切换难度。
 func TestDiffTabLevelDrag(t *testing.T) {
 	a := newFixTestApp(t)
 	a.Render()
 	g := a.menuBarGeom(newCanvas(a, a.r))
-	if len(g.tabs) != 3 {
+	if len(g.tabs) != len(diffLabels) {
 		t.Fatalf("tabs=%d", len(g.tabs))
 	}
 	for i, d := range diffLabels {

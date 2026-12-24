@@ -30,6 +30,21 @@ var demoSENames = []string{
 	"se_result_window", "se_result_score",
 }
 
+// r6SENames：悠久（6 代）原版 assets/audio/se 的 36 个官方 OGG 音效（内嵌 r6/se/<name>.ogg），
+// 解码器原生支持 Vorbis，无需转码。键名前缀 "r6:"。
+var r6SENames = []string{
+	"sys_button_next", "sys_common_cancel", "sys_common_credit", "sys_common_cursor",
+	"sys_common_konami_logo", "sys_common_ok", "sys_decide_mode", "sys_decide_music",
+	"sys_favoritebutton", "sys_gameover", "sys_music_new_open", "sys_scrollbar_moves",
+	"sys_select_difficulty", "sys_select_music", "sys_shot_damage",
+	"sys_shot_default1_bigbang", "sys_shot_default1_bigbang_rival", "sys_shot_default1_good",
+	"sys_shot_default1_great", "sys_shot_default1_just", "sys_shot_default1_long_end",
+	"sys_shot_default1_long_loop", "sys_shot_default1_long_on", "sys_shot_default1_rival",
+	"sys_sort_change", "sys_sort_decide", "sys_sortaction", "sys_stage_clear", "sys_stage_failed",
+	"sys_tab_change", "sys_vox_fullcombo", "sys_vox_gameready1", "sys_vox_musicselect",
+	"sys_vox_titlecall", "sys_window_close", "sys_window_open",
+}
+
 // v3.25：Classic 主题官方语音（IPA Sounds/01_Classic/VOICE 与 素材/RBDX_2.1.0/Audio/01_Classic/VOICE 同名同大小）。
 var demoVoiceNames = []string{
 	"SD_CV_BASIC", "SD_CV_BATTLESTART", "SD_CV_BLUEWIN", "SD_CV_DECIDE", "SD_CV_DRAW",
@@ -125,6 +140,9 @@ func (b *demoSEBank) loadAll(devRate int) {
 	}
 	for _, name := range demoVoiceNames {
 		load("voice:"+name, "voice/"+name+".m4a")
+	}
+	for _, name := range r6SENames {
+		load("r6:"+name, "r6/se/"+name+".ogg")
 	}
 }
 
@@ -260,6 +278,22 @@ func demoHitSEName(ev demoHitEv) string {
 	}
 }
 
+// PlayR6 播放一条悠久（6 代）官方 OGG 音效（name 不带扩展名，如 sys_shot_default1_just）。
+func (b *demoSEBank) PlayR6(name string, gain float64) {
+	if b == nil || name == "" {
+		return
+	}
+	b.Play("r6:"+name, gain)
+}
+
+// PlayR6After 延迟播放 6 代官方音效。
+func (b *demoSEBank) PlayR6After(name string, delay time.Duration, gain float64) {
+	if b == nil || name == "" {
+		return
+	}
+	b.PlayAfter("r6:"+name, delay, gain)
+}
+
 // PlayVoice 立即播放一条官方语音（key = SD_CV_*）。
 func (b *demoSEBank) PlayVoice(name string, gain float64) {
 	if b == nil {
@@ -288,7 +322,7 @@ func demoDifficultyVoice(diff chart.Difficulty) string {
 	switch diff {
 	case chart.Basic:
 		return "SD_CV_BASIC"
-	case chart.Hard:
+	case chart.Hard, chart.Special:
 		return "SD_CV_HARD"
 	default:
 		return "SD_CV_MEDIUM"
@@ -304,6 +338,15 @@ func (a *App) playDemoFinishSE(d *demoState) {
 		return
 	}
 	b.Reset()
+	if d.isReflesia() {
+		// 悠久（6 代）官方 complete：通关 → sys_stage_clear；全连 → sys_vox_fullcombo；
+		// 结算入场/次へ的 sys_common_ok 由 demoTickRFSE 与点击次へ时触发。
+		b.PlayR6("sys_stage_clear", 0.66)
+		if d.noteCount > 0 && d.maxCombo >= d.noteCount {
+			b.PlayR6("sys_vox_fullcombo", 0.72)
+		}
+		return
+	}
 	b.Play("se_result_window", 0.55)
 	b.PlayAfter("se_gra", 480*time.Millisecond, 0.50)
 	b.PlayAfter("se_result_score", 760*time.Millisecond, 0.45)
@@ -329,6 +372,61 @@ func (a *App) playDemoFinishSE(d *demoState) {
 		}
 	case demoAllJust(d):
 		b.PlayVoiceAfter("SD_CV_EXCELLENT", 900*time.Millisecond, 0.68)
+	}
+}
+
+// playDemoRFHitSE 悠久（6 代）一次命中的官方音效：
+// 本地 JUST/GREAT/GOOD → sys_shot_default1_<判定>；长按/Switch 头另加 long_on 并开启 long_loop；
+// CPU 对手（蓝侧）→ sys_shot_default1_rival；长按尾 KEEP → long_end。
+func (a *App) playDemoRFHitSE(d *demoState, ev demoHitEv) {
+	b := a.demoSE
+	if b == nil || d == nil {
+		return
+	}
+	if ev.cpu {
+		b.PlayR6("sys_shot_default1_rival", 0.55)
+		return
+	}
+	name := "sys_shot_default1_just"
+	switch ev.judge {
+	case demoJudgeGreat:
+		name = "sys_shot_default1_great"
+	case demoJudgeGood:
+		name = "sys_shot_default1_good"
+	case demoJudgeMiss:
+		return
+	}
+	b.PlayR6(name, 0.60)
+	if ev.noteIdx >= 0 && ev.noteIdx < len(d.notes) {
+		o := &d.notes[ev.noteIdx]
+		if o.kind == demoObjLong || o.kind == demoObjSwitch {
+			b.PlayR6("sys_shot_default1_long_on", 0.50)
+			if o.endT > d.rfLongHoldUntil {
+				d.rfLongHoldUntil = o.endT
+			}
+			d.rfLongLoopWallMS = time.Now().UnixMilli()
+		}
+	}
+}
+
+// demoTickRFSE 推进 6 代持续/结算音效：长按按住期间约每 280ms 播一次 sys_shot_default1_long_loop
+// （对应官方 long_loop 0.29s 时长，每 16 步最多一次）；结算入场时播一次 sys_common_ok。
+func (a *App) demoTickRFSE(d *demoState) {
+	if a == nil || a.demoSE == nil || d == nil || !d.isReflesia() {
+		return
+	}
+	nowMS := time.Now().UnixMilli()
+	if d.phase == demoPlaying && d.now < d.rfLongHoldUntil {
+		if nowMS-d.rfLongLoopWallMS >= 280 {
+			a.demoSE.PlayR6("sys_shot_default1_long_loop", 0.45)
+			d.rfLongLoopWallMS = nowMS
+		}
+	}
+	if d.phase == demoFinished && !d.rfResultOKPlayed {
+		if age := a.demoRFResultElapsedMS(d, float64(nowMS)); age >= 0 {
+			a.demoSE.PlayR6("sys_common_ok", 0.60)
+			d.rfResultOKPlayed = true
+		}
 	}
 }
 

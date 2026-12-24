@@ -68,6 +68,13 @@ func BuildInfoXml(info Info) []byte {
 		infoStr("MusicNameHira", info.TitleHira) +
 		infoStr("MusicNameRoman", info.TitleRoman) +
 		infoInt("Version", floatPtr(2))
+	if info.Levels != nil && info.Levels.Special > 0 {
+		special := info.Levels.Special
+		body += infoInt("Special", &special)
+	}
+	if se := info.SpecialEntry; se == "note_bas2" || se == "note_har2" || se == "note_med2" {
+		body += "\t<key>Options</key>\n\t<dict>\n\t\t<key>" + se + "</key>\n\t\t<integer>1</integer>\n\t</dict>\n"
+	}
 
 	xmlStr := "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" +
 		"<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\n" +

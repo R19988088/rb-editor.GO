@@ -431,7 +431,14 @@ func TestOracleMigrate(t *testing.T) {
 			t.Errorf("%s info mismatch\n TS %s\n Go %s", tc.key, a, b)
 		}
 		for _, d := range chart.DIFFS {
-			if !reflect.DeepEqual(got.Charts[d], ts.Charts[string(d)]) {
+			tsChart, hasTS := ts.Charts[string(d)]
+			if !hasTS {
+				if _, hasGo := got.Charts[d]; hasGo {
+					t.Errorf("%s chart %s: TS 无此难度，Go 却生成了空难度", tc.key, d)
+				}
+				continue
+			}
+			if !reflect.DeepEqual(got.Charts[d], tsChart) {
 				a, _ := json.Marshal(ts.Charts[string(d)])
 				b, _ := json.Marshal(got.Charts[d])
 				t.Errorf("%s chart %s mismatch\n TS %s\n Go %s", tc.key, d, a, b)

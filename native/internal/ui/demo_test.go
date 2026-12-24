@@ -1150,7 +1150,7 @@ func TestDemoSeekRewind(t *testing.T) {
 	a.KeyDown(win32.VK_ESCAPE, 0)
 }
 
-// TestDemoPanelSwitch 演示模式右侧面板（v1.13.0）：3 个难度切换（Basic / Medium / Hard，保留倍速、
+// TestDemoPanelSwitch 演示模式右侧面板（v1.14.0）：4 个难度切换（Basic / Medium / Hard / Special，2×2 网格，保留倍速、
 // 按新难度重建从头演奏、无音符难度拒绝切换）、「重新开始」按钮、顶部留空压紧。
 func TestDemoPanelSwitch(t *testing.T) {
 	a := newFixTestApp(t)
@@ -1182,17 +1182,30 @@ func TestDemoPanelSwitch(t *testing.T) {
 	if bot := c.h - L.areaBot; math.Abs(float64(bot-56*0.8)) > 0.01 {
 		t.Fatalf("底部留空=%v want 44.8", bot)
 	}
-	// 3 个难度按钮：位于右侧、一行排布、左→右排列
-	for i := 0; i < 3; i++ {
-		if L.diffBtns[i].L < c.w/2 {
-			t.Fatalf("难度按钮 %d 不在右侧: %+v", i, L.diffBtns[i])
+	// 4 个难度按钮：位于右侧、2×2 网格、互不重叠
+	for i := 0; i < 4; i++ {
+		b := L.diffBtns[i]
+		if b.L < c.w/2 {
+			t.Fatalf("难度按钮 %d 不在右侧: %+v", i, b)
 		}
-		if i > 0 && L.diffBtns[i].L < L.diffBtns[i-1].R {
-			t.Fatalf("难度按钮 %d 与上一个重叠: %+v vs %+v", i, L.diffBtns[i], L.diffBtns[i-1])
+		for j := 0; j < i; j++ {
+			o := L.diffBtns[j]
+			if b.L < o.R && o.L < b.R && b.T < o.B && o.T < b.B {
+				t.Fatalf("难度按钮 %d 与 %d 重叠: %+v vs %+v", i, j, b, o)
+			}
 		}
 	}
+	if L.diffBtns[1].L < L.diffBtns[0].R || L.diffBtns[3].L < L.diffBtns[2].R || L.diffBtns[2].T < L.diffBtns[0].B {
+		t.Fatalf("难度按钮 2×2 排布异常: %+v", L.diffBtns)
+	}
 	// 竖向顺序：难度按钮 → 速度滑块 → 重新开始，整体在场地可用区内
-	if L.spdTrack.T < L.diffBtns[0].B || L.restartBtn.T < L.spdTrack.B {
+	minDiffB := L.diffBtns[0].B
+	for _, b := range L.diffBtns {
+		if b.B > minDiffB {
+			minDiffB = b.B
+		}
+	}
+	if L.spdTrack.T < minDiffB || L.restartBtn.T < L.spdTrack.B {
 		t.Fatalf("右侧面板竖向顺序异常: diff=%+v spd=%+v restart=%+v", L.diffBtns[0], L.spdTrack, L.restartBtn)
 	}
 	if L.diffBtns[0].T < L.areaTop || L.restartBtn.B > L.areaBot {

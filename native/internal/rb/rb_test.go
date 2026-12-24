@@ -958,8 +958,8 @@ func TestMigrateProject(t *testing.T) {
 		keys = append(keys, string(k))
 	}
 	sort.Strings(keys)
-	if !reflect.DeepEqual(keys, []string{"Basic", "Hard", "Medium"}) {
-		t.Fatalf("keys=%v", keys)
+	if !reflect.DeepEqual(keys, []string{"Basic", "Hard", "Medium"}) || p.Charts[chart.Special] != nil {
+		t.Fatalf("keys=%v special=%+v", keys, p.Charts[chart.Special])
 	}
 	if !reflect.DeepEqual(p.Charts[chart.Hard].BpmEvents, []chart.BpmEvent{{Time: 0, Bpm: 150}}) {
 		t.Fatalf("bpm=%+v", p.Charts[chart.Hard].BpmEvents)

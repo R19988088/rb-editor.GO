@@ -6,7 +6,7 @@ import (
 	"io/fs"
 )
 
-//go:embed parts/*.png topslot.png cover.png colette/*.png gm/*.png rf/*.png rfui/*.png chara/*.png r6/result/*.png r6/music/*.png r6/bg/*.png r6/anim/*.json howto/*.png se/*.m4a se/shots/*.m4a voice/*.m4a
+//go:embed parts/*.png topslot.png cover.png colette/*.png gm/*.png rf/*.png rfui/*.png chara/*.png r6/result/*.png r6/music/*.png r6/bg/*.png r6/anim/*.json r6/se/*.ogg howto/*.png se/*.m4a se/shots/*.m4a voice/*.m4a
 var files embed.FS
 
 // se/shots/（v3.35）：从 ReflecBeatNext v1.2.3 APK 的 assets/bundled_skins/rbplus_shots.rbskin
@@ -39,6 +39,9 @@ var files embed.FS
 // 下方 YOU/RIVAL 两个透明头像窗（官方 gmframe 场景 characard_s_you / characard_s_rival 槽位：
 // 中心 (102,164) / (696,164)、贴图 162×232，经 140×90 窗口裁成头像）。
 
+// r6/se/：v3.63 起内嵌悠久（6 代）原版 assets/audio/se 的 36 个官方 OGG 音效（1.70 MB，原样拷贝），
+// 游戏模式（悠久皮肤）命中/长按/受伤/JR/通关失败/语音/窗口按钮全部走这套 6 代原声，不再用经典 m4a。
+//
 // Read 读取内嵌素材，name 形如 "parts/note_red.png" 或 "topslot.png"。
 func Read(name string) ([]byte, error) {
 	return fs.ReadFile(files, name)

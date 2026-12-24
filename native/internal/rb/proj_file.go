@@ -35,10 +35,12 @@ const (
 	projBasePref  = "base/"
 )
 
+// Special 为可选字段：旧三难度工程不写入，保持与历史工程 JSON 兼容；只有存在 SPECIAL 谱面时才序列化。
 type chartsJSON struct {
-	Basic  chart.ChartData `json:"Basic"`
-	Medium chart.ChartData `json:"Medium"`
-	Hard   chart.ChartData `json:"Hard"`
+	Basic   chart.ChartData  `json:"Basic"`
+	Medium  chart.ChartData  `json:"Medium"`
+	Hard    chart.ChartData  `json:"Hard"`
+	Special *chart.ChartData `json:"Special,omitempty"`
 }
 
 type projectFileJSON struct {
@@ -90,6 +92,10 @@ func chartsToJSON(charts map[chart.Difficulty]*chart.ChartData) chartsJSON {
 	out.Basic = get(chart.Basic)
 	out.Medium = get(chart.Medium)
 	out.Hard = get(chart.Hard)
+	if c := charts[chart.Special]; c != nil && len(c.Notes) > 0 {
+		sp := get(chart.Special)
+		out.Special = &sp
+	}
 	return out
 }
 
@@ -301,6 +307,13 @@ func MigrateProject(data []byte) (*ProjectFileData, error) {
 		_ = json.Unmarshal(r, &rawCharts)
 	}
 	for _, d := range chart.DIFFS {
+		if d == chart.Special {
+			// 旧工程没有 Special 字段：不写入空难度，保持旧行为；有则迁移。
+			if r, ok := rawCharts[string(d)]; ok && !rawIsNull(r) {
+				out.Charts[d] = migrateChart(r)
+			}
+			continue
+		}
 		out.Charts[d] = migrateChart(rawCharts[string(d)])
 	}
 	if r, ok := top["audioName"]; ok && !rawIsNull(r) {

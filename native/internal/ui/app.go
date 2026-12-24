@@ -74,6 +74,7 @@ type App struct {
 	demoFrameStyle     int              // v3.54：悠久演奏模式街机框体风格（0..5 → gmframe_00..05）
 	demoAvatarYou      int              // v3.61：悠久演奏框体左下 YOU 头像（characard_s_000..085，随机）
 	demoAvatarRival    int              // v3.61：悠久演奏框体右下 RIVAL 头像（characard_s_000..085，随机）
+	demoBestAR         map[string]int   // v3.63：本次会话内各曲目/难度的历史最佳达成率（×100 bp），用于结算 PREV BEST
 	diffDrag           *diffDragState   // 顶部难度页签按下/左右拖拽（调该难度的等级 1..12）
 	offDrag            *offsetDragState // 右侧栏「谱面 offset」字段拖拽调值
 	offClick           offsetClickInfo  // 上次在「谱面 offset」字段上按下的时间/位置（双击判定）
