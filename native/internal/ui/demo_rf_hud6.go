@@ -133,7 +133,7 @@ func (h demoRfHud6) sprite(c *canvas, asset string, cx, cy float64, alpha float3
 	if iw <= 0 || ih <= 0 {
 		return false
 	}
-	w, hh := float32(float64(iw)*h.s), float32(float64(ih)*h.s)
+	w, hh := float32(float64(iw-2)*h.s), float32(float64(ih-2)*h.s)
 	rc := rect(h.x(cx)-w/2, h.y(cy)-hh/2, w, hh)
 	if alpha < 0.999 {
 		c.r.DrawImageOpacity(asset, rc, alpha)
@@ -152,7 +152,7 @@ func (h demoRfHud6) fillLeft(c *canvas, asset string, left, width, cy, artW floa
 	if iw <= 0 || ih <= 0 {
 		return false
 	}
-	w, hh := float32(float64(iw)*h.s), float32(float64(ih)*h.s)
+	w, hh := float32(float64(iw-2)*h.s), float32(float64(ih-2)*h.s)
 	cx := left + artW/2
 	x0 := h.x(left - 1)
 	x1 := h.x(left + width)
@@ -188,7 +188,8 @@ func (h demoRfHud6) digitsCentered(c *canvas, value uint64, maxDigits int, prefi
 }
 
 // drawDemoRfHud6Side 画一侧的 6 代官方 HUD（sideIdx 0=本地 YOU / 1=2P 对手 RIVAL）。
-func (a *App) drawDemoRfHud6Side(c *canvas, h demoRfHud6, st demoHudStats, k int, col string, combo int, rival bool) {
+// v3.50：数值改用 6 代原版规则（demoRFStats：6/4/2/1 计分、充能 0..500、达成率十分位、CLEAR GAUGE 曲线）。
+func (a *App) drawDemoRfHud6Side(c *canvas, h demoRfHud6, rs demoRFStats, k int, col string, rival bool) {
 	hudX := 384.0
 	scoreY, scoreLabelY := 624.0, 582.0
 	comboY, comboLabelY := 737.0, 807.0
@@ -200,25 +201,40 @@ func (a *App) drawDemoRfHud6Side(c *canvas, h demoRfHud6, st demoHudStats, k int
 		jrY = 354.0
 		gaugeY = demoRFOppJudgeY + 156.0
 	}
+	unbroken := rs.Judges[k][4] == 0
 
 	// ── 分数：score_as_small_{red,blue} 46×58（步进 44，最多 4 位）+ score_you/rival 标签 ──
 	scoreLabel := "rf/score_you_" + col
-	comboLabel := "rf/combo_big_yellow"
 	if rival {
 		scoreLabel = "rf/score_rival_" + col
-		comboLabel = "rf/combo_small_white"
 	}
 	h.sprite(c, scoreLabel, hudX, scoreLabelY, 1)
-	h.digitsCentered(c, st.Score[k], 4, "rf/score_as_small_"+col+"_", hudX, scoreY, 44, 1)
+	h.digitsCentered(c, uint64(rs.Score[k]), 4, "rf/score_as_small_"+col+"_", hudX, scoreY, 44, 1)
 
-	// ── 连击：本地 combo_big_as_yellow（86×108 步进 84）/ 对手 combo_small_as_white（28×36 步进 28）──
-	if combo > 0 {
-		if rival {
-			h.sprite(c, comboLabel, hudX, comboLabelY, 1)
-			h.digitsCentered(c, uint64(combo), 4, "rf/combo_small_as_white_", hudX, comboY, 28, 1)
-		} else {
-			h.sprite(c, comboLabel, hudX, comboLabelY, 1)
-			h.digitsCentered(c, uint64(combo), 4, "rf/combo_big_as_yellow_", hudX, comboY, 84, 1)
+	// ── 连击：本地 combo_big_as_{yellow,white}（86×108 步进 84）/ 对手 combo_small_as_*（28×36 步进 28）
+	// 未断连（无 MISS）→ 黄；断连 → 白（官方 score.rs：yellow = unbroken，white = broken）──
+	combo := rs.Combo[k]
+	if rival {
+		label := "rf/combo_small_white"
+		prefix := "rf/combo_small_as_white_"
+		if unbroken {
+			label = "rf/combo_small_yellow"
+			prefix = "rf/combo_small_as_yellow_"
+		}
+		h.sprite(c, label, hudX, comboLabelY, 1)
+		if combo > 0 {
+			h.digitsCentered(c, uint64(combo), 4, prefix, hudX, comboY, 28, 1)
+		}
+	} else {
+		label := "rf/combo_big_white"
+		prefix := "rf/combo_big_as_white_"
+		if unbroken {
+			label = "rf/combo_big_yellow"
+			prefix = "rf/combo_big_as_yellow_"
+		}
+		h.sprite(c, label, hudX, comboLabelY, 1)
+		if combo > 0 {
+			h.digitsCentered(c, uint64(combo), 4, prefix, hudX, comboY, 84, 1)
 		}
 	}
 
@@ -229,23 +245,22 @@ func (a *App) drawDemoRfHud6Side(c *canvas, h demoRfHud6, st demoHudStats, k int
 		h.sprite(c, "rf/cl_gauge_base_rival", hudX, gaugeY, 1)
 	}
 
-	// JR 反射槽：5 段 98×16，中心 x=184+100i（每段 10000 点 = 1 条）
+	// JustReflec 充能槽：5 段 98×16，中心 x=184+100i，每段 100 点（官方 gauge 0..500）
+	jrAsset := "rf/jr_gauge_tubu_red"
+	if col == "blue" {
+		jrAsset = "rf/jr_gauge_tubu_blue"
+	}
 	for i := 0; i < 5; i++ {
 		segX := hudX - 200.0 + 100.0*float64(i)
-		segFrac := demoClamp01(float64(st.JR[k]-10000*i) / 10000.0)
-		// 深色底槽
+		segFrac := demoClamp01(float64(rs.Charge[k]-100*i) / 100.0)
 		c.r.FillRect(rect(h.x(segX-49), h.y(jrY-8), float32(98*h.s), float32(16*h.s)), rgba(30, 26, 38, 0.62))
 		if segFrac > 0 {
-			asset := "rf/jr_gauge_tubu_red"
-			if col == "blue" {
-				asset = "rf/jr_gauge_tubu_blue"
-			}
-			h.fillLeft(c, asset, segX-49, 98*segFrac, jrY, 98, 0.85)
+			h.fillLeft(c, jrAsset, segX-49, 98*segFrac, jrY, 98, 0.85)
 		}
 	}
 
-	// 进度条：cl_gauge_line 502×20 居中 (384,973)，填充自 x=134 起 420×20（官方 0.75 透明度）
-	frac := demoClamp01(st.Gauge[k] / 100.0)
+	// CLEAR GAUGE 进度条：cl_gauge_line 502×20 居中 (384,973)，填充自 x=134 起 420×20（0..10000 映射 0..420px）
+	frac := demoClamp01(float64(rs.ClearBP[k]) / 10000.0)
 	h.sprite(c, "rf/cl_gauge_line", hudX, 973, 0.92)
 	if frac > 0 {
 		h.fillLeft(c, "rf/cl_gauge", 134, 420*frac, 973, 420, 0.78)
@@ -256,7 +271,7 @@ func (a *App) drawDemoRfHud6Side(c *canvas, h demoRfHud6, st demoHudStats, k int
 		labelNames := [5]string{"just", "great", "good", "keep", "miss"}
 		labelX := [5]float64{566, 464, 364, 263, 164}
 		rightX := [5]float64{618, 518, 418, 317, 217}
-		vals := [5]int{st.Judges[k][demoJudgeJust], st.Judges[k][demoJudgeGreat], st.Judges[k][demoJudgeGood], st.Keep[k], st.Judges[k][demoJudgeMiss]}
+		vals := rs.Judges[k]
 		for i := 0; i < 5; i++ {
 			alpha := float32(1)
 			if vals[i] == 0 {
@@ -270,20 +285,16 @@ func (a *App) drawDemoRfHud6Side(c *canvas, h demoRfHud6, st demoHudStats, k int
 			}
 		}
 
-		// 达成率：整数三位（百位仅在 ≥100 时显示）+ 小数一位 + %
-		rate := int(math.Floor(st.Gauge[k]*10 + 1e-6))
+		// 达成率：整数三位（百位仅在 ≥100 时显示）+ 小数一位 + %（官方 achievement_tenths = floor(达成率×1000)）
+		rate := rs.RateTenths[k]
 		if rate < 0 {
 			rate = 0
 		} else if rate > 1000 {
 			rate = 1000
 		}
-		// 小数位（ars 贴图）
 		h.sprite(c, "rf/cl_gauge_ars_as_white_"+pad2(rate%10), 611, 975, 1)
 		rate /= 10
-		// 个位 / 十位 / 百位（ar 贴图）
-		for i, ax := range [3]struct {
-			x, y float64
-		}{{595, 973}, {583, 973}, {573, 973}} {
+		for i, ax := range [3]struct{ x, y float64 }{{595, 973}, {583, 973}, {573, 973}} {
 			if i > 1 && rate == 0 {
 				break
 			}
@@ -305,17 +316,22 @@ func (a *App) drawDemoRfOfficialHud6(c *canvas, L demoLayout) {
 		return
 	}
 	h := demoRfHud6{ox: float64(v.boxL), oy: float64(v.boxT), s: float64(v.rfUnit())}
-	st := demoHudStatsAt(d.hits, d.hitIdx, d.two, d.diff)
+	rs := demoRFStatsAt(d.hits, d.hitIdx, d.two, d.diff, demoRFBaseObjects(d))
+	// v3.50：HARD 难度使用官方 HARD/HP HUD（hard.rs）：HP 条 + JR 面板 + HP 数字 + 连击 + 判定行。
+	if L.hard {
+		a.drawDemoRfHardHud6(c, h, L, rs)
+		return
+	}
 	localCol := "red"
 	if !d.hasRed && d.hasBlue {
 		localCol = "blue"
 	}
-	a.drawDemoRfHud6Side(c, h, st, 0, localCol, d.combo, false)
+	a.drawDemoRfHud6Side(c, h, rs, 0, localCol, false)
 	if d.two {
 		rivalCol := "blue"
 		if localCol == "blue" {
 			rivalCol = "red"
 		}
-		a.drawDemoRfHud6Side(c, h, st, 1, rivalCol, d.combo, true)
+		a.drawDemoRfHud6Side(c, h, rs, 1, rivalCol, true)
 	}
 }

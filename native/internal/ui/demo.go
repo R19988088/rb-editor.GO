@@ -3332,7 +3332,6 @@ func (a *App) drawDemoCourt(c *canvas, L demoLayout, side chart.Side, withBg boo
 	}
 	box := render.Rect{L: v.boxL, T: v.boxT, R: v.boxR, B: v.boxB}
 	refSkin := a.demo != nil && a.demo.skin == demoSkinReflesia
-	unitPx := float32(v.unit) // v3.49：6 代场地 unit=boxW/768；经典场地 unit=boxW/640
 	// 场地的轨位/上排落点几何：悠久（6 代）用官方 96..672 / 128·384·640 / 871，经典沿用 5 代 .so 表。
 	mainX, topX, topY := demoMainX, demoTopX, demoYEndTop
 	if L.courtR.reflesia {
@@ -3443,30 +3442,8 @@ func (a *App) drawDemoCourt(c *canvas, L demoLayout, side chart.Side, withBg boo
 	// 4,636–204,836 + 三角/横条 teamRect + 绿光晕 208,636–408,836）。
 	// 朝向固定不随时间旋转（用户要求「绿球的圈不要旋转」）；只有 2P 镜像场随整块场地 180° 对调。
 	if refSkin && c.r != nil && c.r.HasImage("rf/line_top_red_mark_you") {
-		// v3.32：悠久官方 TOP 目标圈 = gmparts line_top_{red,blue}_mark_you（绿圆盘+品红倒三角，76×76）
-		// + line_top_{red,blue}（红白横线，76×14）同中心叠合，对应官方截图 1 底部三个绿圈。
-		mark, bar := "rf/line_top_red_mark_you", "rf/line_top_red"
-		if side == chart.SideBlue {
-			mark, bar = "rf/line_top_blue_mark_you", "rf/line_top_blue"
-		}
-		if !c.r.HasImage(mark) {
-			mark = "rf/line_top_red_mark_you"
-		}
-		if !c.r.HasImage(bar) {
-			bar = "rf/line_top_red"
-		}
-		sz := unitPx * 76
-		bh := unitPx * 14
-		deg := demoRotateDeg(v)
-		c.r.SetAdditive(true)
-		for _, ti := range topIdxs {
-			px, py := v.pt(topX[ti], topY)
-			c.pushRotate(px, py, deg)
-			c.r.DrawImage(mark, rect(-sz/2, -sz/2, sz, sz))
-			c.r.DrawImage(bar, rect(-sz/2, -bh/2, sz, bh))
-			c.resetTransform()
-		}
-		c.r.SetAdditive(false)
+		// v3.50：悠久官方 TOP 目标圈（rings.rs 四层：横条/ mark / 旋转 line_top_eff / 外圈描边 + 拍点律动）。
+		a.drawDemoRFRings6(c, L, side, topIdxs)
 	} else {
 		pocket := "parts/pocket_red"
 		if side == chart.SideBlue {
@@ -3593,33 +3570,57 @@ func (a *App) drawDemoJudgmentLines(c *canvas, L demoLayout) {
 	}
 	c.r.PushClip(render.Rect{L: v.boxL, T: v.boxT, R: v.boxR, B: v.boxB})
 	if a.demo != nil && a.demo.isReflesia() && c.r.HasImage("rf/line_normal_red") {
-		// v3.32：悠久官方判定线 = gmparts line_normal_{red,blue}(800×14 红线/蓝线) +
-		// line_normal_{red,blue}_bg(800×74 发光底带)，加法混合，水平铺满场地（截图 1 底部双粉 glow）。
+		// v3.50：悠久官方判定线（background.rs draw_judge_line）：
+		//   - 底带 line_normal_{red,blue}_bg(800×74) 加法混合，alpha = judge_line_glow_percent/100（0.30..1.00，拍点律动，
+		//     由「下一帧」节拍包络预测）；
+		//   - 前线 line_normal_{red,blue}(800×14) 普通混合 alpha = 1；
+		//   - 每侧只画自己的判定线（本地 1P 红：下 1098；2P 翻转蓝：上 204）。
+		d := a.demo
 		unit := v.rfUnit() // v3.49：6 代官方 800×74/800×14 原生像素按 768 宽口径
 		fw := unit * 800
 		bgH := unit * 74
 		lnH := unit * 14
-		cx, cy := (v.boxL+v.boxR)/2, (v.boxT+v.boxB)/2
-		deg := float32(0)
-		if v.flipped {
-			deg = 180
-		}
-		c.r.SetAdditive(true)
-		drawTex := func(jy float32, bgAsset, lnAsset string) {
+		glowA := float32(demoRFGlowPercent(d.bpms, d.now))
+		drawSide := func(sd chart.Side) {
+			vv := L.view(sd)
+			if !vv.valid() {
+				return
+			}
+			col := "red"
+			if sd == chart.SideBlue {
+				col = "blue"
+			}
+			bgAsset, lnAsset := "rf/line_normal_"+col+"_bg", "rf/line_normal_"+col
 			if !c.r.HasImage(lnAsset) {
 				return
 			}
-			c.pushRotate(cx, jy, deg)
-			_ = cy
-			if c.r.HasImage(bgAsset) {
-				c.r.DrawImage(bgAsset, rect(-fw/2, -bgH/2, fw, bgH))
+			cx, jy := (vv.boxL+vv.boxR)/2, vv.lineY(1)
+			deg := float32(0)
+			if vv.flipped {
+				deg = 180
 			}
+			if c.r.HasImage(bgAsset) {
+				c.r.SetAdditive(true)
+				c.pushRotate(cx, jy, deg)
+				c.r.DrawImageOpacity(bgAsset, rect(-fw/2, -bgH/2, fw, bgH), glowA)
+				c.resetTransform()
+				c.r.SetAdditive(false)
+			}
+			c.pushRotate(cx, jy, deg)
 			c.r.DrawImage(lnAsset, rect(-fw/2, -lnH/2, fw, lnH))
 			c.resetTransform()
 		}
-		drawTex(v.lineY(0), "rf/line_normal_blue_bg", "rf/line_normal_blue")
-		drawTex(v.lineY(1), "rf/line_normal_red_bg", "rf/line_normal_red")
-		c.r.SetAdditive(false)
+		if d.two {
+			drawSide(chart.SideBlue)
+			drawSide(chart.SideRed)
+		} else {
+			if d.hasBlue {
+				drawSide(chart.SideBlue)
+			}
+			if d.hasRed {
+				drawSide(chart.SideRed)
+			}
+		}
 		c.r.PopClip()
 		return
 	}
