@@ -76,18 +76,25 @@ func SetBpmTimeAt(events []BpmEvent, index int, time float64) []BpmEvent {
 }
 
 // BpmEventsFromChart 把谱面头里的 BPM + 事件表转成编辑器的 BPM 事件。
+// 时间 0 的 BPM 事件与谱面头并存时以事件为准（v20 语料 Vairocana.rb：头 BPM=290，t=0 事件 BPM=145，
+// 直到 28138ms 才切回 290；旧实现直接丢掉 t=0 事件导致开头 28 秒 BPM 变成 290）。
 func BpmEventsFromChart(header float64, bpms []BpmEvent) []BpmEvent {
-	list := make([]BpmEvent, 0, len(bpms))
-	for _, b := range bpms {
-		if b.Time > 0 && b.Bpm > 0 {
-			list = append(list, b)
-		}
-	}
-	sort.SliceStable(list, func(a, b int) bool { return list[a].Time < list[b].Time })
 	h := 150.0
 	if header > 0 {
 		h = header
 	}
+	list := make([]BpmEvent, 0, len(bpms))
+	for _, b := range bpms {
+		if b.Bpm <= 0 {
+			continue
+		}
+		if b.Time <= 0 {
+			h = b.Bpm
+			continue
+		}
+		list = append(list, b)
+	}
+	sort.SliceStable(list, func(a, b int) bool { return list[a].Time < list[b].Time })
 	if len(list) > 0 && list[0].Time > 0 && list[0].Bpm == h {
 		return list
 	}

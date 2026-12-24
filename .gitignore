@@ -29,3 +29,13 @@
 # 临时文件
 *.tmp
 /.tmp/
+
+# 编译临时目录（本机 C 盘已满，Go 的 GOTMPDIR 指到 E:\000 app\RB_editer\buildtmp）
+/buildtmp/
+
+# 本地参考资料/源码检出（体积大，不随本仓库提交）
+/RecollectBeat/
+/素材/RBDX_2.1.0/
+/素材/RecollectBeat在线模式/
+/native/androguard.db
+/native/rf_extract.ifs

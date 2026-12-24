@@ -32,6 +32,10 @@ type RbNote struct {
 	VoFlag           int
 	Flags            int
 	Chain            *RbChain
+	// BeatPhase 仅 v20 使用：音符 body+16 字节，命中时刻在拍内的相位（1/48 拍量化，0..47）。
+	// 2026-12-21 全量核对悠久还原 613 包 / 1839 张 v20：BPM 恒定的 4590 颗音符 100% 等于
+	// round(frac(hit×bpm/60000)×48)%48；属于由时间+BPM 派生的冗余字段，解析保留以便原样回写。
+	BeatPhase int
 }
 
 // RbBpm 是 RBFF 里的 BPM 事件。
@@ -49,20 +53,30 @@ type RbSlide struct {
 	Fly    int
 }
 
+// RbSwitchCP 是 RBFF v20 Switch SOP 检查点（_vlg_rf_parse 0x9d74–0xa110）。
+type RbSwitchCP struct {
+	Parent int // 所属 Switch 音符 number
+	Seq    int // 该音符内的检查点序号
+	Time   int // 绝对命中时间（i32[+4] + i32[+8]）
+	Route  int // 低 2 位路线码 0..3（i32[+0xc]）
+}
+
 // RbChart 是解析后的 RBFF 谱面。
 type RbChart struct {
-	Version int
-	Bpm     float64
-	EndTime int
-	Notes   []RbNote
-	Bpms    []RbBpm
-	Slides  []RbSlide
+	Version  int
+	Bpm      float64
+	EndTime  int
+	Notes    []RbNote
+	Bpms     []RbBpm
+	Slides   []RbSlide
+	SwitchCP []RbSwitchCP // v20 专属
 }
 
 // ParseRbff 解析 RBFF 二进制。
 //
 // 版本 6/7 是初代（RB 1.x）的旧布局：32 字节头 + 每条 40 字节的定长音符记录，
-// 没有显式的轨道与长按长度，交给 parseRbffLegacy 处理；版本 8 以上走现行布局。
+// 没有显式的轨道与长按长度，交给 parseRbffLegacy 处理；版本 8 以上走现行布局；
+// 版本 20（ReflecBeat 2.1 / IPA libvalanga）有独立字段布局，走 parseRbffV20。
 func ParseRbff(buf []byte) (*RbChart, error) {
 	if len(buf) < 8 || string(buf[0:4]) != "RBFF" {
 		return nil, errors.New("不是 RBFF 谱面")
@@ -71,6 +85,9 @@ func ParseRbff(buf []byte) (*RbChart, error) {
 	version := int(le.Uint32(buf[4:]))
 	if version >= 6 && version <= 7 {
 		return parseRbffLegacy(buf)
+	}
+	if version == 20 {
+		return parseRbffV20(buf)
 	}
 	if len(buf) < 44 {
 		return nil, errors.New("RBFF 截断")
@@ -113,7 +130,7 @@ func ParseRbff(buf []byte) (*RbChart, error) {
 		position := int(le.Uint16(buf[off+2:]))
 		voFlag := int(le.Uint16(buf[off+4:]))
 		off += 8
-		flags := int(buf[off])
+		flags := int(le.Uint32(buf[off:]))
 		off += 4
 		off += 1
 		off += 7

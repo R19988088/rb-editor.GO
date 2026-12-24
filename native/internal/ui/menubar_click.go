@@ -75,6 +75,8 @@ type menuBarGeom struct {
 	tabContainer      uiRect
 	tabs              []uiRect
 	tabLabels         []string
+	skinContainer     uiRect
+	skinBtns          [2]uiRect
 	panels            []menuPanelGeom
 }
 
@@ -146,6 +148,34 @@ func (a *App) menuBarGeom(c *canvas) menuBarGeom {
 		g.tabs = append(g.tabs, uiRect{L: tx, T: ty, R: tx + tabW[i], B: ty + tabH})
 		tx += tabW[i] + 2
 	}
+
+	// v3.29：编辑器皮肤切换（经典 / 悠久），紧挨难度页签左侧，同高胶囊容器。
+	const skinPadX float32 = 11
+	skinLabels := [2]string{"经典", "悠久"}
+	skinStyle := c.textStyle(11.5, 400, render.Hex(0x8b9bb2))
+	skinW := [2]float32{}
+	skinTotal := float32(0)
+	for i, lb := range skinLabels {
+		skinW[i] = skinPadX + c.measure(lb, skinStyle) + skinPadX
+		skinTotal += skinW[i]
+		if i > 0 {
+			skinTotal += 2
+		}
+	}
+	sContW := skinTotal + 6 + 2*c.bw
+	sContX := contX - 12 - sContW
+	if minX := g.github.R + 20; sContX < minX {
+		sContX = minX
+	}
+	sContY := contY
+	sContH := contH
+	g.skinContainer = uiRect{L: sContX, T: sContY, R: sContX + sContW, B: sContY + sContH}
+	sx := sContX + c.bw + 3
+	sy := sContY + c.bw + 3
+	for i := range skinLabels {
+		g.skinBtns[i] = uiRect{L: sx, T: sy, R: sx + skinW[i], B: sy + tabH}
+		sx += skinW[i] + 2
+	}
 	return g
 }
 
@@ -168,6 +198,7 @@ func (a *App) updateMenuHover(x, y float32) {
 	a.menuHoverItm = -1
 	a.githubHover = false
 	a.diffHover = -1
+	a.editorSkinHoverBtn = 0
 
 	if a.menuOpen >= 0 && a.menuOpen < len(g.panels) && g.panels[a.menuOpen].rect.contains(x, y) {
 		a.menuHoverItm = g.itemIndex(a.menuOpen, x, y)
@@ -180,6 +211,11 @@ func (a *App) updateMenuHover(x, y float32) {
 		}
 		if g.github.contains(x, y) {
 			a.githubHover = true
+		}
+		for i, r := range g.skinBtns {
+			if r.contains(x, y) {
+				a.editorSkinHoverBtn = i + 1
+			}
 		}
 		for i, r := range g.tabs {
 			if r.contains(x, y) {
@@ -228,6 +264,14 @@ func (a *App) menuMouseDown(x, y float32) bool {
 			a.openGithub()
 			return true
 		}
+		for i, r := range g.skinBtns {
+			if r.contains(x, y) {
+				a.menuOpen = -1
+				a.menuHoverItm = -1
+				a.setEditorSkin(demoSkinOrder[i])
+				return true
+			}
+		}
 		for i, r := range g.tabs {
 			if r.contains(x, y) {
 				a.menuOpen = -1
@@ -248,6 +292,15 @@ func (a *App) menuMouseDown(x, y float32) bool {
 		a.menuHoverItm = -1
 	}
 	return false
+}
+
+// setEditorSkin 切换编辑器画布皮肤（v3.29 顶栏经典/悠久）。演示模式打开时同步演示皮肤。
+func (a *App) setEditorSkin(sk demoSkin) {
+	if a.demo != nil && a.demo.active {
+		a.setDemoSkin(sk)
+		return
+	}
+	a.editorSkin = sk
 }
 
 // switchDifficulty 先保存当前难度谱面，再载入目标难度（与上游 App.tsx 一致）。

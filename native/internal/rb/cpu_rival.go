@@ -7,7 +7,7 @@ package rb
 //       stateA（seed + γ）用于逐音符判定 nextJudgment；
 //       stateB（seed ^ γ）用于 JustReflec 触发 rollJustReflec 与方向 nextBool。
 //   - 每条 CPU 音符的判定在谱面装载时一次性生成：P(JUST)=s²、P(GREAT)=s−s²、
-//     P(GOOD)=s−s²、P(MISS)=(1−s)²。
+//     P(GOOD)=s(1−s)（即 2s−s² 阈值）、P(MISS)=(1−s)²。
 //   - CPU 不会读谱面几何或自己的拨片位置来瞄准/判定；没有反应延迟、没有早晚偏移，
 //     命中音符时时间误差固定为 0，MISS 固定排在音符基准时间 +153001µs（刚好越过
 //     ±102ms 漏键窗口）由判定时间线按 MISS 结算。

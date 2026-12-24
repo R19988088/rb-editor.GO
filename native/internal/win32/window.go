@@ -64,6 +64,7 @@ type Window struct {
 var (
 	activeWindow *Window
 	classReg     bool
+	classThread  uintptr
 	className    = "RBEditorNative"
 	closeNotice  = syscall.NewCallback(wndProc)
 )
@@ -90,7 +91,10 @@ func NewWindow(cfg Config) (*Window, error) {
 	w := &Window{cfg: cfg, handlers: cfg.Handlers, dpi: SystemDPI()}
 	activeWindow = w
 
-	if !classReg {
+	curThread, _, _ := procGetCurrentThreadID.Call()
+	// 窗口类与注册它的线程绑定：测试里每个用例 LockOSThread 到新线程，旧线程退出后类随之失效，
+	// 因此除了“是否注册过”还要核对当前线程，换线程时重新注册。
+	if !classReg || classThread != curThread {
 		var hIcon uintptr
 		if cfg.IconResourceID != 0 && procLoadIconW.Find() == nil {
 			hIcon, _, _ = procLoadIconW.Call(hInst, uintptr(cfg.IconResourceID))
@@ -112,9 +116,13 @@ func NewWindow(cfg Config) (*Window, error) {
 		wc.CbSize = uint32(unsafe.Sizeof(wc))
 		r, _, err := procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
 		if r == 0 {
-			return nil, fmt.Errorf("RegisterClassExW 失败: %v", err)
+			const errClassAlreadyExists syscall.Errno = 1410
+			if e, ok := err.(syscall.Errno); !ok || e != errClassAlreadyExists {
+				return nil, fmt.Errorf("RegisterClassExW 失败: %v", err)
+			}
 		}
 		classReg = true
+		classThread = curThread
 	}
 
 	scale := float64(w.dpi) / 96.0

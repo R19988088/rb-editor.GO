@@ -72,25 +72,32 @@ func TestDemoHudStatsTwoPlayerSplitAndBonus(t *testing.T) {
 	}
 }
 
+// TestDemoHudStatsJRGaugeConsumeAndMax：v3.22 用户口径「能量槽大于 1（≥2 条）才能发射，一次消耗 1 条」，
+// 触发后至少剩 1 条（HUD 不会显示 0 格）。
+// Basic 500/击：前 40 击 = 20000（2 条）；第 41 击为带反弹子球的 JustReflec：
+// 先充 500 → 20500，满足 >1 条发射扣 10000 => 10500（1 条）。
 func TestDemoHudStatsJRGaugeConsumeAndMax(t *testing.T) {
-	// Basic 500/击：前 20 击 = 10000（1 格）；第 21 击为 JustReflec，先扣 1 格再充 500 => 500。
-	hits := make([]demoHitEv, 0, 25)
-	for i := 0; i < 25; i++ {
-		hits = append(hits, demoHitEv{t: float64(i), side: chart.SideRed, jreflec: i == 20})
+	hits := make([]demoHitEv, 0, 45)
+	for i := 0; i < 45; i++ {
+		h := demoHitEv{t: float64(i), side: chart.SideRed, jreflec: i == 40}
+		if i == 40 {
+			h.jrBalls = []demoJrBallSpec{{dur: 2.4, targetX: 0.5}}
+		}
+		hits = append(hits, h)
 	}
-	st := demoHudStatsAt(hits, 21, false, "Basic")
-	if st.JR[0] != 500 || st.JRStock[0] != 0 {
-		t.Fatalf("consume JR=%d stock=%d want 500/0", st.JR[0], st.JRStock[0])
+	st := demoHudStatsAt(hits, 41, false, "Basic")
+	if st.JR[0] != 10500 || st.JRStock[0] != 1 {
+		t.Fatalf("consume JR=%d stock=%d want 10500/1", st.JR[0], st.JRStock[0])
 	}
-	// 只重放到第 21 击：63 分，还没打完不加全连；重放全部 25 击才 +50。
-	if st.Score[0] != 21*3 {
+	// 只重放到第 41 击：41*3 分，还没打完不加全连；重放全部 45 击才 +50。
+	if st.Score[0] != 41*3 {
 		t.Fatalf("score=%d", st.Score[0])
 	}
 	stAll := demoHudStatsAt(hits, len(hits), false, "Basic")
-	if stAll.Score[0] != 25*3+50 {
+	if stAll.Score[0] != 45*3+50 {
 		t.Fatalf("all-hit score=%d", stAll.Score[0])
 	}
-	if stAll.JR[0] != 2500 {
+	if stAll.JR[0] != 12500 {
 		t.Fatalf("all-hit JR=%d", stAll.JR[0])
 	}
 	// Hard 达到 50000 上限需要 167 击；用 200 击验证夹紧与 MAX 槽。

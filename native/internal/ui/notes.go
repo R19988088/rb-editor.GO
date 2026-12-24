@@ -3,6 +3,7 @@ package ui
 import (
 	"math"
 	"strconv"
+	"strings"
 
 	"rbeditor/internal/chart"
 	"rbeditor/internal/rb"
@@ -48,10 +49,18 @@ func (a *App) pxPerMs() float64 {
 func (c *canvas) pushRotate(ax, ay, deg float32) {
 	rad := float64(deg) * math.Pi / 180
 	cs, sn := float32(math.Cos(rad)), float32(math.Sin(rad))
-	c.r.SetTransform(cs, sn, -sn, cs, ax, ay)
+	// v3.26：叠加震屏全局偏移（默认 0,0 时与原行为完全一致）。
+	c.r.SetTransform(cs, sn, -sn, cs, ax+c.ox, ay+c.oy)
 }
 
-func (c *canvas) resetTransform() { c.r.ResetTransform() }
+func (c *canvas) resetTransform() { c.r.SetTransform(1, 0, 0, 1, c.ox, c.oy) }
+
+// setOriginOffset 设置震屏全局平移偏移（CSS 像素）并立即作用到当前变换。
+// 必须与 resetTransform 的恢复语义配合：震屏区域内 resetTransform 回到该偏移而非单位阵。
+func (c *canvas) setOriginOffset(dx, dy float32) {
+	c.ox, c.oy = dx, dy
+	c.resetTransform()
+}
 
 func (a *App) newNoteView(g stageGeom) *noteView {
 	now := a.State.Now
@@ -182,6 +191,29 @@ func (a *App) drawChainLinks(c *canvas, v *noteView) {
 
 // ── 音符 ────────────────────────────────────────────────────────────────
 
+// editorRefSkin 返回编辑器当前是否为悠久（6 代）皮肤。
+func (a *App) editorRefSkin() bool { return a.editorSkin == demoSkinReflesia }
+
+// editorRFNoteAsset 返回编辑器悠久皮肤下的音符贴图（6 代官方素材，36px 基准）：
+// 普通→obj_normal_*；上排→obj_top_*；金/JustReflec→obj_gold_*；目标落点→top_assist_line。
+func editorRFNoteAsset(n *chart.MNote, isTarget bool) (name string, size float32) {
+	col := "red"
+	if n.Side == chart.SideBlue {
+		col = "blue"
+	}
+	if isTarget && !n.IsTop() {
+		return "rf/top_assist_line", 34
+	}
+	if n.IsTop() {
+		// 上排音符：6 代 obj_top 贴图本身含三圆圈/箭头结构
+		return "rf/obj_top_" + col, 36
+	}
+	if n.IsJustReflec() {
+		return "rf/obj_gold_" + col, 36
+	}
+	return "rf/obj_normal_" + col, 36
+}
+
 func noteAsset(n *chart.MNote, isTarget bool) (name string, size float32) {
 	blue := n.Side == chart.SideBlue
 	if n.IsTop() {
@@ -275,22 +307,39 @@ func (a *App) drawSpeedLabel(c *canvas, text string, cx, cy float32) {
 func (a *App) drawNoteGlyph(c *canvas, v *noteView, n *chart.MNote, cx, cy float32, size float32) {
 	isTarget := !n.IsTop() && v.targets[n.ID]
 	asset, sz := noteAsset(n, isTarget)
+	if a.editorRefSkin() {
+		asset, sz = editorRFNoteAsset(n, isTarget)
+	}
 	if size > 0 {
 		sz = size
 	}
 	if v.selected[n.ID] {
 		half := sz / 2
-		if n.IsTop() {
+		if n.IsTop() && !a.editorRefSkin() {
 			half = 17
 		}
 		c.drawSelectionOutline(cx-half-3, cy-half-3, cx+half+3, cy+half+3)
 	}
 	c.r.DrawImage(asset, rect(cx-sz/2, cy-sz/2, sz, sz))
 	if n.IsSim() {
-		c.drawSimRing(cx, cy, 62) // inset -13 → 36 + 26
+		if a.editorRefSkin() && c.r.HasImage("rf/eff_douji_normal") {
+			// 6 代同押金环：官方 eff_douji_normal（102×102u，按音符直径 72 换算 → 62px 基准）。
+			d := sz * float32(102.0/72.0)
+			c.r.SetAdditive(true)
+			c.r.DrawImageOpacity("rf/eff_douji_normal", rect(cx-d/2, cy-d/2, d, d), 0.92)
+			c.r.SetAdditive(false)
+		} else {
+			c.drawSimRing(cx, cy, 62) // inset -13 → 36 + 26
+		}
 	}
 	if v.showRandom && n.IsRandom() {
-		c.drawRandomRing(cx, cy, 22) // 46px 盒 → 半径 23，边框中心 22
+		if a.editorRefSkin() && c.r.HasImage("rf/eff_loop_32") {
+			c.r.SetAdditive(true)
+			c.r.DrawImageOpacity("rf/eff_loop_32", rect(cx-24, cy-24, 48, 48), 0.9)
+			c.r.SetAdditive(false)
+		} else {
+			c.drawRandomRing(cx, cy, 22) // 46px 盒 → 半径 23，边框中心 22
+		}
 	}
 	if v.speed != nil {
 		a.drawSpeedLabel(c, v.speed[n.ID], cx, cy)
@@ -383,6 +432,153 @@ func (a *App) drawLongNote(c *canvas, v *noteView, n *chart.MNote) {
 	}
 }
 
+// drawEditorRFLongNote 在编辑器画布用 6 代官方素材绘制长按（悠久皮肤，v3.31 单打口径）：
+// 光带 long_body_*（加法）、头 obj_normal_*/obj_top_*（完整圆徽章，DLL 0x10155f10 mismatch 分支，
+// 加法 (3,3)）、尾帽 long_tail_* + long_tail_bg_*（加法 (3,3)）。
+func (a *App) drawEditorRFLongNote(c *canvas, v *noteView, n *chart.MNote) bool {
+	if c == nil || c.r == nil || !c.r.HasImage("rf/long_body_top") {
+		return false
+	}
+	col := "red"
+	if n.Side == chart.SideBlue {
+		col = "blue"
+	}
+	bodyAsset := "rf/long_body_" + col
+	// v3.32：与演示一致按 DLL mismatch 规则：红（匹配）→ long_head_* + bg；蓝（不匹配）→ obj_* 全圆徽章。
+	headAsset := "rf/long_head_" + col
+	headBgAsset := "rf/long_head_bg_" + col
+	tailAsset := "rf/long_tail_" + col
+	tailBgAsset := "rf/long_tail_bg_" + col
+	if n.Side == chart.SideBlue {
+		headAsset = "rf/obj_normal_blue"
+		headBgAsset = ""
+	}
+	if n.IsTop() {
+		bodyAsset = "rf/long_body_top"
+		tailAsset = "rf/long_tail_top"
+		tailBgAsset = "rf/long_tail_bg_top"
+		if n.Side == chart.SideBlue {
+			headAsset = "rf/obj_top_blue"
+			headBgAsset = ""
+		} else {
+			headAsset = "rf/long_head_top_red"
+			headBgAsset = "rf/long_head_bg_top"
+		}
+	}
+	cx := v.sxNote(n)
+	yHead := v.syTime(n.Time)
+	yTail := v.syTime(n.Time + n.GetLongTime())
+	if yTail > yHead {
+		yTail = yHead
+	}
+	const headSz float32 = 36
+	const bodyW float32 = 46 // 36 * 92/72：与 demo 的 demoRFLongWUX/demoRFNoteSizeUX 一致
+	if v.selected[n.ID] {
+		c.drawSelectionOutline(cx-bodyW/2-3, yTail-headSz/2-3, cx+bodyW/2+3, yHead+headSz/2+3)
+	}
+	if h := yHead - yTail; h > 1 && c.r.HasImage(bodyAsset) {
+		c.r.SetAdditive(true)
+		c.r.DrawImage(bodyAsset, rect(cx-bodyW/2, yTail, bodyW, h))
+		c.r.SetAdditive(false)
+	}
+	c.r.SetAdditive(true)
+	if c.r.HasImage(tailBgAsset) {
+		c.r.DrawImage(tailBgAsset, rect(cx-headSz/2, yTail-headSz/2, headSz, headSz))
+	}
+	if c.r.HasImage(tailAsset) {
+		c.r.DrawImage(tailAsset, rect(cx-headSz/2, yTail-headSz/2, headSz, headSz))
+	}
+	if headBgAsset != "" && c.r.HasImage(headBgAsset) {
+		c.r.DrawImage(headBgAsset, rect(cx-headSz/2, yHead-headSz/2, headSz, headSz))
+	}
+	if c.r.HasImage(headAsset) {
+		c.r.DrawImage(headAsset, rect(cx-headSz/2, yHead-headSz/2, headSz, headSz))
+	}
+	c.r.SetAdditive(false)
+	if n.IsSim() {
+		if c.r.HasImage("rf/eff_douji_normal") {
+			d := headSz * float32(102.0/72.0)
+			c.r.SetAdditive(true)
+			c.r.DrawImageOpacity("rf/eff_douji_normal", rect(cx-d/2, yHead-d/2, d, d), 0.92)
+			c.r.SetAdditive(false)
+		} else {
+			c.drawSimRing(cx, yHead, 54)
+		}
+	}
+	if v.showRandom && n.IsRandom() {
+		if c.r.HasImage("rf/eff_loop_32") {
+			c.r.SetAdditive(true)
+			c.r.DrawImageOpacity("rf/eff_loop_32", rect(cx-23, yHead-23, 46, 46), 0.9)
+			c.r.SetAdditive(false)
+		} else {
+			c.drawRandomRing(cx, yHead, 21)
+		}
+	}
+	if v.speed != nil {
+		a.drawSpeedLabel(c, v.speed[n.ID], cx, yHead+20)
+	}
+	return true
+}
+
+// drawEditorRFSlideNote 在编辑器画布用 6 代素材绘制 slide（悠久皮肤）：
+// 光带 = long_body_top（官方黄绿长按带，加法），节点 = obj_gold_*，头 = drawNoteGlyph，
+// 尾 = long_tail_top（按末段切线旋转）。
+func (a *App) drawEditorRFSlideNote(c *canvas, v *noteView, n *chart.MNote, nodes []chart.SlidePoint) bool {
+	if c == nil || c.r == nil || len(nodes) < 2 || !c.r.HasImage("rf/long_body_top") {
+		return false
+	}
+	col := "red"
+	if n.Side == chart.SideBlue {
+		col = "blue"
+	}
+	pts := make([]pt, len(nodes))
+	for i, p := range nodes {
+		pts[i] = pt{x: v.sxLane(n.Side, p.Lane, false), y: v.syTime(p.Time)}
+	}
+	const bodyW float32 = 32
+	// 1) 光带（逐段）
+	c.r.SetAdditive(true)
+	for i := 0; i+1 < len(pts); i++ {
+		ax, ay := pts[i].x, pts[i].y
+		bx, by := pts[i+1].x, pts[i+1].y
+		dx, dy := float64(bx-ax), float64(by-ay)
+		length := float32(math.Hypot(dx, dy))
+		if length < 1 {
+			continue
+		}
+		deg := float32(math.Atan2(-dx, dy) * 180 / math.Pi)
+		c.pushRotate((ax+bx)/2, (ay+by)/2, deg)
+		c.r.DrawImage("rf/long_body_top", rect(-bodyW/2, -length/2, bodyW, length))
+		c.resetTransform()
+	}
+	c.r.SetAdditive(false)
+	// 2) 节点圆盘（官方金盘）
+	if c.r.HasImage("rf/obj_gold_" + col) {
+		for i := 0; i+1 < len(pts); i++ {
+			c.r.DrawImage("rf/obj_gold_"+col, rect(pts[i].x-18, pts[i].y-18, 36, 36))
+		}
+	}
+	// 3) 头（按普通音符口径）
+	a.drawNoteGlyph(c, v, n, pts[0].x, pts[0].y, 0)
+	// 4) 尾帽：long_tail_top + long_tail_bg_top 沿末段切线摆放（加法混合，与 DLL 0x1015c560 一致）
+	if c.r.HasImage("rf/long_tail_bg_top") || c.r.HasImage("rf/long_tail_top") {
+		aLast, bLast := pts[len(pts)-2], pts[len(pts)-1]
+		dx, dy := bLast.x-aLast.x, bLast.y-aLast.y
+		bang := float32(math.Atan2(float64(dy), float64(dx)) * 180 / math.Pi)
+		c.r.SetAdditive(true)
+		c.pushRotate(bLast.x, bLast.y, bang+90)
+		if c.r.HasImage("rf/long_tail_bg_top") {
+			c.r.DrawImage("rf/long_tail_bg_top", rect(-18, -18, 36, 36))
+		}
+		if c.r.HasImage("rf/long_tail_top") {
+			c.r.DrawImage("rf/long_tail_top", rect(-18, -18, 36, 36))
+		}
+		c.resetTransform()
+		c.r.SetAdditive(false)
+	}
+	return true
+}
+
 // slideNodesFor 返回 slide 的节点（仅当有 >=2 个节点时，否则不按 slide 绘制）。
 func slideNodesFor(n *chart.MNote) []chart.SlidePoint {
 	if len(n.SlidePath) >= 2 {
@@ -432,6 +628,10 @@ func (c *canvas) drawSlideBeam(ax, ay, bx, by, alphaMul float32) {
 }
 
 func (a *App) drawSlideNote(c *canvas, v *noteView, n *chart.MNote, nodes []chart.SlidePoint) {
+	// v3.29：悠久皮肤使用 6 代素材绘制 slide；经典皮肤保持下方 5 代金色矢量光带/parts 贴图。
+	if a.editorRefSkin() && a.drawEditorRFSlideNote(c, v, n, nodes) {
+		return
+	}
 	// 节点坐标（屏幕绝对）
 	pts := make([]pt, len(nodes))
 	for i, p := range nodes {
@@ -494,6 +694,107 @@ func (a *App) drawSlideNote(c *canvas, v *noteView, n *chart.MNote, nodes []char
 	c.resetTransform()
 }
 
+// drawEditorBigBang 在编辑器画布用官方横条素材绘制 RBFF v20 BigBang（36px 基准高，大 180×36 / 小 120×36）。
+// 位置口径与演示模式一致：pos 0/6 为大胶囊且中心落在 180/640 处，1/3/5 为小胶囊居中于对应主轨。
+func (a *App) drawEditorBigBang(c *canvas, v *noteView, n *chart.MNote) {
+	cx, cy := v.sxNote(n), v.syTime(n.Time)
+	pos := int(math.Round(n.Lane))
+	big := pos == 0 || pos == 6
+	w := float32(120)
+	if big {
+		w = 180
+	}
+	const h float32 = 36
+	if big {
+		sideLeft := v.g.fieldL
+		if n.Side == chart.SideBlue {
+			sideLeft += v.g.fieldW / 2
+		}
+		sideW := v.g.fieldW / 2
+		if pos == 0 {
+			cx = sideLeft + sideW*(180.0/640.0)
+		} else {
+			cx = sideLeft + sideW*(1.0-180.0/640.0)
+		}
+	}
+	if v.selected[n.ID] {
+		c.drawSelectionOutline(cx-w/2-3, cy-h/2-3, cx+w/2+3, cy+h/2+3)
+	}
+	col := "red"
+	if n.Side == chart.SideBlue {
+		col = "blue"
+	}
+	name := "rf/obj_bigbang_small_" + col
+	if big {
+		name = "rf/obj_bigbang_big_" + col
+	}
+	if c.r.HasImage(name) {
+		c.r.DrawImage(name, rect(cx-w/2, cy-h/2, w, h))
+		return
+	}
+	r, g, b := demoRGB(n.Side, false)
+	c.roundBox(cx-w/2, cy-h/2, w, h, h/2, rgba(r, g, b, 0.86))
+	c.roundBoxBorder(cx-w/2, cy-h/2, w, h, h/2, render.Color{}, rgba(255, 255, 255, 0.75), 2.2)
+	c.text("REFLEC BEAT", render.Rect{L: cx - w/2, T: cy - h*0.42, R: cx + w/2, B: cy + h*0.42}, render.TextStyle{
+		Size: h * 0.30, Color: rgba(255, 255, 255, 0.94), Align: 1, VAlign: 1, Weight: 700,
+	})
+}
+
+// drawEditorSwitch 在编辑器画布绘制 RBFF v20 Switch：官方竖条机身（OFF 紫 / ON 黄）+ 圆钮头 +
+// 各检查点标记（金色小圆点，按 SwitchPath 时间落在竖条对应高度）。
+func (a *App) drawEditorSwitch(c *canvas, v *noteView, n *chart.MNote) {
+	cx, headY := v.sxNote(n), v.syTime(n.Time)
+	dur := n.GetLongTime()
+	tailY := v.syTime(n.Time + dur)
+	if tailY > headY {
+		tailY = headY
+	}
+	bodyH := headY - tailY
+	if v.selected[n.ID] {
+		c.drawSelectionOutline(cx-18-3, headY-18-3, cx+18+3, headY+18+3)
+	}
+	const headSz float32 = 36
+	// v3.27 6 代 swich_long_body_* 94×314（uv 92×312，内部黄/紫光条 74 宽）：画布宽按 92/72 放大到
+	// 可视光条与 36px 圆钮同宽；新素材为黑底不透明 RGB → 加法混合去掉黑底。
+	const bodyW float32 = headSz * 92.0 / 72.0
+	if bodyH > 1 {
+		body := "rf/swich_long_body_off"
+		if c.r.HasImage(body) {
+			c.r.SetAdditive(true)
+			c.r.DrawImage(body, rect(cx-bodyW/2, tailY, bodyW, bodyH))
+			c.r.SetAdditive(false)
+		} else {
+			c.roundBox(cx-bodyW/2, tailY, bodyW, bodyH, bodyW*0.35, rgba(158, 107, 245, 0.9))
+		}
+	}
+	// 检查点：从尾到头按时间排布，route 0..3 用不同色点标识
+	cpCols := [4]render.Color{
+		rgba(255, 219, 87, 0.95),
+		rgba(115, 217, 255, 0.95),
+		rgba(255, 133, 184, 0.95),
+		rgba(158, 255, 140, 0.95),
+	}
+	for _, cp := range n.SwitchPath {
+		py := v.syTime(cp.Time)
+		col := cpCols[0]
+		if cp.Route >= 0 && cp.Route < 4 {
+			col = cpCols[cp.Route]
+		}
+		c.circle(cx, py, 6, col)
+		c.circle(cx, py, 2.5, rgba(255, 255, 255, 0.9))
+	}
+	head := "rf/swich_off_00"
+	if c.r.HasImage(head) {
+		c.r.DrawImage(head, rect(cx-headSz/2, headY-headSz/2, headSz, headSz))
+		if c.r.HasImage("rf/swich_eff_off") {
+			c.r.DrawImage("rf/swich_eff_off", rect(cx-headSz/2, headY-headSz/2, headSz, headSz))
+		}
+	} else {
+		c.circle(cx, headY, headSz*0.46, rgba(158, 107, 245, 0.92))
+		c.circle(cx, headY, headSz*0.32, rgba(255, 255, 255, 0.25))
+	}
+}
+
 func (a *App) drawNotes(c *canvas, v *noteView) {
 	clip := c.snapRect(v.g.fieldL, v.g.bodyT, v.g.fieldW, v.g.bodyHState)
 	c.r.PushClip(clip)
@@ -504,7 +805,18 @@ func (a *App) drawNotes(c *canvas, v *noteView) {
 			if n.Side != side || !chart.NoteVisible(n, rng) {
 				continue
 			}
+			if n.Kind == chart.KindBigBang {
+				a.drawEditorBigBang(c, v, n)
+				continue
+			}
+			if n.Kind == chart.KindSwitch {
+				a.drawEditorSwitch(c, v, n)
+				continue
+			}
 			if n.Kind == chart.KindLong {
+				if a.editorRefSkin() && a.drawEditorRFLongNote(c, v, n) {
+					continue
+				}
 				a.drawLongNote(c, v, n)
 				continue
 			}
@@ -688,6 +1000,15 @@ func noteTipText(n *chart.MNote) string {
 	}
 	if n.Kind == chart.KindSlide {
 		s += " · slide"
+	}
+	if n.Kind == chart.KindBigBang {
+		s += " · BigBang（大胶囊）"
+		if int(math.Round(n.Lane)) != 0 && int(math.Round(n.Lane)) != 6 {
+			s = strings.TrimSuffix(s, "（大胶囊）") + "（小胶囊）"
+		}
+	}
+	if n.Kind == chart.KindSwitch {
+		s += " · Switch 检查点×" + strconv.Itoa(len(n.SwitchPath))
 	}
 	if n.IsTop() {
 		s += " · 上排"

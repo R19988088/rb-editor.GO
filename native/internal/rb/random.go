@@ -138,7 +138,19 @@ type chainInfo struct {
 }
 
 // AssignRandomLanes 给随机音符分配轨道（同 seed / 时间 / 配对序号 → 同一随机序列）。
+// 注意：链里有固定成员时会把整条链都吸到第一个固定成员的轨道上（旧版 JS 语义，oracle 钉死）。
+// v20 谱面链成员各自带明确轨道（如 Giant Strength / Snow Eagle 一链跨多轨），导入走下面带 keepFixed 的版本。
 func AssignRandomLanes(notes []chart.MNote, seed int, chains [][]string) []chart.MNote {
+	return assignRandomLanes(notes, seed, chains, false)
+}
+
+// AssignRandomLanesKeepFixedChains 与 AssignRandomLanes 相同，但链里已固定（非随机）的成员保留各自轨道，
+// 只把链内随机成员拉到第一个固定成员的轨道上。
+func AssignRandomLanesKeepFixedChains(notes []chart.MNote, seed int, chains [][]string) []chart.MNote {
+	return assignRandomLanes(notes, seed, chains, true)
+}
+
+func assignRandomLanes(notes []chart.MNote, seed int, chains [][]string, keepFixed bool) []chart.MNote {
 	out := make([]chart.MNote, len(notes))
 	for i, n := range notes {
 		cp := n
@@ -203,8 +215,10 @@ func AssignRandomLanes(notes []chart.MNote, seed int, chains [][]string) []chart
 		if fixed != nil {
 			lane := fixed.Lane
 			for _, m := range info.members {
-				m.Lane = lane
-				busy[info.side] = append(busy[info.side], busySpan{lane: int(math.Trunc(lane)), start: m.Time - edge, end: m.Time + spanOf(m)})
+				if m.IsRandom() || !keepFixed {
+					m.Lane = lane
+				}
+				busy[info.side] = append(busy[info.side], busySpan{lane: int(math.Trunc(m.Lane)), start: m.Time - edge, end: m.Time + spanOf(m)})
 			}
 			busy[info.side] = append(busy[info.side], busySpan{lane: int(math.Trunc(lane)), start: info.start, end: info.end})
 			continue

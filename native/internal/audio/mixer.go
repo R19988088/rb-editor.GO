@@ -26,7 +26,7 @@ func (e *Engine) mixLocked(out []float32, frames int) bool {
 	ended := false
 
 	// 快速路径：既没有 BGM 也没有打击音时只推进帧号与增益平滑
-	if !e.bgmActive && !e.evActive && len(e.activeClicks) == 0 {
+	if !e.bgmActive && !e.evActive && len(e.activeClicks) == 0 && len(e.seClicks) == 0 {
 		e.advanceSilentGainsLocked(frames)
 		e.renderFrame += int64(frames)
 		return false
@@ -123,6 +123,22 @@ func (e *Engine) mixLocked(out []float32, frames int) bool {
 			ci++
 		}
 
+		// 游戏音效（一次性和弦/判定音）：按各自 startFrame 叠加，独立增益。
+		for ci := 0; ci < len(e.seClicks); {
+			c := &e.seClicks[ci]
+			if f >= c.startFrame {
+				idx := f - c.startFrame
+				if idx >= int64(len(c.samples)) {
+					e.seClicks = append(e.seClicks[:ci], e.seClicks[ci+1:]...)
+					continue
+				}
+				sv := float64(c.samples[idx]) * e.seGain
+				l += sv
+				r += sv
+			}
+			ci++
+		}
+
 		out[i*2] = float32(l)
 		out[i*2+1] = float32(r)
 	}
@@ -142,6 +158,15 @@ func (e *Engine) mixLocked(out []float32, frames int) bool {
 			}
 		}
 		e.activeClicks = alive
+	}
+	if len(e.seClicks) > 0 {
+		alive := e.seClicks[:0]
+		for _, c := range e.seClicks {
+			if c.startFrame+int64(len(c.samples)) > blockEnd {
+				alive = append(alive, c)
+			}
+		}
+		e.seClicks = alive
 	}
 	// BGM 结束帧落在后续块时，下一块继续推进到该帧
 	e.renderFrame = blockEnd

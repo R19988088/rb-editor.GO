@@ -68,9 +68,12 @@ type App struct {
 	menuHoverItm int
 	githubHover  bool
 	diffHover    int
-	diffDrag     *diffDragState   // 顶部难度页签按下/左右拖拽（调该难度的等级 1..12）
-	offDrag      *offsetDragState // 右侧栏「谱面 offset」字段拖拽调值
-	offClick     offsetClickInfo  // 上次在「谱面 offset」字段上按下的时间/位置（双击判定）
+	// v3.29：编辑器皮肤（经典 5 代 / 悠久 6 代），顶栏切换；0 = 悠久（demoSkinReflesia）。
+	editorSkin         demoSkin
+	editorSkinHoverBtn int              // 0 无，1 经典，2 悠久
+	diffDrag           *diffDragState   // 顶部难度页签按下/左右拖拽（调该难度的等级 1..12）
+	offDrag            *offsetDragState // 右侧栏「谱面 offset」字段拖拽调值
+	offClick           offsetClickInfo  // 上次在「谱面 offset」字段上按下的时间/位置（双击判定）
 
 	// P5 编辑交互（瞬时状态，不参与保存）
 	diffStore    map[chart.Difficulty]chartSnapshot
@@ -148,6 +151,9 @@ type App struct {
 
 	// 游戏模式 classic 皮肤（v2.0，gameskin 懒加载；gm_demo.go）
 	gmRT *gmRuntime
+
+	// 游戏模式声效库（v3.24，内嵌官方 SHOT/SE 解码 + 独立音效队列；demo_se.go）
+	demoSE *demoSEBank
 }
 
 // New 创建界面实例并登记内嵌素材。
@@ -206,6 +212,9 @@ type canvas struct {
 	w, h  float32
 	scale float32
 	bw    float32 // 1 CSS px 边框在当前 DPI 下的物理对齐宽度（165% 等非整数缩放时为 1 物理像素）
+	// v3.26：全局平移偏移（BigBang 命中震屏）。pushRotate/resetTransform 都会把该偏移叠回去，
+	// 使震屏区域内所有绘制（含旋转/图片/文字）保持一致位移。
+	ox, oy float32
 }
 
 func newCanvas(a *App, r *render.Renderer) *canvas {

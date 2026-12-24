@@ -1,0 +1,349 @@
+package ui
+
+import (
+	"math"
+	"strings"
+	"sync"
+	"time"
+
+	"rbeditor/internal/assets"
+	"rbeditor/internal/audio"
+	"rbeditor/internal/chart"
+)
+
+// ── 游戏模式声效（v3.24）────────────────────────────────────────────────────
+//
+// 资源来源：官方 ReflecBeat DX 2.1.0 安装包 Sounds/（内嵌到 internal/assets/se/*.m4a，原样拷贝）：
+//   - SHOT：SD_SHOT_DEFAULT1_{JUST,GREAT,GOOD,RIVAL}.m4a —— 命中打击音；
+//     RIVAL 用于 2P CPU 对手命中（其它玩家/对手命中音），玩家 JUST/GREAT/GOOD 用对应判定音；
+//   - Classic SE：SD_SE_SPECIAL（JustReflec 发射）、CLEAR / GRA / NEW（结算）、
+//     RESULT_WINDOW / RESULT_SCORE（结算窗口/滚分）、SELECT01 / TAB / WINDOW_OPEN / WINDOW_CLOSE（UI 按钮/暂停）。
+//
+// 解码与重采样在后台 goroutine 做一次（M4A → 单声道 → 设备采样率），避免首次命中卡主线程；
+// 音效经 audio.Engine.PlayEffect 走独立音效队列（不受 hitSound 开关/打击音音量影响）。
+// 没有可用输出设备（DeviceErr!=nil）时整个声效库静默禁用，不影响无音频单测。
+
+var demoSENames = []string{
+	"shot_just", "shot_great", "shot_good", "shot_rival",
+	"se_special", "se_clear", "se_gra", "se_new",
+	"se_select", "se_tab", "se_window_open", "se_window_close",
+	"se_result_window", "se_result_score",
+}
+
+// v3.25：Classic 主题官方语音（IPA Sounds/01_Classic/VOICE 与 素材/RBDX_2.1.0/Audio/01_Classic/VOICE 同名同大小）。
+var demoVoiceNames = []string{
+	"SD_CV_BASIC", "SD_CV_BATTLESTART", "SD_CV_BLUEWIN", "SD_CV_DECIDE", "SD_CV_DRAW",
+	"SD_CV_EXCELLENT", "SD_CV_FULLCOMBO", "SD_CV_HARD", "SD_CV_MEDIUM", "SD_CV_MUSICSELECT",
+	"SD_CV_NEW", "SD_CV_NEWRECORD", "SD_CV_REDWIN", "SD_CV_REFLECBEAT", "SD_CV_RESULT",
+	"SD_CV_THANKYOU", "SD_CV_YOULOSE", "SD_CV_YOUWIN",
+}
+
+// v3.35：ReflecBeatNext v1.2.3 APK rbplus_shots.rbskin 的 33 套官方打击音（点击音）素材表。
+// 内嵌路径 se/shots/<set>_<judge>.m4a（judge: just/great/good/rival）。
+var demoShotSetNames = []string{
+	"96", "BASEBALL", "BOMB", "CLAP", "DEFAULT1", "DEFAULT2", "DEFAULT3",
+	"ELECTRO1", "ELECTRO2", "ELECTRO3", "ELECTRO4", "ELECTRO5", "ELECTRO6",
+	"FIGHT", "FIREWORKS", "HIT", "HOCKEY", "JAPAN", "JAPAN2", "JINGLEBELL",
+	"LATIN", "LIGHT", "PAWAPURO", "PERCUSSION", "PERCUSSION2", "QRISPY", "SOTA",
+	"STEEL", "SWORD", "TABLETENNIS", "TAMBOURINE", "TENNIS", "VOLLEYBALL",
+}
+
+// demoShotAsset 返回某套打击音某判定的内嵌素材路径（set 不区分大小写；未知套回退 DEFAULT1）。
+func demoShotAsset(set string, judge int) string {
+	j := []string{"just", "great", "good", "rival"}
+	if judge < 0 || judge > 3 {
+		judge = 0
+	}
+	up := strings.ToUpper(strings.TrimSpace(set))
+	out := ""
+	for _, n := range demoShotSetNames {
+		if n == up {
+			out = n
+			break
+		}
+	}
+	if out == "" {
+		out = "DEFAULT1"
+	}
+	return "se/shots/" + strings.ToLower(out) + "_" + j[judge] + ".m4a"
+}
+
+type demoSEPending struct {
+	name    string
+	gain    float64
+	dueNano int64
+}
+
+type demoSEBank struct {
+	eng     *audio.Engine
+	mu      sync.Mutex
+	bufs    map[string][]float32
+	pending []demoSEPending
+	ready   bool
+}
+
+func newDemoSEBank(eng *audio.Engine) *demoSEBank {
+	b := &demoSEBank{eng: eng, bufs: make(map[string][]float32)}
+	if eng == nil {
+		return b
+	}
+	st := eng.State()
+	if st.DeviceErr != nil || st.DeviceRate <= 0 {
+		return b
+	}
+	b.ready = true
+	go b.loadAll(st.DeviceRate)
+	return b
+}
+
+// loadAll 在后台解码全部内嵌 SE（含 Classic VOICE）并线性重采样到输出设备采样率。
+func (b *demoSEBank) loadAll(devRate int) {
+	load := func(key, path string) {
+		data, err := assets.Read(path)
+		if err != nil {
+			return
+		}
+		dec, err := audio.DecodeAudio(data)
+		if err != nil || dec == nil || dec.Frames == 0 || len(dec.Channels) == 0 {
+			return
+		}
+		mono := make([]float32, dec.Frames)
+		if len(dec.Channels) > 1 {
+			for i := 0; i < dec.Frames; i++ {
+				mono[i] = 0.5 * (dec.Channels[0][i] + dec.Channels[1][i])
+			}
+		} else {
+			copy(mono, dec.Channels[0])
+		}
+		out := demoResampleMono(mono, dec.SampleRate, devRate)
+		b.mu.Lock()
+		b.bufs[key] = out
+		b.mu.Unlock()
+	}
+	for _, name := range demoSENames {
+		load(name, "se/"+name+".m4a")
+	}
+	for _, name := range demoVoiceNames {
+		load("voice:"+name, "voice/"+name+".m4a")
+	}
+}
+
+func demoResampleMono(src []float32, srcRate, dstRate int) []float32 {
+	if len(src) == 0 || srcRate <= 0 || dstRate <= 0 {
+		return nil
+	}
+	if srcRate == dstRate {
+		out := make([]float32, len(src))
+		copy(out, src)
+		return out
+	}
+	n := int(math.Ceil(float64(len(src)) * float64(dstRate) / float64(srcRate)))
+	if n < 1 {
+		n = 1
+	}
+	out := make([]float32, n)
+	step := float64(srcRate) / float64(dstRate)
+	for i := 0; i < n; i++ {
+		pos := float64(i) * step
+		j := int(pos)
+		if j >= len(src) {
+			break
+		}
+		frac := float32(pos - float64(j))
+		a := src[j]
+		if j+1 < len(src) {
+			out[i] = a + (src[j+1]-a)*frac
+		} else {
+			out[i] = a
+		}
+	}
+	return out
+}
+
+// Loaded 返回已解码出的音效数量（测试/诊断用）。
+func (b *demoSEBank) Loaded() int {
+	if b == nil {
+		return 0
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.bufs)
+}
+
+// Play 立即播放一个音效（尚未解码完成或设备不可用时静默忽略）。
+func (b *demoSEBank) Play(name string, gain float64) {
+	if b == nil || !b.ready {
+		return
+	}
+	b.mu.Lock()
+	s := b.bufs[name]
+	b.mu.Unlock()
+	if len(s) > 0 {
+		b.eng.PlayEffect(s, gain)
+	}
+}
+
+// PlayAfter 延迟播放一个音效（结算窗口/滚分等需要跟 UI 动画对齐的短音序）。
+func (b *demoSEBank) PlayAfter(name string, delay time.Duration, gain float64) {
+	if b == nil || !b.ready {
+		return
+	}
+	b.mu.Lock()
+	b.pending = append(b.pending, demoSEPending{
+		name: name, gain: gain, dueNano: time.Now().Add(delay).UnixNano(),
+	})
+	b.mu.Unlock()
+}
+
+// Tick 在演示主循环里推进延迟播放队列。
+func (b *demoSEBank) Tick() {
+	if b == nil || !b.ready {
+		return
+	}
+	now := time.Now().UnixNano()
+	b.mu.Lock()
+	if len(b.pending) == 0 {
+		b.mu.Unlock()
+		return
+	}
+	var due []demoSEPending
+	keep := b.pending[:0]
+	for _, p := range b.pending {
+		if p.dueNano <= now {
+			due = append(due, p)
+		} else {
+			keep = append(keep, p)
+		}
+	}
+	b.pending = keep
+	ready := make(map[string][]float32, len(due))
+	for _, p := range due {
+		if s := b.bufs[p.name]; len(s) > 0 {
+			ready[p.name] = s
+		}
+	}
+	b.mu.Unlock()
+	for _, p := range due {
+		if s := ready[p.name]; len(s) > 0 {
+			b.eng.PlayEffect(s, p.gain)
+		}
+	}
+}
+
+// Reset 清空尚未触发的延迟音序（重播/倒带时防止旧结算音残留）。
+func (b *demoSEBank) Reset() {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	b.pending = nil
+	b.mu.Unlock()
+}
+
+// demoHitSEName 返回一次判定命中对应的官方 SHOT 音效：
+//   - CPU 对手（ev.cpu）用 RIVAL 打击音；
+//   - 玩家 JUST / GREAT / GOOD 分别用 SHOT_DEFAULT1 的对应判定音（MISS 不播）。
+func demoHitSEName(ev demoHitEv) string {
+	if ev.judge == demoJudgeMiss {
+		return ""
+	}
+	if ev.cpu {
+		return "shot_rival"
+	}
+	switch ev.judge {
+	case demoJudgeGreat:
+		return "shot_great"
+	case demoJudgeGood:
+		return "shot_good"
+	default:
+		return "shot_just"
+	}
+}
+
+// PlayVoice 立即播放一条官方语音（key = SD_CV_*）。
+func (b *demoSEBank) PlayVoice(name string, gain float64) {
+	if b == nil {
+		return
+	}
+	b.Play("voice:"+name, gain)
+}
+
+// PlayVoiceAfter 延迟播放官方语音（结算结果等）。
+func (b *demoSEBank) PlayVoiceAfter(name string, delay time.Duration, gain float64) {
+	if b == nil {
+		return
+	}
+	b.PlayAfter("voice:"+name, delay, gain)
+}
+
+// playDemoVoice 是 App 侧语音播放入口；无音频设备/未解码时静默忽略。
+func (a *App) playDemoVoice(name string, gain float64) {
+	if a == nil || a.demoSE == nil || name == "" {
+		return
+	}
+	a.demoSE.PlayVoice(name, gain)
+}
+
+func demoDifficultyVoice(diff chart.Difficulty) string {
+	switch diff {
+	case chart.Basic:
+		return "SD_CV_BASIC"
+	case chart.Hard:
+		return "SD_CV_HARD"
+	default:
+		return "SD_CV_MEDIUM"
+	}
+}
+
+// playDemoFinishSE 在演奏完成卡片弹出时排程结算音：窗口 → GRA → 滚分 → NEW（全连）/ CLEAR。
+// v3.25：同时播放 Classic 官方语音 RESULT，并按结果延迟播报 FULLCOMBO / EXCELLENT /
+// 2P 对战胜负（REDWIN/BLUEWIN/DRAW）。
+func (a *App) playDemoFinishSE(d *demoState) {
+	b := a.demoSE
+	if b == nil || d == nil {
+		return
+	}
+	b.Reset()
+	b.Play("se_result_window", 0.55)
+	b.PlayAfter("se_gra", 480*time.Millisecond, 0.50)
+	b.PlayAfter("se_result_score", 760*time.Millisecond, 0.45)
+	fullCombo := d.noteCount > 0 && d.maxCombo >= d.noteCount
+	if fullCombo {
+		b.PlayAfter("se_new", 1080*time.Millisecond, 0.55)
+	} else {
+		b.PlayAfter("se_clear", 1080*time.Millisecond, 0.55)
+	}
+	// 官方语音：先 RESULT，再按成绩播报
+	b.PlayVoice("SD_CV_RESULT", 0.62)
+	switch {
+	case fullCombo:
+		b.PlayVoiceAfter("SD_CV_FULLCOMBO", 900*time.Millisecond, 0.68)
+	case d.two:
+		hst := demoHudStatsAt(d.hits, len(d.hits), true, d.diff)
+		if hst.Score[0] > hst.Score[1] {
+			b.PlayVoiceAfter("SD_CV_REDWIN", 900*time.Millisecond, 0.68)
+		} else if hst.Score[1] > hst.Score[0] {
+			b.PlayVoiceAfter("SD_CV_BLUEWIN", 900*time.Millisecond, 0.68)
+		} else {
+			b.PlayVoiceAfter("SD_CV_DRAW", 900*time.Millisecond, 0.68)
+		}
+	case demoAllJust(d):
+		b.PlayVoiceAfter("SD_CV_EXCELLENT", 900*time.Millisecond, 0.68)
+	}
+}
+
+// demoAllJust 所有玩家侧判定是否全为 JUST（自动演奏为 true；CPU 漏键/MISS 后为 false）。
+func demoAllJust(d *demoState) bool {
+	if d == nil || len(d.hits) == 0 {
+		return false
+	}
+	for _, ev := range d.hits {
+		if ev.cpu {
+			continue
+		}
+		if ev.judge != demoJudgeJust {
+			return false
+		}
+	}
+	return true
+}

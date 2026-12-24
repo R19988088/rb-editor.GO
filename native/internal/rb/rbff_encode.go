@@ -74,7 +74,20 @@ type rbSlideOut struct {
 }
 
 // EncodeRbff 把编辑器的 ChartData 编码成 RBFF 二进制（对齐 rbffEncode.ts）。
+// 含 v20 新音符（BigBang / Switch）或 c.Version >= 20 时转交 encodeRbffV20。
 func EncodeRbff(c *chart.ChartData, endTime float64) ([]byte, error) {
+	needV20 := c.Version >= 20
+	if !needV20 {
+		for i := range c.Notes {
+			if isV20Special(c.Notes[i].Kind) {
+				needV20 = true
+				break
+			}
+		}
+	}
+	if needV20 {
+		return encodeRbffV20(c, endTime)
+	}
 	notes := make([]chart.MNote, len(c.Notes))
 	copy(notes, c.Notes)
 	sort.SliceStable(notes, func(a, b int) bool { return notes[a].Time < notes[b].Time })
@@ -259,7 +272,7 @@ func EncodeRbff(c *chart.ChartData, endTime float64) ([]byte, error) {
 		if inChain {
 			flags |= 0x08
 		}
-		if len(reflect) > 0 {
+		if len(reflect) > 0 || n.IsJustReflec() {
 			flags |= 0x20
 		}
 		if n.IsPlain() {

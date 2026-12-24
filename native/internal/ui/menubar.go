@@ -58,7 +58,7 @@ func (a *App) drawMenuBar(c *canvas) {
 	// 曲名 + 未保存小圆点（对应 MenuBar.tsx .songtitle / .menubar__dot）
 	// CSS：.menubar gap 14px；.songtitle margin-right 14px；max-width 340px；ellipsis；font-size 12px。
 	if a.State.SongTitle != "" {
-		avail := g.tabContainer.L - 28 - (g.github.R + 14)
+		avail := g.skinContainer.L - 14 - (g.github.R + 14)
 		if avail > 0 {
 			const maxTitleW float32 = 340
 			if avail > maxTitleW {
@@ -80,7 +80,7 @@ func (a *App) drawMenuBar(c *canvas) {
 				label = ""
 				tw = 0
 			}
-			startX := g.tabContainer.L - 28 - (tw + dotW)
+			startX := g.skinContainer.L - 14 - (tw + dotW)
 			ty := (contentH - g.lineH) / 2
 			if label != "" {
 				c.textLeft(label, startX, ty, g.lineH, songSt)
@@ -137,6 +137,32 @@ func (a *App) drawMenuBar(c *canvas) {
 		valW := c.measure(valTxt, tabValStyle)
 		c.text(d, render.Rect{L: r.L + diffTabPadX, T: r.T + 5, R: r.L + diffTabPadX + nameW, B: r.B - 1}, st)
 		c.text(valTxt, render.Rect{L: r.R - diffTabPadX - valW, T: r.T + 5, R: r.R - diffTabPadX, B: r.B - 1}, vst)
+	}
+
+	// v3.29：编辑器顶栏「经典 / 悠久」皮肤切换（与演示顶栏同一配色语义：当前皮肤暖金高亮）。
+	skinLabels := [2]string{"经典", "悠久"}
+	c.roundBoxBorder(g.skinContainer.L, g.skinContainer.T, g.skinContainer.w(), g.skinContainer.h(), 8,
+		render.Hex(0x101822), render.Hex(0x1f2a3b), c.bw)
+	for i := 0; i < 2; i++ {
+		r := g.skinBtns[i]
+		active := a.editorSkin == demoSkinOrder[i]
+		hover := a.editorSkinHoverBtn == i+1
+		rr := render.Rect{L: r.L, T: r.T, R: r.R, B: r.B}
+		st := c.textStyle(11.5, 400, render.Hex(0x8b9bb2))
+		st.Align = 1
+		st.VAlign = 1
+		if active {
+			c.r.FillRoundedGradient(c.snapRect(r.L, r.T, r.w(), r.h()), 6, 6,
+				r.L, r.T, r.R, r.B,
+				render.Stop{Pos: 0, Color: render.Hex(0xffc451)},
+				render.Stop{Pos: 1, Color: render.Hex(0xff9a4c)})
+			st.Color = render.Hex(0x1a1206)
+			st.Weight = 700
+		} else if hover {
+			c.roundBox(r.L, r.T, r.w(), r.h(), 6, rgba(255, 255, 255, 0.10))
+			st.Color = render.Hex(0xeef6ff)
+		}
+		c.text(skinLabels[i], rr, st)
 	}
 
 	// 展开的菜单面板：绘制在最上层（脱离工具栏裁剪区）

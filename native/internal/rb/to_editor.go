@@ -15,10 +15,15 @@ const EXTRA_FLAGS_MASK = 0xc2
 func ChartToNotes(c *RbChart, seed int) []chart.MNote {
 	noMainLanes := c.Version <= 11
 	randomOf := func(n *RbNote) bool {
-		if n.IsTop == 1 {
+		if n.IsTop == 1 || n.Type == 3 || n.Type == 4 {
 			return false
 		}
 		if noMainLanes {
+			return true
+		}
+		// v20 普通音符允许 position -4..-1（原版转换器里的特殊/随机轨编码）；
+		// 编辑器模型没有这些编码，统一按随机轨处理，避免写出负轨位。
+		if c.Version >= 20 && n.Position < 0 {
 			return true
 		}
 		return n.Position > 6
@@ -29,6 +34,10 @@ func ChartToNotes(c *RbChart, seed int) []chart.MNote {
 	for _, s := range c.Slides {
 		segsByNote[s.Number] = append(segsByNote[s.Number], seg{s.Seg, s.Lane, s.Time})
 	}
+	switchByNote := map[int][]RbSwitchCP{}
+	for _, cp := range c.SwitchCP {
+		switchByNote[cp.Parent] = append(switchByNote[cp.Parent], cp)
+	}
 
 	out := make([]chart.MNote, 0, len(c.Notes))
 	for i := range c.Notes {
@@ -36,13 +45,24 @@ func ChartToNotes(c *RbChart, seed int) []chart.MNote {
 		top := n.IsTop == 1
 		isRandom := randomOf(n)
 		kind := chart.KindNote
-		if n.Type == 1 && n.LongTime > 0 {
-			kind = chart.KindLong
-		} else if n.Type == 2 {
+		switch {
+		case n.Type == 3:
+			kind = chart.KindBigBang
+		case n.Type == 4:
+			kind = chart.KindSwitch
+		case c.Version < 20 && n.Type == 2:
 			kind = chart.KindSlide
+		case n.Type == 1 && n.LongTime > 0:
+			kind = chart.KindLong
 		}
 		hit := n.HitTime
 		extraFlags := n.Flags & EXTRA_FLAGS_MASK
+		if c.Version >= 20 {
+			// v20 语料实测出现的 flags 位：0x01 Plain、0x08 chain、0x10 BigBang、0x20 出射 reflect，
+			// 以及编辑器不管理的 0x02 / 0x04（另有 2431 颗普通音符、132 颗长按带 0x10）。
+			// 除 0x01（Plain 管理）、0x08（Chains 管理）外全部按原值保留回写，避免导出时丢位。
+			extraFlags = n.Flags & 0x36
+		}
 		lane := float64(n.Position)
 		if isRandom {
 			lane = 0
@@ -65,8 +85,18 @@ func ChartToNotes(c *RbChart, seed int) []chart.MNote {
 		if n.FlyTime != 0 {
 			item.Fly = chart.Num(float64(n.FlyTime))
 		}
-		if n.SameTimeReflects != 0 || extraFlags != 0 {
-			item.Raw = &chart.NoteRaw{SameTimeReflects: n.SameTimeReflects, ExtraFlags: extraFlags}
+		voRaw := 0
+		if c.Version >= 20 && n.VoFlag != 0 && n.VoFlag != 2 {
+			// 语料里存在 voFlag=1 的长按（London EVOLVED 2 颗），语义未知：只原样保留回写。
+			voRaw = n.VoFlag
+		}
+		if n.SameTimeReflects != 0 || extraFlags != 0 || voRaw != 0 || (c.Version >= 20 && n.BeatPhase != 0) {
+			raw := &chart.NoteRaw{SameTimeReflects: n.SameTimeReflects, ExtraFlags: extraFlags}
+			if c.Version >= 20 {
+				raw.BeatPhase = n.BeatPhase
+				raw.VoRaw = voRaw
+			}
+			item.Raw = raw
 		}
 		if kind == chart.KindSlide {
 			segs := append([]seg{}, segsByNote[n.Number]...)
@@ -91,7 +121,22 @@ func ChartToNotes(c *RbChart, seed int) []chart.MNote {
 				item.Random = chart.Bool(false)
 			}
 		}
+		if kind == chart.KindSwitch {
+			cps := append([]RbSwitchCP(nil), switchByNote[n.Number]...)
+			sort.SliceStable(cps, func(a, b int) bool { return cps[a].Seq < cps[b].Seq })
+			sp := make([]chart.SwitchPoint, 0, len(cps))
+			for _, cp := range cps {
+				sp = append(sp, chart.SwitchPoint{Time: float64(cp.Time), Route: cp.Route})
+			}
+			item.SwitchPath = sp
+			if len(sp) > 0 {
+				item.LongTime = chart.Num(float64(sp[len(sp)-1].Time - float64(hit)))
+			}
+		}
 		out = append(out, item)
+	}
+	if c.Version >= 20 {
+		return AssignRandomLanesKeepFixedChains(out, seed, ChartChains(c))
 	}
 	return AssignRandomLanes(out, seed, ChartChains(c))
 }

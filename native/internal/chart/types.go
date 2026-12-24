@@ -29,7 +29,18 @@ const (
 	KindNote  NoteKind = "note"
 	KindLong  NoteKind = "long"
 	KindSlide NoteKind = "slide"
+	// KindBigBang / KindSwitch 来自 RBFF v20（IPA libvalanga _vlg_rf_parse）：
+	//   type 3 = BigBang（大/小“REFLEC BEAT”横条，position 0/6=big、1/3/5=small）；
+	//   type 4 = Switch（黄色 ON 长条，SwitchPath 为 SOP 检查点（hit 时间 + route 0..3））。
+	KindBigBang NoteKind = "bigbang"
+	KindSwitch  NoteKind = "switch_long"
 )
+
+// SwitchPoint 是 RBFF v20 Switch 音符的 SOP 检查点：Time=绝对命中时间(ms)，Route=原始低 2 位路线码 0..3。
+type SwitchPoint struct {
+	Time  float64 `json:"time"`
+	Route int     `json:"route"`
+}
 
 // SlidePoint 是 slide 路径节点。
 type SlidePoint struct {
@@ -41,6 +52,10 @@ type SlidePoint struct {
 type NoteRaw struct {
 	SameTimeReflects int `json:"sameTimeReflects"`
 	ExtraFlags       int `json:"extraFlags"`
+	// BeatPhase 仅 RBFF v20：音符 body+16 的拍内相位字节（1/48 拍量化，0..47），派生冗余但原样回写。
+	BeatPhase int `json:"beatPhase,omitempty"`
+	// VoRaw 仅 RBFF v20：非 0/2 的原始 voFlag（语料只出现 1，语义未知），按原值回写。
+	VoRaw int `json:"voRaw,omitempty"`
 }
 
 // MNote 是编辑器内部的音符模型。可选字段用指针表示「JS 里是否存在该属性」，
@@ -64,7 +79,9 @@ type MNote struct {
 	JustReflec *bool        `json:"isJustReflec,omitempty"`
 	SlideTo    *SlidePoint  `json:"slideTo,omitempty"`
 	SlidePath  []SlidePoint `json:"slidePath,omitempty"`
-	Raw        *NoteRaw     `json:"raw,omitempty"`
+	// SwitchPath 仅 KindSwitch 使用：RBFF v20 SOP 检查点（按 seq 升序，Time 为绝对 ms）。
+	SwitchPath []SwitchPoint `json:"switchPath,omitempty"`
+	Raw        *NoteRaw      `json:"raw,omitempty"`
 }
 
 // IsTop 对应 TS 里 !!n.top。

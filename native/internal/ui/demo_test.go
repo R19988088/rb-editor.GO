@@ -1290,24 +1290,61 @@ func TestDemoJustReflecGoldNote(t *testing.T) {
 		t.Fatalf("命中事件未标记 JustReflec/金色: %+v", d.hits[0])
 	}
 
+	// v3.22：0 能量时 JustReflec 命中不触发 +10/金爆/横滑，按普通 JUST 处理。
 	d.animT = 1
 	d.now = d.hits[0].t + 0.01
 	a.demoAdvanceHits()
-	if d.jrCount != 1 || d.jrBonus != demoJustReflecBonus {
-		t.Fatalf("jrCount=%d jrBonus=%d want 1/%d", d.jrCount, d.jrBonus, demoJustReflecBonus)
+	if d.jrCount != 0 || d.jrBonus != 0 {
+		t.Fatalf("0 能量不应加分: jrCount=%d jrBonus=%d want 0/0", d.jrCount, d.jrBonus)
 	}
-	if len(d.fx) != 1 || !d.fx[0].jreflec {
-		t.Fatalf("命中特效未带 jreflec: %+v", d.fx)
+	if len(d.jrfx) != 0 {
+		t.Fatalf("0 能量不应生成横滑/攻击球: %d", len(d.jrfx))
+	}
+	if len(d.fx) != 1 || d.fx[0].jreflec || d.fx[0].gold {
+		t.Fatalf("0 能量命中应为普通 JUST 特效: %+v", d.fx)
 	}
 
-	// 倒带回首/拖过命中点：奖励计数随之重置/重算。
+	// 构造带时间顺序的命中表：33 普通(9900) + JR1(+300=10200，仅 1 条，不发射) +
+	// 33 普通(+9900=20100，2 条) + JR2(+300=20400，>1 条，发射扣 10000 剩 10400=库存 1)。
+	d.animT = 2
+	d.hits = make([]demoHitEv, 0, 68)
+	for i := 0; i < 33; i++ {
+		d.hits = append(d.hits, demoHitEv{t: float64(10 + i*10), x: 0.24, y: 1, side: chart.SideRed})
+	}
+	ball := []demoJrBallSpec{{dur: 2.4, targetX: 0.5, primary: true}}
+	d.hits = append(d.hits, demoHitEv{
+		t: 400, x: 0.24, y: 1, side: chart.SideRed, gold: true, jreflec: true, jrBalls: ball,
+	})
+	for i := 0; i < 33; i++ {
+		d.hits = append(d.hits, demoHitEv{t: float64(410 + i*10), x: 0.24, y: 1, side: chart.SideRed})
+	}
+	d.hits = append(d.hits, demoHitEv{
+		t: 1000, x: 0.24, y: 1, side: chart.SideRed, gold: true, jreflec: true, jrBalls: ball,
+	})
+	d.startMS, d.endMS = 0, 2000
+	d.noteCount = len(d.hits)
+	a.demoSeek(0)
+	if d.jrCount != 0 || d.jrBonus != 0 || d.jrPts[0] != 0 {
+		t.Fatalf("倒带未重置: count=%d bonus=%d jr=%d", d.jrCount, d.jrBonus, d.jrPts[0])
+	}
+	a.demoSeek(0.5)
+	if d.jrCount != 0 || d.jrBonus != 0 {
+		t.Fatalf("仅普通命中不应加分: %d/%d", d.jrCount, d.jrBonus)
+	}
+	a.demoSeek(401)
+	if d.jrCount != 0 || d.jrBonus != 0 || d.jrPts[0] != 10200 {
+		t.Fatalf("JR1 仅 1 条能量不应发射/加分: count=%d bonus=%d jr=%d", d.jrCount, d.jrBonus, d.jrPts[0])
+	}
+	a.demoSeek(1001)
+	if d.jrCount != 1 || d.jrBonus != demoJustReflecBonus {
+		t.Fatalf("JR2 发射后未计 1 次 +10: count=%d bonus=%d", d.jrCount, d.jrBonus)
+	}
+	if d.jrPts[0] != 10400 {
+		t.Fatalf("seek 后 jrPts=%d want 10400（20400−10000，库存 1）", d.jrPts[0])
+	}
 	a.demoSeek(0)
 	if d.jrCount != 0 || d.jrBonus != 0 {
-		t.Fatalf("倒带未重置: %d/%d", d.jrCount, d.jrBonus)
-	}
-	a.demoSeek(d.hits[0].t + 0.01)
-	if d.jrCount != 1 || d.jrBonus != demoJustReflecBonus {
-		t.Fatalf("seek 越过后未重算: %d/%d", d.jrCount, d.jrBonus)
+		t.Fatalf("再次倒带未重置: %d/%d", d.jrCount, d.jrBonus)
 	}
 	a.restartDemo()
 	if d.jrCount != 0 || d.jrBonus != 0 {

@@ -6,8 +6,33 @@ import (
 	"io/fs"
 )
 
-//go:embed parts/*.png topslot.png cover.png colette/*.png gm/*.png
+//go:embed parts/*.png topslot.png cover.png colette/*.png gm/*.png rf/*.png rfui/*.png howto/*.png se/*.m4a se/shots/*.m4a voice/*.m4a
 var files embed.FS
+
+// se/shots/（v3.35）：从 ReflecBeatNext v1.2.3 APK 的 assets/bundled_skins/rbplus_shots.rbskin
+// （skin.json shotSets，33 套 × JUST/GREAT/GOOD/RIVAL = 132 个 m4a，1,968,404 B）原样解出：
+// 96 BASEBALL BOMB CLAP DEFAULT1 DEFAULT2 DEFAULT3 ELECTRO1-6 FIGHT FIREWORKS HIT HOCKEY JAPAN
+// JAPAN2 JINGLEBELL LATIN LIGHT PAWAPURO PERCUSSION PERCUSSION2 QRISPY SOTA STEEL SWORD
+// TABLETENNIS TAMBOURINE TENNIS VOLLEYBALL；命名 shots/<set小写>_<judge小写>.m4a。
+// 其中 default1_just 与既有 se/shot_just.m4a 字节一致（同为 SD_SHOT_DEFAULT1）。
+
+// rf/：v3.27 起内嵌 6 代（REFLEC BEAT 悠久のリフレシア）官方素材：
+// 「6代note参考用.7z」= gmobject.ifs 的 218 张 note/obj/ef/eff PNG；
+// v3.28 再补 gmbg_00.ifs 的对局场地背景 gmbg_00.png（386×616）；
+// v3.29 再补 gmexp_00 的 bomdef_00..31、gmparts 的 judge_*/combo/score/gauge 等 90 张，共 309 张；
+// v3.30 再补 gmexp_00 exp1_bigbang 主命中特效 28 张（ef_a_00..10 / ef_b_00..13 / ef / eff_line_00 /
+// fullcombo_eff_red），共 337 张；
+// v3.33 再补 gmexp_effect.ifs 全套 99 张（exp_damage 14、exp_loop = bom_eff_ring_01/02 + bom_loop00..29 共 32、
+// 全连/EXC 演出 ef_tone_00..27、exc_text_00..03、fullcombo_text_*、fullcombo_line_*、full_ef_*、onpu_*），共 448 张。
+//
+// rfui/：v3.45 起内嵌 6 代 graphics_rb6 余下与悠久模式相关的官方 UI 素材（ifstools 解包，726 张 / 7.72 MB）：
+// gmframe_00..05（6 套选曲/结算框 76 张×6，前缀 gmframe0N_）、gmvs（VS 画面 256 张，前缀 gmvs_）、
+// gmdemo（演示文本 3 张，前缀 gmdemo_）、extra_reflesia（Boss/额外曲 UI 7 张，前缀 extra_）、
+// gmbg_00..02 的背景与曲绘占位（gmbg00_bg/gmbg01_bg/gmbg02_bg + gmbg_bg_cover）。
+// v3.47：从 RecollectBeat 在线版（recollectbeat.pages.dev）补入 gmvs 缺失的 7 张贴图
+// （color_base / color_base_cover / main_base / main_skip_bt_text / record_change_bt_00 /
+// record_stone_info / stamp_base，沿用 +2px 边距），rfui 共 733 张。
+// 至此 6 代对局素材 rf/（618 张）+ 相关 UI 素材 rfui/（733 张）全部入库；尚未接线到界面。
 
 // Read 读取内嵌素材，name 形如 "parts/note_red.png" 或 "topslot.png"。
 func Read(name string) ([]byte, error) {

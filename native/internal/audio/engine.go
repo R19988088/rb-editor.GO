@@ -112,6 +112,9 @@ type Engine struct {
 	activeClicks []activeClick
 	clickOwn     []float32
 	clickSupp    []float32
+	// 游戏模式判定/UI 音效：独立于 hitSound 开关与 hitVol，不走 stopSchedulerLocked 清空。
+	seClicks []activeClick
+	seGain   float64
 
 	musicGain float64
 	hitGain   float64
@@ -144,6 +147,7 @@ func newEngineCore(devRate int) *Engine {
 		devChannels: 2,
 		musicGain:   1,
 		hitGain:     1,
+		seGain:      1,
 	}
 	e.rebuildClicksLocked()
 	return e
@@ -297,6 +301,40 @@ func clamp01(v float64) float64 {
 		return 1
 	}
 	return v
+}
+
+// PlayEffect 把一段已按设备采样率预混好的单声道 PCM 加入一次性游戏音效队列。
+// 不依赖 BGM/打击音调度器：暂停界面点按钮或演示无 BGM 时也能播；gain<=0 忽略。
+// 数据会被复制进队列，调用方可以复用缓冲。返回是否入队。
+func (e *Engine) PlayEffect(samples []float32, gain float64) bool {
+	if e == nil || len(samples) == 0 || gain <= 0 || math.IsNaN(gain) {
+		return false
+	}
+	if gain > 4 {
+		gain = 4
+	}
+	cp := make([]float32, len(samples))
+	for i, s := range samples {
+		cp[i] = s * float32(gain)
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed || e.devRate <= 0 {
+		return false
+	}
+	start := e.renderFrame + int64(math.Round(0.008*float64(e.devRate)))
+	e.seClicks = append(e.seClicks, activeClick{samples: cp, startFrame: start})
+	return true
+}
+
+// SetEffectVolume 设置游戏音效音量（0–1）。
+func (e *Engine) SetEffectVolume(v float64) {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	e.seGain = clamp01(v)
+	e.mu.Unlock()
 }
 
 // SetDelay 设置谱面延迟（-5000..5000ms 取整）；播放中会 160ms 防抖后 resync。

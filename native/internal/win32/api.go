@@ -56,6 +56,7 @@ var (
 	procGetKeyState                   = user32.NewProc("GetKeyState")
 
 	procGetModuleHandleW = kernel32.NewProc("GetModuleHandleW")
+	procGetCurrentThreadID = kernel32.NewProc("GetCurrentThreadId")
 
 	procSetProcessDpiAwareness = shcore.NewProc("SetProcessDpiAwareness")
 

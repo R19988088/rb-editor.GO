@@ -406,6 +406,12 @@ func (a *App) drawDemoOfficialHud(c *canvas, L demoLayout) {
 	if d == nil || c == nil || c.r == nil || !d.active {
 		return
 	}
+	// v3.29：悠久（6 代）皮肤改用 6 代官方 gmparts HUD 贴图（分数/进度条/反射槽），
+	// 几何仍沿用 .so 布局不挪位；经典皮肤继续走下方 .so 原生矢量/字形 HUD。
+	if d.isReflesia() {
+		a.drawDemoRfOfficialHud(c, L)
+		return
+	}
 	v := L.courtR
 	if !v.valid() {
 		return
@@ -419,11 +425,9 @@ func (a *App) drawDemoOfficialHud(c *canvas, L demoLayout) {
 	viewW := v.boxR - v.boxL
 
 	// 1) CLEAR / LIFE GAUGE（FUN_0016d668）
-	drawDemoOfficialGauge(c, demoOfficialGaugeGeomForSide(L, false), s,
-		demoGaugePercent(st.Hits[0], st.Total[0]))
+	drawDemoOfficialGauge(c, demoOfficialGaugeGeomForSide(L, false), s, st.Gauge[0])
 	if d.two {
-		drawDemoOfficialGauge(c, demoOfficialGaugeGeomForSide(L, true), s,
-			demoGaugePercent(st.Hits[1], st.Total[1]))
+		drawDemoOfficialGauge(c, demoOfficialGaugeGeomForSide(L, true), s, st.Gauge[1])
 	}
 
 	// 2) 判定窗口条（FUN_0016a374 flags[0x10]，Hard 67000/17000µs，其余 102000/34000µs）。
