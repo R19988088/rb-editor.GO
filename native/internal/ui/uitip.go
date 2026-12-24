@@ -43,6 +43,14 @@ func (a *App) updateEditorHoverTip(x, y float32) {
 	g := a.geom()
 	mx, my := fieldLocal(g, x, y)
 	if mx >= 0 && mx < g.fieldW && my >= 0 && my < g.fieldH {
+		if side, ok := a.sideMuteAt(mx, my); ok {
+			if a.State.HitSound[side] {
+				a.uiTip = "静音本侧判定线打击音"
+			} else {
+				a.uiTip = "恢复本侧判定线打击音"
+			}
+			return
+		}
 		a.uiTip = ""
 		return
 	}
@@ -110,9 +118,22 @@ func (a *App) toolbarTipAt(x, y float32) string {
 	if d.hasMeter {
 		ys += d.hMeter + tbCardGap
 	}
-	ys += h1 + tbCardGap // 量化卡片：网页按钮本身无 title
+	// 卡片标题提示（对齐网页版 h3.tb__title 的 title）
+	heading := func(cardY float32, tip string) string {
+		if y >= cardY+padTop-2 && y <= cardY+padTop+titleH+4 {
+			return tip
+		}
+		return ""
+	}
+	if tip := heading(ys, "小节线按 4/4 显示，细分线随量化变化"); tip != "" {
+		return tip
+	}
+	ys += h1 + tbCardGap // 量化卡片
 
 	// 放置工具
+	if tip := heading(ys, "放置工具"); tip != "" {
+		return tip
+	}
 	by := ys + padTop + titleH + 8
 	ix, iy := bx+3+c.bw, by+3+c.bw
 	iw := bw - 6 - 2*c.bw
@@ -145,6 +166,9 @@ func (a *App) toolbarTipAt(x, y float32) string {
 	ys += h3 + tbCardGap
 
 	// 下落
+	if tip := heading(ys, "下落速度：分子 = 当前分音下的个数（分音 4 时 5 = 5 拍），可输入任意数值"); tip != "" {
+		return tip
+	}
 	by = ys + padTop + titleH + 8
 	spY := by + lhSub + 6
 	if inRect(x, y, a.speedInRect.L, a.speedInRect.T, a.speedInRect.W(), a.speedInRect.H()) {
@@ -160,6 +184,9 @@ func (a *App) toolbarTipAt(x, y float32) string {
 	ys += h4 + tbCardGap
 
 	// 显示
+	if tip := heading(ys, "显示选项"); tip != "" {
+		return tip
+	}
 	by = ys + padTop + titleH + 8
 	if inRect(x, y, bx, by, checkHitWidth(a, c, "小节线 / 量化线"), tbCheckH) {
 		return "显示小节线与量化细分线"
@@ -171,7 +198,10 @@ func (a *App) toolbarTipAt(x, y float32) string {
 		return "将轨道排列改为 TOP 0123 TOP 456 TOP"
 	}
 	_ = h5
-	// 音量（ys 不再需要继续累加）
+	// 音量
+	if tip := heading(ys, "音乐 / 打击音音量（编辑器设置，不写进谱面）"); tip != "" {
+		return tip
+	}
 	v := a.tbVolumeGeom(c)
 	if inRect(x, y, v.inX[0], v.inY[0]-2, v.inW, 20) {
 		return "音乐音量"
@@ -180,6 +210,32 @@ func (a *App) toolbarTipAt(x, y float32) string {
 		return "判定线打击音音量"
 	}
 	return ""
+}
+
+// updateModalHoverTip 弹窗内的悬停提示（对齐网页版 Dialogs.tsx 的 title）：
+// 难度字段输入框、由谱面 BPM 推导的只读最低/最高 BPM。
+func (a *App) updateModalHoverTip(x, y float32) {
+	a.uiTipX, a.uiTipY = x, y
+	a.uiTip = ""
+	m := a.modal
+	if m == nil || m.kind != modalSong || len(m.fieldBoxes) != 12 {
+		return
+	}
+	for i, box := range m.fieldBoxes {
+		if box.W() <= 0 {
+			continue
+		}
+		if !inRect(x, y, box.L, box.T-19, box.W(), box.H()+19) {
+			continue
+		}
+		switch {
+		case i == 1 || i == 2:
+			a.uiTip = "由谱面 BPM 推导，不可编辑"
+		case i >= 9 && i <= 11:
+			a.uiTip = "可直接输入任意数字；下拉列表 1–15 只是快捷选择"
+		}
+		return
+	}
 }
 
 // menuBarTipAt 顶部菜单栏的悬停提示（品牌、Github、皮肤切换、难度页签）。

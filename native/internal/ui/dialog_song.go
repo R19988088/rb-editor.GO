@@ -111,6 +111,10 @@ func (a *App) songCellOfFocus(focus int) int {
 }
 
 func (a *App) songMouseDown(m *modalState, x, y float32, shift bool) {
+	// 难度等级 1–15 快捷建议列表优先命中
+	if a.songSuggestClick(m, x, y) {
+		return
+	}
 	fields := a.songFields(m)
 	boxes := m.fieldBoxes
 	if len(boxes) != len(fields) {
@@ -124,6 +128,8 @@ func (a *App) songMouseDown(m *modalState, x, y float32, shift bool) {
 		// 点击标签或输入框都聚焦
 		if inRect(x, y, box.L, box.T-19, box.W(), box.H()+19) {
 			m.focus = a.songFocusIndex(i)
+			// 难度等级字段聚焦时展开 1–15 快捷建议（对应网页版 datalist）
+			m.suggestOpen = m.focus >= 7 && m.focus <= 9
 			if inRect(x, y, box.L, box.T, box.W(), box.H()) {
 				a.inputHit(f.input, x, y, shift)
 			} else {
@@ -133,6 +139,7 @@ func (a *App) songMouseDown(m *modalState, x, y float32, shift bool) {
 		}
 	}
 	m.focus = -1 // 点击弹窗空白处：输入框失焦
+	m.suggestOpen = false
 }
 
 // applySongDialog 把表单写回 info（对应 onSave 里的 Number(...) || 0）。

@@ -512,7 +512,7 @@ func (a *App) Render() {
 	if a.modal == nil && a.prompt == nil {
 		a.drawDemoButton(c)
 	}
-	if a.modal == nil && a.prompt == nil && a.menuOpen < 0 && a.uiTip != "" {
+	if a.prompt == nil && a.menuOpen < 0 && a.uiTip != "" {
 		a.drawEditorHoverTip(c)
 	}
 	if a.modal != nil {

@@ -49,6 +49,7 @@ type modalState struct {
 	sBasic, sMedium, sHard               *textInput
 	bpmMin, bpmMax                       float64
 	fieldBoxes                           []render.Rect
+	suggestOpen                          bool // 难度等级 1–15 快捷建议列表是否展开
 
 	// 封面
 	coverBytes   []byte
@@ -328,6 +329,9 @@ func (a *App) drawModal(c *canvas) {
 	for _, b := range m.btns {
 		a.drawDialogBtn(c, b)
 	}
+	if m.kind == modalSong {
+		a.drawSongSuggest(c, m)
+	}
 
 	if m.kind == modalExport {
 		stNote := c.textStyle(10, 400, render.Hex(0x64748b))
@@ -441,6 +445,10 @@ func (a *App) modalMouseDown(x, y float32, mods uint32) {
 		a.closeModal()
 		return
 	}
+	// 难度等级快捷建议浮层在弹窗按钮/其它字段之上，优先命中
+	if m.kind == modalSong && a.songSuggestClick(m, x, y) {
+		return
+	}
 	if inRect(x, y, m.closeR.L, m.closeR.T, m.closeR.W(), m.closeR.H()) {
 		a.closeModal()
 		return
@@ -486,7 +494,11 @@ func (a *App) modalButton(id string, disabled bool) {
 
 func (a *App) modalMouseMove(x, y float32) {
 	m := a.modal
-	if m == nil || m.kind != modalSong {
+	if m == nil {
+		return
+	}
+	a.updateModalHoverTip(x, y)
+	if m.kind != modalSong {
 		return
 	}
 	ins := m.inputs()
@@ -511,7 +523,10 @@ func (a *App) modalKeyDown(vk uint32, mods uint32) bool {
 		return false
 	}
 	if vk == win32.VK_ESCAPE {
-		return true // 网页版 Esc 不关闭弹窗（只吞掉按键）
+		if m.suggestOpen {
+			m.suggestOpen = false
+		}
+		return true // 网页版 Esc 不关闭弹窗（只吞掉按键）；先收起建议列表
 	}
 	if vk == 0x09 { // Tab
 		ins := m.inputs()
@@ -525,6 +540,7 @@ func (a *App) modalKeyDown(vk uint32, mods uint32) bool {
 				in.selDrag = false
 			}
 			ins[m.focus].selectAll()
+			m.suggestOpen = m.kind == modalSong && m.focus >= 7 && m.focus <= 9
 		}
 		return true
 	}
@@ -548,6 +564,9 @@ func (a *App) modalChar(r rune) bool {
 		ins := m.inputs()
 		if m.focus >= 0 && m.focus < len(ins) {
 			ins[m.focus].inputChar(r)
+			if m.focus >= 7 && m.focus <= 9 {
+				m.suggestOpen = true
+			}
 		}
 	}
 	return true
@@ -569,6 +588,9 @@ func (a *App) ImeText(text string) bool {
 		ins := m.inputs()
 		if m.focus >= 0 && m.focus < len(ins) {
 			ins[m.focus].insertText(text)
+			if m.focus >= 7 && m.focus <= 9 {
+				m.suggestOpen = true
+			}
 		}
 	}
 	return true
