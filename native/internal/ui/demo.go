@@ -421,12 +421,13 @@ type demoState struct {
 	phase       demoPhase
 	title       string
 	diff        string
-	two         bool        // 红蓝两侧都有音符 → 2P 同屏（上 2P 蓝 / 下 1P 红，上下分屏）
-	hasRed      bool        // 至少有一颗红（1P）音符
-	hasBlue     bool        // 至少有一颗蓝（2P）音符
-	skin        demoSkin    // v3.28：自动演奏皮肤（悠久=6 代 / 经典=5 代原皮肤）
-	geoReflesia bool        // v3.49：演示轨迹/场地是否按 6 代官方 768×1360 几何构建
-	lanes       demoLaneSet // v3.49：该演示使用的轨位/上排落点几何
+	two         bool              // 红蓝两侧都有音符 → 2P 同屏（上 2P 蓝 / 下 1P 红，上下分屏）
+	hasRed      bool              // 至少有一颗红（1P）音符
+	hasBlue     bool              // 至少有一颗蓝（2P）音符
+	skin        demoSkin          // v3.28：自动演奏皮肤（悠久=6 代 / 经典=5 代原皮肤）
+	geoReflesia bool              // v3.49：演示轨迹/场地是否按 6 代官方 768×1360 几何构建
+	lanes       demoLaneSet       // v3.49：该演示使用的轨位/上排落点几何
+	danger      demoRFDangerState // v3.60：悠久 HARD DANGER 覆层（20 拍渐入/渐出）
 
 	startMS  float64 // 演示起点（谱面时间 ms）
 	endMS    float64 // 演示结束时间
@@ -437,7 +438,7 @@ type demoState struct {
 	lastTick       time.Time
 	animT          float64 // 动画时钟（秒；暂停时不前进）
 	clearMix       float64 // shader_3/4 clearState 过渡（0=default，1=clear；clearZoneActive 时按 1/s 上升）
-	speed          float64 // 演示倍速 1.0–3.0（步进 0.1；右侧滑块左右拖拽）
+	speed          float64 // 演示倍速 1.0–3.0（步进 0.1；右侧滑块左右拖拽；默认 2.0）
 	seekDrag       bool    // 正在按住进度条无级倒带/快进（期间时钟冻结，松手按原状态续播）
 	seekWasPlaying bool    // 按下进度条前处于播放态
 	speedDrag      bool    // 正在左右拖拽右侧速度滑块
@@ -479,11 +480,12 @@ type demoState struct {
 	hoverPExit      bool
 }
 
-// 演示倍速范围：1.0–3.0，步进 0.1（用户需求：右侧切换，小数点后 1 位，如 x2.5）。
+// 演示倍速范围：1.0–3.0，步进 0.1（用户需求：右侧切换，小数点后 1 位，如 x2.5）；默认 2.0。
 const (
-	demoSpeedMin  = 1.0
-	demoSpeedMax  = 3.0
-	demoSpeedStep = 0.1
+	demoSpeedMin     = 1.0
+	demoSpeedMax     = 3.0
+	demoSpeedStep    = 0.1
+	demoDefaultSpeed = 2.0 // 进入演示时的初始倍速（仍可 1.0–3.0 调节）
 )
 
 // Just Reflec 奖励分：ReflecBeat 官方规则为每次成功触发的 JUST REFLEC +10 分
@@ -2059,14 +2061,14 @@ func (a *App) enterDemo() {
 
 	d := a.buildDemo()
 	d.savedNow = a.State.Now
-	d.speed = 1.0
+	d.speed = demoDefaultSpeed
 
 	if a.engine != nil {
 		if a.engine.State().Playing {
 			a.engine.Pause()
 		}
 		a.State.Playing = false
-		// 演示从 1.0x 起步（右侧控件可调 1.0–3.0）；其余（音量 / 延迟 / 打击音开关）沿用用户设置。
+		// 演示从 2.0x 起步（右侧控件可调 1.0–3.0）；其余（音量 / 延迟 / 打击音开关）沿用用户设置。
 		// 有效音频偏移 = 谱面 offset（Lead，ms）+ 偏移补偿（Delay，ms），演示与编辑器共用同一引擎参数；官方场地几何不变。
 		a.pushSettingsToEngine()
 		a.engine.SetRate(1.0) // 演示固定 1.0x 歌曲速度；右侧速度只作用于音符飞行速度
@@ -4578,7 +4580,7 @@ func (a *App) drawDemoHUD(c *canvas, L demoLayout) {
 }
 
 // drawDemoPanel 画右侧操作面板：难度切换（Basic / Medium / Hard，当前难度金色高亮，无音符的难度压暗）、
-// 速度滑块（水平拖轨，左 1.0 → 右 3.0，0.1 吸附，标题行右侧显示 x1.0 读数）、「重新开始」按钮。
+// 速度滑块（水平拖轨，左 1.0 → 右 3.0，0.1 吸附，默认 2.0，标题行右侧显示 x2.0 读数）、「重新开始」按钮。
 func (a *App) drawDemoPanel(c *canvas, L demoLayout) {
 	d := a.demo
 	if d == nil {
@@ -4613,7 +4615,7 @@ func (a *App) drawDemoPanel(c *canvas, L demoLayout) {
 		c.text(string(chart.DIFFS[i]), render.Rect{L: dr.L, T: dr.T, R: dr.R, B: dr.B}, st)
 	}
 
-	// 速度：标题行「速度」+ 读数 x1.0；下方滑轨左右拖拽
+	// 速度：标题行「速度」+ 读数 x2.0（默认）；下方滑轨左右拖拽
 	slTop := L.spdTrack.T - 6 - 18
 	c.textLeft("速度", L.spdTrack.L, slTop, 18, stLbl)
 	stVal := c.monoStyle(13, 700, render.Hex(0xffe19a))

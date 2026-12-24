@@ -69,7 +69,7 @@ type demoLaneSet struct {
 }
 
 var (
-	demoLanesClassic = demoLaneSet{main: demoMainX, top: demoTopX, topY: demoYEndTop, bigInset: 180.0 / 640.0}
+	demoLanesClassic  = demoLaneSet{main: demoMainX, top: demoTopX, topY: demoYEndTop, bigInset: 180.0 / 640.0}
 	demoLanesReflesia = demoLaneSet{main: demoRFMainX, top: demoRFTopX, topY: demoRFTopYCourt, bigInset: 180.0 / demoRFW}
 )
 
@@ -320,6 +320,7 @@ func (a *App) drawDemoRfOfficialHud6(c *canvas, L demoLayout) {
 	// v3.50：HARD 难度使用官方 HARD/HP HUD（hard.rs）：HP 条 + JR 面板 + HP 数字 + 连击 + 判定行。
 	if L.hard {
 		a.drawDemoRfHardHud6(c, h, L, rs)
+		a.drawDemoRFDangerOverlay(c, h, L, rs)
 		return
 	}
 	localCol := "red"

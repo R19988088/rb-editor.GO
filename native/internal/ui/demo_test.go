@@ -910,8 +910,8 @@ func TestDemoSpeedControl(t *testing.T) {
 	if d == nil || !d.active {
 		t.Fatalf("未进入演示")
 	}
-	if d.speed != 1.0 {
-		t.Fatalf("默认倍速=%v want 1.0", d.speed)
+	if demoDefaultSpeed != 2.0 || d.speed != 2.0 {
+		t.Fatalf("默认倍速=%v want 2.0", d.speed)
 	}
 	L := demoLayoutAtMode(c, d.two, d.isReflesia())
 	// 滑块在右侧面板：窗口右半区、贴右缘内 padX，且在场地可用区内
