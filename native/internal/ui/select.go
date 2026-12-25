@@ -1366,9 +1366,9 @@ func spawnEditorProcess(path string, diff int) error {
 	return spawnSelfProcess(args...)
 }
 
-// SpawnGameWindowProcess 另起一个无参数的独立游戏窗口进程（编辑器「选曲」按钮用）。
+// SpawnGameWindowProcess 另起一个独立游戏窗口进程（编辑器「选曲」按钮用）；-play 跳过启动模式弹窗。
 func SpawnGameWindowProcess() error {
-	return spawnSelfProcess()
+	return spawnSelfProcess("-play")
 }
 
 func spawnSelfProcess(args ...string) error {

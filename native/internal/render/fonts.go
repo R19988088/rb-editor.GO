@@ -3,6 +3,7 @@
 package render
 
 import (
+	"encoding/binary"
 	"runtime"
 	"unsafe"
 
@@ -59,6 +60,9 @@ func (r *Renderer) loadEmbeddedFonts() {
 		if err != nil || len(data) == 0 {
 			continue
 		}
+		if spec.asset == "WenYuanSerifSC-Bold.ttf" {
+			data = patchFontJapaneseSupport(data)
+		}
 		var file uintptr
 		hr = win32.ComMethod(loader, imLoaderCreateFileRef,
 			r.dwrite,
@@ -102,6 +106,40 @@ func (r *Renderer) loadEmbeddedFonts() {
 			r.fontCollections[alias] = coll
 		}
 	}
+}
+
+// patchFontJapaneseSupport 给文渊宋体补上 OS/2 ulCodePageRange1 的日语 (JIS/932) 位。
+// 该字体 cmap/GSUB 实际包含完整平假名、片假名（且是标准明朝体字形），但原字体只声明了简体中文
+// 代码页；DirectWrite 在 zh-CN 布局里会因此把假名整段回退到系统 Yu Gothic（黑体），导致日文
+// 歌名出现「汉字宋体 + 假名黑体」的混排。补位后假名也由文渊宋体渲染成统一宋体。
+func patchFontJapaneseSupport(data []byte) []byte {
+	if len(data) < 12 {
+		return data
+	}
+	numTables := int(binary.BigEndian.Uint16(data[4:6]))
+	if 12+numTables*16 > len(data) {
+		return data
+	}
+	for i := 0; i < numTables; i++ {
+		rec := 12 + i*16
+		if string(data[rec:rec+4]) != "OS/2" {
+			continue
+		}
+		off := int(binary.BigEndian.Uint32(data[rec+8 : rec+12]))
+		length := int(binary.BigEndian.Uint32(data[rec+12 : rec+16]))
+		// ulCodePageRange1 位于 OS/2 v1+ 的 +78（4 字节）；v0 长度为 78，没有该字段。
+		if length < 82 || off < 0 || off+82 > len(data) {
+			return data
+		}
+		cp1 := binary.BigEndian.Uint32(data[off+78 : off+82])
+		if cp1&(1<<17) != 0 {
+			return data
+		}
+		out := append([]byte(nil), data...)
+		binary.BigEndian.PutUint32(out[off+78:off+82], cp1|(1<<17))
+		return out
+	}
+	return data
 }
 
 // applyCustomFont 把已经创建好的 IDWriteTextLayout 的整段文本切到私有字体集合 + 指定族名。

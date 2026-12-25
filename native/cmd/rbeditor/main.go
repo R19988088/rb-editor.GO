@@ -218,18 +218,31 @@ func main() {
 	}
 
 	// v3.67：窗口模式由启动参数决定——带谱面/工程文件或 -dialog（编辑器验收）用编辑器横向窗口；
-	// 否则（默认）进入独立「游戏窗口」：锁定官方 768×1360（48:85）纵向比例，编辑谱面另起新进程。
+	// -play 直接进入独立「游戏窗口」（编辑器「选曲」按钮另起进程用），锁定官方 768×1360 纵向比例；
+	// 其余普通启动（双击 exe）先弹出 v3.74 模式选择小窗：演奏模式 → 游戏窗口选曲；编辑模式 → 编辑器窗口。
 	editorMode := false
+	forcePlay := false
 	for _, arg := range os.Args[1:] {
+		if arg == "-play" {
+			forcePlay = true
+			continue
+		}
 		if arg == "-dialog" {
 			editorMode = true
-			break
+			continue
 		}
 		if arg != "" && arg[0] != '-' {
 			if _, statErr := os.Stat(arg); statErr == nil {
 				editorMode = true
-				break
 			}
+		}
+	}
+	if !editorMode && !forcePlay && benchN == 0 {
+		switch runLauncher() {
+		case -1:
+			return
+		case 1:
+			editorMode = true
 		}
 	}
 	diffArg := -1
@@ -306,11 +319,9 @@ func main() {
 			break
 		}
 	}
-	// v3.66：默认进入选曲模式（未通过命令行指定谱面/工程、也无 -dialog 与性能基准时）。
-	if !openedFromArg && pendingDialog == "" && benchN == 0 {
-		if !editorMode {
-			app.EnableStandaloneGameWindow()
-		}
+	// v3.66：默认进入选曲模式（仅游戏窗口；启动器选择「编辑模式」时进入编辑器空白工作区）。
+	if !openedFromArg && pendingDialog == "" && benchN == 0 && !editorMode {
+		app.EnableStandaloneGameWindow()
 		app.OpenSelectHome()
 	}
 	// v3.67：宿主回调——编辑器「选曲」另起独立游戏窗口；游戏窗口选曲按 Esc 直接关闭窗口。
@@ -321,4 +332,117 @@ func main() {
 	w.Invalidate()
 
 	w.Run()
+}
+
+// runLauncher 显示 v3.74 启动模式选择小窗：0=演奏模式，1=编辑模式，-1=用户直接关闭。
+// 窗口失败时返回 0（退回默认演奏模式），不让用户卡在启动阶段。
+func runLauncher() int {
+	choice := -1 // 用户直接关窗口时保持 -1（退出程序），只有点选按钮/Enter 才写 0/1
+	hover := -1
+	var lwin *win32.Window
+	var lr *render.Renderer
+	handlers := win32.Handlers{
+		OnPaint: func() {
+			if lr == nil {
+				return
+			}
+			if lr.Begin(render.Hex(0x080d1e)) {
+				ui.DrawLauncher(lr, hover)
+				lr.End()
+			}
+		},
+		OnResize: func(pw, ph int) {
+			if lr != nil {
+				lr.Resize(pw, ph)
+				if lwin != nil {
+					lwin.Invalidate()
+				}
+			}
+		},
+		OnDpiChanged: func(dpi uint32) {
+			if lr != nil && lwin != nil {
+				lr.SetDPI(float32(dpi))
+				lr.Resize(lwin.ClientSize())
+				lwin.Invalidate()
+			}
+		},
+		OnMouseMove: func(x, y float32) {
+			if lr == nil {
+				return
+			}
+			w, h := lr.Size()
+			n := ui.LauncherHit(x, y, w, h)
+			if n != hover {
+				hover = n
+				if lwin != nil {
+					lwin.Invalidate()
+				}
+			}
+		},
+		OnMouseLeave: func() {
+			if hover != -1 {
+				hover = -1
+				if lwin != nil {
+					lwin.Invalidate()
+				}
+			}
+		},
+		OnMouseDown: func(button int, x, y float32, mods uint32) {
+			if button != 0 || lr == nil || lwin == nil {
+				return
+			}
+			w, h := lr.Size()
+			if n := ui.LauncherHit(x, y, w, h); n >= 0 {
+				choice = n
+				win32.PostClose(lwin.Handle())
+			}
+		},
+		OnKeyDown: func(vk uint32, mods uint32) bool {
+			switch vk {
+			case 0x0D: // Enter → 演奏模式
+				choice = 0
+				if lwin != nil {
+					win32.PostClose(lwin.Handle())
+				}
+				return true
+			case 0x1B: // Esc → 关闭启动器
+				choice = -1
+				if lwin != nil {
+					win32.PostClose(lwin.Handle())
+				}
+				return true
+			}
+			return false
+		},
+		OnClose: func() bool { return true },
+		OnDestroy: func() {
+			if lr != nil {
+				lr.Close()
+				lr = nil
+			}
+		},
+	}
+	w, err := win32.NewWindow(win32.Config{
+		Title:          "RBEditor — 选择启动模式",
+		Width:          460,
+		Height:         355,
+		MinWidth:       400,
+		MinHeight:      300,
+		IconResourceID: 2,
+		Handlers:       handlers,
+	})
+	if err != nil {
+		return 0
+	}
+	lwin = w
+	r, err := render.New(w.Handle())
+	if err != nil {
+		w.Destroy()
+		return 0
+	}
+	lr = r
+	cw, ch := w.ClientSize()
+	lr.Resize(cw, ch)
+	w.Run()
+	return choice
 }

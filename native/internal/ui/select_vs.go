@@ -300,10 +300,8 @@ func (a *App) drawSelectVS(c *canvas, box render.Rect, u float32) {
 		y := float32(962) + float32(row)*132
 		p.vsSpr(fmt.Sprintf("rfui/gmvs_stamp_icon_%02d", id), x, y, 1)
 	}
-	// 贴纸面板标题是圆体/黑体（原版 gothic 粗白字），不是宋体。
-	restoreStampFont := p.useFont(fontRound)
+	// 贴纸面板标题：统一文渊宋体描边。
 	p.textOutlinedBox(vsTextStamp, 95, 913, 580, 30, 23, selWhite, vsOutlineDark, 700, 1)
-	restoreStampFont()
 
 	// 3) 左右玩家面板（380×420 @ 10,99 / 382,99）。
 	for side := 0; side < 2; side++ {
@@ -342,9 +340,7 @@ func (a *App) drawSelectVS(c *canvas, box render.Rect, u float32) {
 			p.roundBorder(fx-1, fy-1, 162, 232, 2, 2.2, rgba(0, 0, 0, 0), render.Hex(0xd8b36a))
 		}
 
-		// SHOP & NAME 四行（对齐 RB_悠久：y+319 / 337 / 354 / 372，tx=bx+25.5）。
-		// 玩家卡资料是黑体/圆体（原版 gothic），与主面板宋体的曲名/艺术家区分。
-		restoreCardFont := p.useFont(fontRound)
+		// SHOP & NAME 四行（对齐 RB_悠久：y+319 / 337 / 354 / 372，tx=bx+25.5），统一文渊宋体。
 		name, shop, lv := s.youName, s.youShop, s.youLevel
 		if side == 1 {
 			name, shop, lv = s.rivalName, s.rivalShop, s.rivalLevel
@@ -362,7 +358,6 @@ func (a *App) drawSelectVS(c *canvas, box render.Rect, u float32) {
 			nameCol = vsNameGreen
 		}
 		p.textBox(p.shrinkText(name, 15.5, 152, 700), tx, by+372, 152, 16, 15.5, nameCol, 700, 0, 1)
-		restoreCardFont()
 
 		// GRADE 徽章（官方 gmvs_grade_red_orb / blank_s_orb，按原版 102 画布 ×0.48 绘制）+
 		// CLASS 段位图（gmvs_class_00..14）。
@@ -429,13 +424,10 @@ func (a *App) drawSelectVS(c *canvas, box render.Rect, u float32) {
 		p.blitRaw(ef, cx-w/2, cy-h/2, w, h, 0.92)
 		c.r.SetAdditive(false)
 	}
-	// 开始按钮文字：圆体/黑体白字紫描边（官方按钮字形），不再用烘焙贴图。
-	restoreStartFont := p.useFont(fontRound)
+	// 开始按钮文字：统一文渊宋体白字紫描边（与选曲「游玩此乐曲」一致）。
 	p.textOutlinedBox(vsTextStart, 291, 814, 182, 40, 26, render.Hex(0xfff4ff), render.Hex(0x3d0c5c), 700, 1)
-	restoreStartFont()
 
-	// 5) 右列：JUST COLLECTION / 高速选项 / 颜色选择（clean 底板 + 圆体/黑体动态字）。
-	restoreRightFont := p.useFont(fontRound)
+	// 5) 右列：JUST COLLECTION / 高速选项 / 颜色选择（clean 底板 + 文渊宋体动态字）。
 	p.vsSpr("rfui/gmvs_justcol_bt_sdw", 570, 589, 1)
 	justAsset := "rfui/gmvs_justcol_bt_01" // 00=ON 紫，01=OFF 蓝（默认 OFF）
 	if s.vsJustCol {
@@ -488,16 +480,12 @@ func (a *App) drawSelectVS(c *canvas, box render.Rect, u float32) {
 			p.c.r.SetAdditive(false)
 		}
 	}
-	restoreRightFont()
 
-	// 6) 官方公共菜单框：底部木纹栏 + 提示语（江城圆体）、顶部木纹横幅 + 标题字 + 倒计时球。
+	// 6) 官方公共菜单框：底部木纹栏 + 提示语（文渊宋体）、顶部木纹横幅 + 标题字 + 倒计时球。
 	p.vsSpr("r6/menu/menu_under_base", -1, 1360-130, 1)
-	oldFont := p.font
-	p.font = fontRound
 	hint := p.shrinkText("选择高速选项与颜色后，点击「开始游玩」开始演奏；Esc 返回选曲。", 13.5, 712, 600)
 	p.textBox(hint, 28+1.2, 1327+1.6, 712, 20, 13.5, rgba(0, 0, 0, 0.76), 600, 1, 1)
 	p.textBox(hint, 28, 1327, 712, 20, 13.5, render.Hex(0xfff4dc), 600, 1, 1)
-	p.font = oldFont
 	p.vsSpr("r6/menu/menu_up_base", -1, 0, 1)
 	p.textOutlinedBox("MUSIC SELECT", 30, 8, 390, 62, 39, render.Hex(0xfff2cf), render.Hex(0x3a1e0c), 700, 0)
 	p.textBox("ROUND", 438, 14, 75, 22, 16, render.Hex(0x5b2b5e), 700, 0, 1)

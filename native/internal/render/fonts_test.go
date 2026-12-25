@@ -3,8 +3,11 @@
 package render
 
 import (
+	"encoding/binary"
 	"math"
 	"testing"
+
+	"rbeditor/internal/assets"
 )
 
 // v3.72：验证两款内嵌 TTF 已进入 DirectWrite 私有字体集合，并且布局实际切换到该字体（度量与系统回退不同）。
@@ -39,5 +42,44 @@ func TestEmbeddedCustomFontsLoad(t *testing.T) {
 			}
 		}
 		prev = w
+	}
+}
+
+// v3.74：文渊宋体原始 TTF 未声明日语代码页，DirectWrite 会把假名回退成黑体；
+// 内存补丁必须只改 OS/2 ulCodePageRange1 的日语位，并保持长度与其余字节不变。
+func TestPatchFontJapaneseSupport(t *testing.T) {
+	data, err := assets.ReadFont("WenYuanSerifSC-Bold.ttf")
+	if err != nil || len(data) == 0 {
+		t.Fatalf("读取内嵌文渊字体失败: %v", err)
+	}
+	os2 := -1
+	numTables := int(binary.BigEndian.Uint16(data[4:6]))
+	for i := 0; i < numTables; i++ {
+		rec := 12 + i*16
+		if string(data[rec:rec+4]) == "OS/2" {
+			os2 = int(binary.BigEndian.Uint32(data[rec+8 : rec+12]))
+			break
+		}
+	}
+	if os2 < 0 || os2+82 > len(data) {
+		t.Fatalf("OS/2 表缺失或过短: %d", os2)
+	}
+	before := binary.BigEndian.Uint32(data[os2+78 : os2+82])
+	if before&(1<<17) != 0 {
+		t.Fatalf("原始字体的日语代码页位已是 1，无需补丁")
+	}
+	patched := patchFontJapaneseSupport(data)
+	if len(patched) != len(data) {
+		t.Fatalf("补丁改变了字体长度: %d -> %d", len(data), len(patched))
+	}
+	after := binary.BigEndian.Uint32(patched[os2+78 : os2+82])
+	if after&(1<<17) == 0 {
+		t.Fatalf("补丁后日语代码页位仍为 0: %08x", after)
+	}
+	if after&^uint32(1<<17) != before {
+		t.Fatalf("补丁误改了其它代码页位: %08x -> %08x", before, after)
+	}
+	if binary.BigEndian.Uint32(data[os2+78:os2+82]) != before {
+		t.Fatalf("补丁不应修改原始切片（需复制后再改）")
 	}
 }

@@ -28,7 +28,8 @@ type selectPaint struct {
 	ox    float32
 	oy    float32
 
-	// v3.72：当前绘制文本使用的字体族（空 = 文渊宋体；底栏/提示等切到 fontRound 江城圆体）。
+	// v3.72：当前绘制文本使用的字体族；v3.74 起选曲默认统一使用文渊宋体（对齐 RB_悠久 原始项目做法，
+	// 动态中文/日文均为宋体，不再大面积切到圆体黑体）。
 	font string
 }
 
@@ -196,12 +197,9 @@ func (p *selectPaint) drawTopBar() {
 	p.textOutlinedBox("1ST", 506, 4, 140, 50, 36, render.Hex(0x5b2b5e), render.Hex(0xfff2cf), 700, 0)
 }
 
-// drawBottomBar 绘制原版 menu_under_base 底栏：上方提示语，木纹内三枚圆体按钮 + 右侧曲库摘要。
+// drawBottomBar 绘制原版 menu_under_base 底栏：上方提示语，木纹内三枚按钮 + 右侧曲库摘要。
 func (p *selectPaint) drawBottomBar() {
 	s := p.s
-	oldFont := p.font
-	p.font = fontRound
-	defer func() { p.font = oldFont }()
 
 	p.blitRaw("r6/menu/menu_under_base", -1, 1230, 770, 130, 1)
 	// 提示语（放在底栏木纹下方留白带，不遮挡 5 行网格的最后一行；沿用原版居中细提示语风格）
@@ -607,15 +605,11 @@ func (p *selectPaint) drawMainPanel() {
 		p.blitGeo("r6/music/main_mj_base_b", selectCoverRect.X, selectCoverRect.Y, 218, 218, 1)
 		p.drawCoverImage(nil, selectCoverImgRect.X, selectCoverImgRect.Y, 212, 212)
 		p.textBox("尚未选择歌曲目录", 277, oy+43, 214, 26, 16, selInk, 700, 0, 1)
-		// 未选曲空态是操作提示（不是曲目数据），统一黑体/圆体。
-		restoreFont := p.useFont(fontRound)
-		p.textBox("尚未选择歌曲目录", 277, oy+43, 214, 26, 16, selInk, 700, 0, 1)
 		p.textBox("支持 .rb / .rbproj / .ply", 277, oy+79, 214, 20, 12, selInkSoft, 400, 0, 1)
 		p.textBox("点击左下角「选择歌曲目录」", 277, oy+105, 214, 20, 12, selInkSoft, 400, 0, 1)
 		p.textBox("选择歌曲所在文件夹后即可选曲", 277, oy+127, 214, 20, 12, selInkSoft, 400, 0, 1)
 		p.blitRaw("r6/music/main_decide_bt_base", selectDecideRect.X, selectDecideRect.Y, 240, 90, 0.4)
 		p.textBox("游玩此乐曲", selectDecideRect.X+29, selectDecideRect.Y+25, 182, 40, 22, rgba(255, 255, 255, 0.7), 700, 1, 1)
-		restoreFont()
 		animOff()
 		return
 	}
@@ -635,11 +629,11 @@ func (p *selectPaint) drawMainPanel() {
 		p.roundBorder(selectCoverRect.X, selectCoverRect.Y, 218, 218, 8, 2, rgba(0, 0, 0, 0), rgba(255, 226, 140, 0.85))
 	}
 
-	// 曲名 / 艺术家
-	title := p.shrinkText(so.Title, 15, 208, 600)
-	artist := p.shrinkText(so.Artist, 13, 208, 400)
-	p.textBox(title, ox+269, oy+69, 212, 22, 15, selInk, 600, 0, 1)
-	p.textBox(artist, ox+269, oy+117, 212, 22, 13, selInkSoft, 400, 0, 1)
+	// 曲名 / 艺术家：官方标准为粉紫色宋体（对照原版选曲主面板）。
+	title := p.shrinkText(so.Title, 15, 208, 700)
+	artist := p.shrinkText(so.Artist, 13, 208, 700)
+	p.textBox(title, ox+269, oy+69, 212, 22, 15, vsMagenta, 700, 0, 1)
+	p.textBox(artist, ox+269, oy+117, 212, 22, 13, vsMagenta, 700, 0, 1)
 
 	// BPM 数字 bpm_as_00..09（18×22，步进 11）+ 波浪 bpm_as_10
 	if so.Bpm > 0 {
@@ -695,10 +689,8 @@ func (p *selectPaint) drawMainPanel() {
 	if p.s.hoverDecide {
 		p.roundRect(dr.X+10, dr.Y+10, dr.W-20, dr.H-20, 24, rgba(255, 255, 255, 0.10))
 	}
-	// 官方按钮字为白字 + 深紫描边、圆体/黑体字形（与 GMVS「开始游玩」一致）；曲名/艺术家信息才是宋体。
-	restoreFont := p.useFont(fontRound)
+	// 官方按钮字为白字 + 深紫描边；v3.74 起统一文渊宋体（与 RB_悠久 原始项目一致）。
 	p.textOutlinedBox("游玩此乐曲", dr.X+29, dr.Y+24, 182, 42, 24, render.Hex(0xfff4ff), render.Hex(0x3d0c5c), 700, 1)
-	restoreFont()
 }
 
 // ── 排序条 ────────────────────────────────────────────────────────────────
@@ -708,8 +700,6 @@ func (p *selectPaint) drawMainPanel() {
 // 通关 5 / 评级 8 / 技能率 10）。
 func (p *selectPaint) drawSortBar() {
 	s := p.s
-	// 底栏排序/筛选标签是圆体黑字（对齐原版烘焙的 gothic 标签），不是宋体。
-	defer p.useFont(fontRound)()
 	sy := selectSortY
 	p.blitGeo("r6/music/sort_base", 0, sy, 768, 52, 1)
 
@@ -783,8 +773,6 @@ func (p *selectPaint) drawAvatarCard(idx int, x, y, size float32) {
 // drawSortPopup 复刻原版排序弹层 sort_select_base（8 行）；v3.66 加入上滑淡入/淡出过渡。
 func (p *selectPaint) drawSortPopup() {
 	s := p.s
-	// 排序弹层文字为黑体/圆体（原版 sort_bt_title 为 gothic）。
-	defer p.useFont(fontRound)()
 	if s.sortAnim <= 0 {
 		return
 	}
@@ -836,15 +824,15 @@ func (p *selectPaint) drawGenrePopup() {
 		}
 		p.blitRaw("r6/music/"+sdw, r.X-4, r.Y-4, sw, 40, 1)
 		if selected {
-			// v3.70：原版选中态粉色外框（普通按钮 select_00 98×50；76 宽流派按钮 select_02 82×50）。
+			// 原版选中态粉色外框（普通按钮 select_00 98×50；76 宽流派按钮 select_02 82×50）。
+			// 选中框本身就是完整单层框，不再额外叠 roundBorder 黄色描边，避免「双层框」。
 			selAsset, selW := "shibori_bt_select_00", float32(98)
 			if dw < 90 {
 				selAsset, selW = "shibori_bt_select_02", 82
 			}
 			p.blitRaw("r6/music/"+selAsset, r.X+(r.W-selW)/2, r.Y+(r.H-50)/2, selW, 50, 1)
-			// v3.70：原版 shibori_bt_select_eff_00 高光段（26×6）落在选中框顶部亮条。
+			// 原版 shibori_bt_select_eff_00 高光段（26×6）落在选中框顶部亮条。
 			p.blitRaw("r6/music/shibori_bt_select_eff_00", r.X+r.W-42, r.Y+(r.H-50)/2+2, 26, 6, 0.85)
-			p.roundBorder(r.X-3, r.Y-3, r.W+6, r.H+6, 10, 2, rgba(255, 210, 63, 0.24), rgba(255, 230, 120, 0.96))
 		} else if s.hoverFilterKind == kind && s.hoverFilterIdx == idx {
 			p.roundRect(r.X-2, r.Y-2, r.W+4, r.H+4, 8, rgba(255, 255, 255, 0.22))
 		}
@@ -887,8 +875,6 @@ func (p *selectPaint) drawGenrePopup() {
 // 6 个 186×62 彩色按钮（genre_select_bt_00..05_clean + 共享阴影 sdw），坐标对齐 dl_m_genre_select.json。
 func (p *selectPaint) drawGenrePicker() {
 	s := p.s
-	// 弹层标题与 6 个彩色按钮文案为黑体/圆体。
-	defer p.useFont(fontRound)()
 	if s.genrePickAnim <= 0 {
 		return
 	}
@@ -946,9 +932,6 @@ func (p *selectPaint) infoText() string {
 
 func (p *selectPaint) drawInfoBar() {
 	s := p.s
-	oldFont := p.font
-	p.font = fontRound
-	defer func() { p.font = oldFont }()
 	iy := selectInfoY
 	p.blitGeo("r6/music/info_base", 15, iy, 738, 48, 1)
 	// v3.69：常驻流派快速切换条（参考图 ジャンル別 标签行）——点击直接筛选/取消流派。
@@ -960,12 +943,10 @@ func (p *selectPaint) drawInfoBar() {
 		p.textShadowBox("点击切换", 18, iy+22, 62, 16, 8.5, rgba(255, 240, 200, 0.92), 1)
 		for i := 0; i < len(selectGenreLabels); i++ {
 			r := selectGenreTabRect(i)
-			if s.filter == i {
-				// v3.70：选中流派标签叠原版 shibori_bt_select_02 粉色外框（82×50 居中）。
-				p.blitRaw("r6/music/shibori_bt_select_02", r.X+(r.W-82)/2, r.Y+(r.H-50)/2, 82, 50, 1)
-			}
 			p.blitRaw("r6/music/shibori_bt_genre_"+selectGenreTexKeys[i]+"_clean", r.X, r.Y, r.W, r.H, 1)
 			if s.filter == i {
+				// 流派标签选中态只保留单层金色描边；不再叠 shibori_bt_select_02（50 高的粉色上下条
+				// 会伸出 32 高的按钮，形成上下双层的粉色外框）。
 				p.roundBorder(r.X-1, r.Y-1, r.W+2, r.H+2, 7, 2, rgba(255, 210, 63, 0.28), rgba(255, 233, 140, 0.98))
 			}
 			if s.hoverGenreTab == i && s.filter != i {
@@ -1033,10 +1014,10 @@ func (p *selectPaint) drawCardGrid() {
 
 		// 封面 120×120 @ 槽内 (20,19)
 		p.drawCoverImage(so, x+20, y+19, 120, 120)
-		// 曲名 / 艺术家
-		t := p.shrinkText(so.Title, 14, 144, 600)
+		// 曲名 / 艺术家（对照原版标准：曲名为粉紫色宋体，艺术家为深色）
+		t := p.shrinkText(so.Title, 14, 144, 700)
 		a := p.shrinkText(so.Artist, 11, 144, 400)
-		p.textBox(t, x+146, y+25, 144, 20, 14, selInk, 600, 0, 1)
+		p.textBox(t, x+146, y+25, 144, 20, 14, vsMagenta, 700, 0, 1)
 		p.textBox(a, x+146, y+56, 144, 20, 11, selInkSoft, 400, 0, 1)
 
 		// 难度徽章 52×52 @ 槽内 (239,87)
@@ -1092,8 +1073,6 @@ func selectScaleRect(r selectRect, cx, cy, sc float32) selectRect {
 
 func (p *selectPaint) drawCoverMenu() {
 	s := p.s
-	// 封面菜单按钮/提示为黑体/圆体。
-	defer p.useFont(fontRound)()
 	if s.coverAnim <= 0 {
 		return
 	}
