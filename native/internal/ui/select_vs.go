@@ -66,6 +66,7 @@ func (a *App) selectOpenVS() {
 	s.coverOpen = false
 	s.sortOpen = false
 	s.genreOpen = false
+	s.genrePickOpen = false
 	s.vsOpen = true
 	s.vsAnim = 0
 	s.vsT = 0
@@ -251,11 +252,14 @@ func (a *App) drawSelectVS(c *canvas, box render.Rect, u float32) {
 			bx = 382
 		}
 		by := float32(99)
-		p.vsSpr("rfui/gmvs_vs_player_base_red", bx, by, 1)
+		// v3.70：YOU 用红色面板 + you_red，RIVAL 用原版蓝色面板 + rival_blue（对齐官方截图）。
+		baseAsset := "rfui/gmvs_vs_player_base_red"
 		banner := "rfui/gmvs_vs_player_you_red"
 		if side == 1 {
-			banner = "rfui/gmvs_vs_player_rival_red"
+			baseAsset = "rfui/gmvs_vs_player_base_blue"
+			banner = "rfui/gmvs_vs_player_rival_blue"
 		}
+		p.vsSpr(baseAsset, bx, by, 1)
 		p.vsSpr(banner, bx+13, by+15, 1)
 
 		// 两个 160×230 立绘窗：左＝角色卡主立绘，右＝随行吉祥物。
@@ -360,10 +364,13 @@ func (a *App) drawSelectVS(c *canvas, box render.Rect, u float32) {
 	if s.vsHover == vsHoverMinus {
 		p.roundBorder(523, 695, 50, 50, 10, 2, rgba(0, 0, 0, 0), rgba(255, 255, 255, 0.9))
 	}
+	// v3.70：接入原版 gmvs_hspeed_bt_sdw 按钮阴影（官方 AFP：减 @529,701 / 加 @679,701）。
+	p.vsSpr("rfui/gmvs_hspeed_bt_sdw", 529, 701, 1)
 	p.vsSpr("rfui/gmvs_hspeed_bt_minus", 527, 699, 1)
 	if s.vsHover == vsHoverPlus {
 		p.roundBorder(673, 695, 50, 50, 10, 2, rgba(0, 0, 0, 0), rgba(255, 255, 255, 0.9))
 	}
+	p.vsSpr("rfui/gmvs_hspeed_bt_sdw", 679, 701, 1)
 	p.vsSpr("rfui/gmvs_hspeed_bt_plus", 677, 699, 1)
 	tenths := int(s.vsSpeedTenth + 0.5)
 	if tenths < int(demoSpeedMin*10) {
@@ -386,16 +393,36 @@ func (a *App) drawSelectVS(c *canvas, box render.Rect, u float32) {
 			p.roundBorder(r.X-2, r.Y-2, 68, 68, 34, 2, rgba(0, 0, 0, 0), rgba(255, 240, 180, 0.9))
 		}
 		if s.vsColor == i {
-			// 选中态：官方选中环 + 白色高亮描边（三色按钮图形已烘焙在 gmvs_color_base 内）。
-			p.roundBorder(r.X, r.Y, 64, 64, 32, 2.6, rgba(0, 0, 0, 0), rgba(255, 255, 255, 0.92))
-			p.vsSpr("rfui/gmvs_color_select_01", r.X, r.Y, 0.9)
+			// v3.70：选中态使用原版 gmvs_color_select_00 桃红选中环 + 01 高光圈加法提亮。
+			p.vsSpr("rfui/gmvs_color_select_00", r.X, r.Y, 1)
+			p.c.r.SetAdditive(true)
+			p.vsSpr("rfui/gmvs_color_select_01", r.X, r.Y, 0.42)
+			p.c.r.SetAdditive(false)
 		}
 	}
 
 	// 6) v3.69 官方公共菜单框：顶部木纹横幅 + 右上倒计时球、底部木纹底栏（素材 770 宽，左右各出 1px）。
 	p.vsSpr("r6/menu/menu_under_base", -1, 1360-130, 1)
 	p.vsSpr("r6/menu/menu_up_base", -1, 0, 1)
+	// v3.70：倒计时球完整层叠（timer_base_eff 118×118 紫晕底 + timer_base 106×106 + 56 帧 gmvs_time_eff 星屑加法）。
+	if p.c.r.HasImage("r6/menu/timer_base_eff") {
+		p.vsSpr("r6/menu/timer_base_eff", vsTimerBaseX-6, vsTimerBaseY-6, 1)
+	}
 	p.vsSpr("r6/menu/timer_base", vsTimerBaseX, vsTimerBaseY, 1)
+	effFrame := int(s.vsT*60) % 56
+	if effFrame < 0 {
+		effFrame += 56
+	}
+	timerEff := fmt.Sprintf("rfui/gmvs_time_eff_%02d", effFrame)
+	if !p.c.r.HasImage(timerEff) {
+		timerEff = fmt.Sprintf("r6/menu/timer_eff_%02d", effFrame)
+	}
+	if p.c.r.HasImage(timerEff) {
+		// 原版计时球星屑特效为 48×48 黑底 RGB 帧；放大 2× 居中覆盖球体并做加法叠加。
+		p.c.r.SetAdditive(true)
+		p.blitRaw(timerEff, vsTimerBaseX+5, vsTimerBaseY+5, 96, 96, 0.9)
+		p.c.r.SetAdditive(false)
+	}
 	sec := int(math.Ceil(float64(s.vsTimeLeft)))
 	if sec < 0 {
 		sec = 0

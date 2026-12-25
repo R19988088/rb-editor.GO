@@ -109,4 +109,26 @@ func TestSelectVSShot(t *testing.T) {
 			f2.Close()
 		}
 	}
+
+	// 附加：打开 v3.70 原版 genre_select_base_clean 流派选择弹层。
+	s.genreOpen = false
+	s.genreAnim = 0
+	s.genrePickOpen = true
+	s.genrePickAnim = 1
+	s.hoverGenrePick = 4
+	for i := 0; i < 3; i++ {
+		if r.Begin(render.Hex(0x070a0f)) {
+			a.Render()
+			r.End()
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if rgba3, cw3, ch3, ok3 := win32.CaptureClientRGBA(a.hwnd); ok3 {
+		img3 := image.NewRGBA(image.Rect(0, 0, cw3, ch3))
+		copy(img3.Pix, rgba3)
+		if f3, err := os.Create(filepath.Join(out, "genre_picker.png")); err == nil {
+			png.Encode(f3, img3)
+			f3.Close()
+		}
+	}
 }

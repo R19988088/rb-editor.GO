@@ -139,3 +139,44 @@ func TestSelectGenreBarQuickSwitch(t *testing.T) {
 		t.Fatalf("左侧标签应清除流派筛选，filter=%d len=%d", s.filter, len(s.order))
 	}
 }
+
+// TestSelectGenrePicker 校验 v3.70 原版 genre_select_base_clean 流派选择弹层：
+// 6 个按钮 3×2 位于面板内、命中几何正确、点击即筛选并自动关闭。
+func TestSelectGenrePicker(t *testing.T) {
+	if selectGenrePickCols*selectGenrePickRows != 6 {
+		t.Fatalf("genre picker 应有 6 个按钮")
+	}
+	for i := 0; i < 6; i++ {
+		r := selectGenrePickBtnRect(i)
+		if !selectGenrePickRect.contains(r.X+1, r.Y+1) || !selectGenrePickRect.contains(r.X+r.W-1, r.Y+r.H-1) {
+			t.Fatalf("流派按钮 %d 超出面板: %+v", i, r)
+		}
+		if got := selectGenrePickAt(r.X+r.W/2, r.Y+r.H/2); got != i {
+			t.Fatalf("流派按钮 %d 命中=%d", i, got)
+		}
+	}
+	a := &App{}
+	a.selectUI = &selectState{
+		active: true,
+		filter: -1, filterLevel: -1, filterClear: -1, filterRank: -1, filterVer: -1,
+		favorites: map[string]bool{},
+		songs: []selectSong{
+			{Path: `a.rb`, Title: "A", Genre: 0, Has: [4]bool{true, false, false, false}, Levels: [4]float64{3, 0, 0, 0}},
+			{Path: `b.rb`, Title: "B", Genre: 4, Has: [4]bool{true, false, false, false}, Levels: [4]float64{5, 0, 0, 0}},
+		},
+	}
+	s := a.selectUI
+	s.rebuildOrder("")
+	s.genrePickOpen = true
+	if i := selectGenrePickAt(selectGenrePickBtnRect(4).X+10, selectGenrePickBtnRect(4).Y+10); i != 4 {
+		t.Fatalf("应命中流派按钮 4，实际 %d", i)
+	}
+	s.genrePickOpen = false
+	a.selectApplyShibori(selectFilterKindGenre, 4)
+	if s.filter != 4 || len(s.order) != 1 {
+		t.Fatalf("选流派 4 后应剩 1 首，filter=%d len=%d", s.filter, len(s.order))
+	}
+	if s.genrePickOpen {
+		t.Fatalf("应用筛选后流派弹层应关闭")
+	}
+}

@@ -3818,6 +3818,12 @@ func (a *App) drawDemoCourt(c *canvas, L demoLayout, side chart.Side, withBg boo
 				if a.demo != nil && a.demo.clearMix > 0 && c.r.HasImage("gm/gm_bg_classic_clear_comp") {
 					c.r.DrawImageOpacity("gm/gm_bg_classic_clear_comp", dst, float32(math.Min(1, a.demo.clearMix)))
 				}
+				// v3.70：接入原版 gm_bg_clear_eff 白金闪光叠加层（clearMix 淡入）。
+				if a.demo != nil && a.demo.clearMix > 0 && c.r.HasImage("gm/gm_bg_clear_eff") {
+					c.r.SetAdditive(true)
+					c.r.DrawImageOpacity("gm/gm_bg_clear_eff", dst, float32(math.Min(1, a.demo.clearMix))*0.72)
+					c.r.SetAdditive(false)
+				}
 				c.r.FillRect(box, rgba(0, 0, 0, 0.35))
 				// shader_3 内边框（classic theme=0）：edge=(136,188,235)/255，
 				// line = 1 − smoothstep(0.35, 1.5, min(inset.x, inset.y))，mix(ink, edge, line×0.72)。

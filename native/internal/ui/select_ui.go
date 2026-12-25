@@ -220,6 +220,7 @@ func (a *App) drawSelectScreen(c *canvas) {
 	p.drawCardGrid()
 	p.drawSortPopup()
 	p.drawGenrePopup()
+	p.drawGenrePicker()
 	p.drawCoverMenu()
 	if s.starting {
 		p.fillRect(0, selectTrimTop, selectLogicalW, selectTrimBottom-selectTrimTop, rgba(0, 0, 0, 0.52))
@@ -687,10 +688,24 @@ func (p *selectPaint) drawGenrePopup() {
 	p.blitGeo("r6/music/shibori_select_base", selectShiboriPopupRect.X, selectShiboriPopupRect.Y, selectShiboriPopupRect.W, selectShiboriPopupRect.H, 1)
 
 	drawOpt := func(kind, idx int, r selectRect, asset string, dw, dh float32, selected bool) {
-		if selected {
-			p.roundBorder(r.X-3, r.Y-3, r.W+6, r.H+6, 10, 2, rgba(255, 210, 63, 0.24), rgba(255, 230, 120, 0.96))
+		// v3.70：接入原版 shibori_bt_sdw* 阴影底板（92×32 用 sdwa，76×32 流派用 sdwc）。
+		sdw := "shibori_bt_sdwa"
+		sw := float32(100)
+		if dw < 90 {
+			sdw, sw = "shibori_bt_sdwc", 84
 		}
-		if s.hoverFilterKind == kind && s.hoverFilterIdx == idx && !selected {
+		p.blitRaw("r6/music/"+sdw, r.X-4, r.Y-4, sw, 40, 1)
+		if selected {
+			// v3.70：原版选中态粉色外框（普通按钮 select_00 98×50；76 宽流派按钮 select_02 82×50）。
+			selAsset, selW := "shibori_bt_select_00", float32(98)
+			if dw < 90 {
+				selAsset, selW = "shibori_bt_select_02", 82
+			}
+			p.blitRaw("r6/music/"+selAsset, r.X+(r.W-selW)/2, r.Y+(r.H-50)/2, selW, 50, 1)
+			// v3.70：原版 shibori_bt_select_eff_00 高光段（26×6）落在选中框顶部亮条。
+			p.blitRaw("r6/music/shibori_bt_select_eff_00", r.X+r.W-42, r.Y+(r.H-50)/2+2, 26, 6, 0.85)
+			p.roundBorder(r.X-3, r.Y-3, r.W+6, r.H+6, 10, 2, rgba(255, 210, 63, 0.24), rgba(255, 230, 120, 0.96))
+		} else if s.hoverFilterKind == kind && s.hoverFilterIdx == idx {
 			p.roundRect(r.X-2, r.Y-2, r.W+4, r.H+4, 8, rgba(255, 255, 255, 0.22))
 		}
 		x := r.X + (r.W-dw)/2
@@ -725,6 +740,39 @@ func (p *selectPaint) drawGenrePopup() {
 		r := selectShiboriGenreRect(i)
 		// 流派素材 76×32，居中放进 92×32 命中框
 		drawOpt(selectFilterKindGenre, i, r, fmt.Sprintf("shibori_bt_genre_%02d", i), 76, 32, s.filter == i)
+	}
+}
+
+// drawGenrePicker 绘制 v3.70 原版流派选择弹层（genre_select_base_clean 730×282 @ (20,540)）：
+// 6 个 186×62 彩色按钮（genre_select_bt_00..05_clean + 共享阴影 sdw），坐标对齐 dl_m_genre_select.json。
+func (p *selectPaint) drawGenrePicker() {
+	s := p.s
+	if s.genrePickAnim <= 0 {
+		return
+	}
+	e := selectEaseOutCubic(s.genrePickAnim)
+	p.fillRect(0, 0, selectLogicalW, selectLogicalH, rgba(0, 0, 0, 0.46*e))
+	p.blitGeo("r6/music/genre_select_base_clean", selectGenrePickRect.X, selectGenrePickRect.Y, selectGenrePickRect.W, selectGenrePickRect.H, 1)
+	// 木质标题栏与提示（原版底图标题被擦除为 _clean，按本地化用中文绘制）。
+	p.textShadowBox("流派选择", 36, 545, 180, 24, 17, selWhite, 1)
+	if s.filter >= 0 && s.filter < len(selectGenreLabels) {
+		p.textBox("当前："+selectGenreLabels[s.filter], 228, 548, 230, 20, 11.5, selGold, 600, 1, 1)
+	} else {
+		p.textBox("当前：全部流派", 228, 548, 160, 20, 11.5, rgba(255, 238, 198, 0.9), 600, 1, 1)
+	}
+	p.textBox("点击切换 · 再点取消 · Esc / 点击外部关闭", 430, 548, 300, 20, 10.5, rgba(255, 238, 198, 0.88), 400, 1, 1)
+	for i := 0; i < selectGenrePickCols*selectGenrePickRows; i++ {
+		r := selectGenrePickBtnRect(i)
+		hover := s.hoverGenrePick == i
+		p.blitRaw("r6/music/genre_select_bt_sdw", r.X-1, r.Y-1, 194, 70, 1)
+		p.blitRaw(fmt.Sprintf("r6/music/genre_select_bt_%02d_clean", i), r.X, r.Y, r.W, r.H, 1)
+		if s.filter == i {
+			p.roundBorder(r.X-2, r.Y-2, r.W+4, r.H+4, 12, 2.4, rgba(255, 215, 90, 0.3), rgba(255, 238, 150, 0.98))
+		}
+		if hover {
+			p.roundRect(r.X+3, r.Y+3, r.W-6, r.H-6, 10, rgba(255, 255, 255, 0.18))
+		}
+		p.textShadowBox(p.shrinkText(selectGenrePickLabels[i], 20, r.W-16, 700), r.X, r.Y, r.W, r.H, 20, selWhite, 1)
 	}
 }
 
@@ -766,6 +814,10 @@ func (p *selectPaint) drawInfoBar() {
 		p.textShadowBox("点击切换", 18, 738, 62, 16, 8.5, rgba(255, 240, 200, 0.92), 1)
 		for i := 0; i < len(selectGenreLabels); i++ {
 			r := selectGenreTabRect(i)
+			if s.filter == i {
+				// v3.70：选中流派标签叠原版 shibori_bt_select_02 粉色外框（82×50 居中）。
+				p.blitRaw("r6/music/shibori_bt_select_02", r.X+(r.W-82)/2, r.Y+(r.H-50)/2, 82, 50, 1)
+			}
 			p.blitRaw("r6/music/shibori_bt_genre_"+selectGenreTexKeys[i]+"_clean", r.X, r.Y, r.W, r.H, 1)
 			if s.filter == i {
 				p.roundBorder(r.X-1, r.Y-1, r.W+2, r.H+2, 7, 2, rgba(255, 210, 63, 0.28), rgba(255, 233, 140, 0.98))
@@ -863,6 +915,13 @@ func (p *selectPaint) drawCardGrid() {
 		if slot == s.sel {
 			p.blitGeo("r6/music/card_select", x+3, y-3, 320, 162, 1)
 			p.blitGeo("r6/music/card_base_light", x-1, y-1, 328, 158, 1)
+			// v3.70：原版选中卡片高光条（card_select_eff_01 318×6 铺顶边，eff_00 52×6 点缀左下）。
+			if p.c.r.HasImage("r6/music/card_select_eff_01") {
+				p.blitRaw("r6/music/card_select_eff_01", x+3, y+1, 318, 6, 0.92)
+			}
+			if p.c.r.HasImage("r6/music/card_select_eff_00") {
+				p.blitRaw("r6/music/card_select_eff_00", x+3, y+selectCardH-7, 52, 6, 0.8)
+			}
 			// v3.66：切换选中项/难度时描边高亮爆光，随 selAnim 渐隐（约 0.18s）。
 			if s.selAnim < 1 {
 				g := 1 - selectEaseOutCubic(s.selAnim)
