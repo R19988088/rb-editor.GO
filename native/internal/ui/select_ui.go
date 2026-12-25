@@ -39,6 +39,13 @@ func (p *selectPaint) curFont() string {
 	return fontSerif
 }
 
+// useFont 临时切换后续文字字体族，返回恢复函数（配合 defer 使用）。
+func (p *selectPaint) useFont(fam string) func() {
+	old := p.font
+	p.font = fam
+	return func() { p.font = old }
+}
+
 func (p *selectPaint) effAlpha(a float32) float32 {
 	if p.alpha <= 0 {
 		return 0
@@ -600,11 +607,15 @@ func (p *selectPaint) drawMainPanel() {
 		p.blitGeo("r6/music/main_mj_base_b", selectCoverRect.X, selectCoverRect.Y, 218, 218, 1)
 		p.drawCoverImage(nil, selectCoverImgRect.X, selectCoverImgRect.Y, 212, 212)
 		p.textBox("尚未选择歌曲目录", 277, oy+43, 214, 26, 16, selInk, 700, 0, 1)
+		// 未选曲空态是操作提示（不是曲目数据），统一黑体/圆体。
+		restoreFont := p.useFont(fontRound)
+		p.textBox("尚未选择歌曲目录", 277, oy+43, 214, 26, 16, selInk, 700, 0, 1)
 		p.textBox("支持 .rb / .rbproj / .ply", 277, oy+79, 214, 20, 12, selInkSoft, 400, 0, 1)
 		p.textBox("点击左下角「选择歌曲目录」", 277, oy+105, 214, 20, 12, selInkSoft, 400, 0, 1)
 		p.textBox("选择歌曲所在文件夹后即可选曲", 277, oy+127, 214, 20, 12, selInkSoft, 400, 0, 1)
 		p.blitRaw("r6/music/main_decide_bt_base", selectDecideRect.X, selectDecideRect.Y, 240, 90, 0.4)
 		p.textBox("游玩此乐曲", selectDecideRect.X+29, selectDecideRect.Y+25, 182, 40, 22, rgba(255, 255, 255, 0.7), 700, 1, 1)
+		restoreFont()
 		animOff()
 		return
 	}
@@ -684,8 +695,10 @@ func (p *selectPaint) drawMainPanel() {
 	if p.s.hoverDecide {
 		p.roundRect(dr.X+10, dr.Y+10, dr.W-20, dr.H-20, 24, rgba(255, 255, 255, 0.10))
 	}
-	// 官方按钮字为白字 + 深紫描边（与 GMVS「开始游玩」一致），不是深紫字。
+	// 官方按钮字为白字 + 深紫描边、圆体/黑体字形（与 GMVS「开始游玩」一致）；曲名/艺术家信息才是宋体。
+	restoreFont := p.useFont(fontRound)
 	p.textOutlinedBox("游玩此乐曲", dr.X+29, dr.Y+24, 182, 42, 24, render.Hex(0xfff4ff), render.Hex(0x3d0c5c), 700, 1)
+	restoreFont()
 }
 
 // ── 排序条 ────────────────────────────────────────────────────────────────
@@ -695,6 +708,8 @@ func (p *selectPaint) drawMainPanel() {
 // 通关 5 / 评级 8 / 技能率 10）。
 func (p *selectPaint) drawSortBar() {
 	s := p.s
+	// 底栏排序/筛选标签是圆体黑字（对齐原版烘焙的 gothic 标签），不是宋体。
+	defer p.useFont(fontRound)()
 	sy := selectSortY
 	p.blitGeo("r6/music/sort_base", 0, sy, 768, 52, 1)
 
@@ -768,6 +783,8 @@ func (p *selectPaint) drawAvatarCard(idx int, x, y, size float32) {
 // drawSortPopup 复刻原版排序弹层 sort_select_base（8 行）；v3.66 加入上滑淡入/淡出过渡。
 func (p *selectPaint) drawSortPopup() {
 	s := p.s
+	// 排序弹层文字为黑体/圆体（原版 sort_bt_title 为 gothic）。
+	defer p.useFont(fontRound)()
 	if s.sortAnim <= 0 {
 		return
 	}
@@ -870,6 +887,8 @@ func (p *selectPaint) drawGenrePopup() {
 // 6 个 186×62 彩色按钮（genre_select_bt_00..05_clean + 共享阴影 sdw），坐标对齐 dl_m_genre_select.json。
 func (p *selectPaint) drawGenrePicker() {
 	s := p.s
+	// 弹层标题与 6 个彩色按钮文案为黑体/圆体。
+	defer p.useFont(fontRound)()
 	if s.genrePickAnim <= 0 {
 		return
 	}
@@ -1073,6 +1092,8 @@ func selectScaleRect(r selectRect, cx, cy, sc float32) selectRect {
 
 func (p *selectPaint) drawCoverMenu() {
 	s := p.s
+	// 封面菜单按钮/提示为黑体/圆体。
+	defer p.useFont(fontRound)()
 	if s.coverAnim <= 0 {
 		return
 	}

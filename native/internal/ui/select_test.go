@@ -113,6 +113,20 @@ func TestSelectGeometry(t *testing.T) {
 	if selectLevelAt(10, 10) != -1 {
 		t.Fatalf("空白处不应命中等级键")
 	}
+	// v3.72 回归：所有排序键的 jump_bt_* 按钮都必须落在排序条内（流派/通关/评级等不能残留旧 y=676）。
+	for mode, def := range selectJumpDefs {
+		prevRight := float32(-1)
+		for i := 0; i < def.count; i++ {
+			r := selectJumpRect(mode, i)
+			if r.Y < selectSortY || r.Y+r.H > selectSortY+52 || r.X < 0 || r.X+r.W > selectLogicalW+0.01 {
+				t.Fatalf("排序键 %d 第 %d 个跳转按钮越界: %+v", mode, i, r)
+			}
+			if r.X < prevRight {
+				t.Fatalf("排序键 %d 第 %d 个跳转按钮重叠: %+v", mode, i, r)
+			}
+			prevRight = r.X + r.W
+		}
+	}
 }
 
 // TestSelectScanRealPLYDir 扫描官方 .ply 目录：按 _b/_m/_h/_w/_wh/_s 分组，多难度合并为一首。

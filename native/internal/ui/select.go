@@ -302,11 +302,9 @@ func selectJumpRect(sortMode, i int) selectRect {
 	if sortMode == 0 {
 		return selectLevelJumpRect(i)
 	}
-	y := float32(676)
-	if d.h < 32 {
-		return selectRect{selectJumpX0 + d.step*float32(i), selectJumpY, d.w, d.h}
-	}
-	return selectRect{selectJumpX0 + d.step*float32(i), y, d.w, d.h}
+	// v3.72 修复：所有排序键的跳转按钮都跟随排序条上移到 selectJumpY；
+	// 此前非等级键（流派/通关/评级等 h=32）仍写死旧布局 y=676，卡片网格上移后会悬浮在网格里。
+	return selectRect{selectJumpX0 + d.step*float32(i), selectJumpY, d.w, d.h}
 }
 
 // 列表显示快照（空/非空提示）。
