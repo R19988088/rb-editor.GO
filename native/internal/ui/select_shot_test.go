@@ -59,11 +59,11 @@ func TestSelectScreenShot(t *testing.T) {
 	}
 	deadline := time.Now().Add(15 * time.Second)
 	for s.scanning && time.Now().Before(deadline) {
-		a.selectTick()
+		a.Tick()
 		time.Sleep(10 * time.Millisecond)
 	}
-	for i := 0; i < 8; i++ {
-		a.selectTick()
+	for i := 0; i < 24; i++ {
+		a.Tick()
 	}
 	t.Logf("songs=%d order=%d scanned=%d failed=%d", len(s.songs), len(s.order), s.scanned, s.failed)
 	if len(s.order) == 0 {
@@ -72,8 +72,8 @@ func TestSelectScreenShot(t *testing.T) {
 	shot("select_grid.png")
 	// 展开封面菜单（等动画）
 	a.selectOpenCoverMenu()
-	for i := 0; i < 12; i++ {
-		a.selectTick()
+	for i := 0; i < 24; i++ {
+		a.Tick()
 	}
 	shot("select_cover_menu.png")
 	// 切换排序+筛选（中段）

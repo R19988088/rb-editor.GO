@@ -22,23 +22,50 @@ type selectPaint struct {
 	box render.Rect
 	u   float32
 	s   *selectState
+
+	// v3.66：过渡动画用——整组透明度与逻辑偏移（px 时叠加，动画结束恢复 1/0）。
+	alpha float32
+	ox    float32
+	oy    float32
+}
+
+func (p *selectPaint) effAlpha(a float32) float32 {
+	if p.alpha <= 0 {
+		return 0
+	}
+	a *= p.alpha
+	if a > 1 {
+		return 1
+	}
+	return a
 }
 
 func (p *selectPaint) px(x, y float32) (float32, float32) {
-	return p.box.L + x*p.u, p.box.T + y*p.u
+	return p.box.L + (x+p.ox)*p.u, p.box.T + (y+p.oy)*p.u
 }
 
 func (p *selectPaint) fillRect(x, y, w, h float32, col render.Color) {
+	if col.A = p.effAlpha(col.A); col.A <= 0 {
+		return
+	}
 	l, t := p.px(x, y)
 	p.c.r.FillRect(rect(l, t, w*p.u, h*p.u), col)
 }
 
 func (p *selectPaint) roundRect(x, y, w, h, rad float32, col render.Color) {
+	if col.A = p.effAlpha(col.A); col.A <= 0 {
+		return
+	}
 	l, t := p.px(x, y)
 	p.c.r.FillRoundedRect(rect(l, t, w*p.u, h*p.u), rad*p.u, rad*p.u, col)
 }
 
 func (p *selectPaint) roundBorder(x, y, w, h, rad, bw float32, fill, border render.Color) {
+	fill.A = p.effAlpha(fill.A)
+	border.A = p.effAlpha(border.A)
+	if fill.A <= 0 && border.A <= 0 {
+		return
+	}
 	l, t := p.px(x, y)
 	r := rect(l, t, w*p.u, h*p.u)
 	if fill.A > 0 {
@@ -51,6 +78,7 @@ func (p *selectPaint) roundBorder(x, y, w, h, rad, bw float32, fill, border rend
 
 // blitRaw 把整张贴图缩放到逻辑矩形 (x,y,w,h)。
 func (p *selectPaint) blitRaw(asset string, x, y, w, h, alpha float32) bool {
+	alpha = p.effAlpha(alpha)
 	if alpha <= 0 || w <= 0 || h <= 0 {
 		return false
 	}
@@ -64,6 +92,7 @@ func (p *selectPaint) blitRaw(asset string, x, y, w, h, alpha float32) bool {
 
 // blitGeo 复刻 RB_悠久 gfx.Canvas.BlitGeo：贴图带 +2px 边距，按逻辑内容盒 (x,y,gw,gh) 居中绘制原始像素尺寸。
 func (p *selectPaint) blitGeo(asset string, x, y, gw, gh, alpha float32) bool {
+	alpha = p.effAlpha(alpha)
 	if alpha <= 0 || gw <= 0 || gh <= 0 {
 		return false
 	}
@@ -83,6 +112,9 @@ func (p *selectPaint) blitGeo(asset string, x, y, gw, gh, alpha float32) bool {
 
 func (p *selectPaint) textBox(s string, x, y, w, h, size float32, col render.Color, weight, align, valign int) {
 	if s == "" || size <= 0 {
+		return
+	}
+	if col.A = p.effAlpha(col.A); col.A <= 0 {
 		return
 	}
 	l, t := p.px(x, y)
@@ -152,24 +184,29 @@ func (a *App) drawSelectScreen(c *canvas) {
 	if s == nil || !s.active {
 		return
 	}
-	// 窗口铺底（左右黑边），再把 768×1360 原版画布等比居中。
-	c.r.FillRect(rect(0, 0, c.w, c.h), render.Hex(0x030b15))
 	box, u := selectBoxFor(c)
 	if u <= 0 {
 		return
 	}
-	p := &selectPaint{a: a, c: c, box: box, u: u, s: s}
-
-	c.r.PushClip(box)
-	c.linearGrad(box.L, box.T, box.R-box.L, box.B-box.T, true,
+	// v3.66：背景渐变铺满整窗（不再留左右/上下黑边），选曲内容按裁掉上下空位后的可视区等比居中。
+	c.linearGrad(0, 0, c.w, c.h, true,
 		render.Stop{Pos: 0, Color: render.Hex(0x103f6d)},
 		render.Stop{Pos: 0.55, Color: render.Hex(0x0a2a4d)},
 		render.Stop{Pos: 1, Color: render.Hex(0x04101f)},
 	)
-	// 顶部高光带（原版 768×6 浅青半透明）
-	p.fillRect(0, 0, selectLogicalW, 6, rgba(95, 212, 255, 0.53))
+	vis := selectVisibleRect(box, u)
+	p := &selectPaint{a: a, c: c, box: box, u: u, s: s, alpha: 1}
+	// 入场过渡：整页从下方 12px（逻辑）滑到原位（缓出），叠加 App 层全屏淡入。
+	enter := selectEaseOutCubic(s.enterT)
+	p.oy = (1 - enter) * 12
+
+	c.r.PushClip(vis)
+	// 顶部高光带（原版 768×6 浅青半透明；跟随裁切后的可视上边）
+	p.fillRect(0, selectTrimTop, selectLogicalW, 5.5, rgba(95, 212, 255, 0.53))
 
 	p.drawDirectoryCard()
+	p.drawProfileCard(selectProfileLeftRect, "friend_card_waku_01", "玩家", s.youName, s.youShop, s.youAvatar, s.youLevel, s.youSkill, s.youRank, s.hoverYouCard)
+	p.drawProfileCard(selectProfileRightRect, "friend_card_waku_02", "对手", s.rivalName, s.rivalShop, s.rivalAvatar, s.rivalLevel, s.rivalSkill, s.rivalRank, s.hoverRivalCard)
 	p.drawStatusStrip()
 	p.drawTabs()
 	p.drawMainPanel()
@@ -180,18 +217,84 @@ func (a *App) drawSelectScreen(c *canvas) {
 	p.drawSortPopup()
 	p.drawGenrePopup()
 	p.drawCoverMenu()
-	p.drawBottomHints()
 	if s.starting {
-		p.fillRect(0, 0, selectLogicalW, selectLogicalH, rgba(0, 0, 0, 0.52))
-		p.roundRect(184, 632, 400, 76, 16, rgba(16, 10, 36, 0.86))
-		p.roundBorder(184, 632, 400, 76, 16, 2, rgba(0, 0, 0, 0), rgba(255, 222, 130, 0.85))
-		p.textShadowBox("正在载入乐曲…", 184, 632, 400, 76, 22, selWhite, 1)
+		p.fillRect(0, selectTrimTop, selectLogicalW, selectTrimBottom-selectTrimTop, rgba(0, 0, 0, 0.52))
+		cy := float32((selectTrimTop + selectTrimBottom) / 2)
+		p.roundRect(184, cy-38, 400, 76, 16, rgba(16, 10, 36, 0.86))
+		p.roundBorder(184, cy-38, 400, 76, 16, 2, rgba(0, 0, 0, 0), rgba(255, 222, 130, 0.85))
+		p.textShadowBox("正在载入乐曲…", 184, cy-38, 400, 76, 22, selWhite, 1)
 	}
 
 	c.r.SetAdditive(false)
 	c.r.PopClip()
-	// 原版画布外框细线，避免与窗口黑边融为一体
-	c.r.FillRoundedRing(rect(box.L-1, box.T-1, box.R-box.L+2, box.B-box.T+2), 2, 2, 1, rgba(120, 170, 220, 0.28))
+}
+
+// ── 顶部左右信息卡（原版 4 人好友卡位：玩家 / 对手） ──────────────────────
+
+// drawProfileCard 绘制一张 190×310 原版好友卡样式的信息卡：木牌名字、店铺、角色立绘、段位贴纸、等级与 TOTAL SKILL 条。
+func (p *selectPaint) drawProfileCard(r selectRect, waku, role, name, shop string, avatar, level, skill, rank int, hover bool) {
+	ax, ay := r.X, r.Y
+	// 羊皮纸底 + 原版金/银边好友卡框
+	p.fillRect(ax+9, ay+10, 172, 290, render.Hex(0xfaf0d8))
+	p.blitGeo("r6/music/"+waku, ax+9, ay+10, 172, 290, 1)
+	if hover {
+		p.roundBorder(ax+6, ay+7, 178, 296, 12, 2.2, rgba(0, 0, 0, 0), rgba(255, 233, 160, 0.85))
+	}
+	// 顶部小徽章位：玩家/对手头像（characard_s_000..085）
+	p.drawAvatarCard(avatar, ax+82, ay+11, 26)
+	// 木牌名字（原版好友卡玩家名位置）
+	p.textShadowBox(p.shrinkText(name, 14.5, 152, 700), ax+14, ay+38, 162, 24, 14.5, selWhite, 1)
+	// 店铺
+	p.textBox(p.shrinkText(shop, 11.5, 150, 600), ax+14, ay+68, 162, 18, 11.5, selInkSoft, 600, 1, 1)
+	p.fillRect(ax+36, ay+89, 118, 1, rgba(125, 100, 64, 0.32))
+
+	// 角色立绘（整张官方 characard 等比，84×120），深棕描金相框 + 段位贴纸
+	pw := float32(84)
+	ph := pw * demoRFAvatarCardH / demoRFAvatarCardW
+	px, py := ax+53, ay+94
+	p.roundRect(px-4, py-4, pw+8, ph+8, 8, render.Hex(0x2f1d0c))
+	p.blitRaw(demoAvatarCardAsset(avatar), px, py, pw, ph, 1)
+	p.roundBorder(px-4, py-4, pw+8, ph+8, 8, 2, rgba(0, 0, 0, 0), rgba(255, 220, 140, 0.92))
+	rk := rank % 8
+	if rk < 0 {
+		rk += 8
+	}
+	p.blitGeo(fmt.Sprintf("r6/music/friend_card_rank_as_%02d", rk), px-12, py-9, 22, 24, 1)
+
+	// 等级 + 身份
+	p.textBox(fmt.Sprintf("Lv.%d · %s", level, role), ax+14, ay+218, 162, 20, 12.5, selInk, 700, 1, 1)
+
+	// 原版 TOTAL SKILL 条（friend_card_as_bg 154×34）
+	sb := selectSkillBarRect
+	p.blitGeo("r6/music/friend_card_as_bg", ax+sb.X, ay+sb.Y, sb.W, sb.H, 1)
+	p.textBox("TOTAL SKILL", ax+sb.X, ay+sb.Y+1, sb.W, 12, 7.5, rgba(255, 255, 255, 0.82), 600, 1, 1)
+	p.textShadowBox(selectSkillText(skill), ax+sb.X, ay+sb.Y+12, sb.W, 19, 14.5, selWhite, 1)
+}
+
+// selectSkillText 千分位格式（如 3,286）。
+func selectSkillText(v int) string {
+	if v < 0 {
+		v = 0
+	}
+	s := fmt.Sprintf("%d", v)
+	if len(s) <= 3 {
+		return s
+	}
+	var b []byte
+	pre := len(s) % 3
+	if pre > 0 {
+		b = append(b, s[:pre]...)
+		if len(s) > pre {
+			b = append(b, ',')
+		}
+	}
+	for i := pre; i < len(s); i += 3 {
+		b = append(b, s[i:i+3]...)
+		if i+3 < len(s) {
+			b = append(b, ',')
+		}
+	}
+	return string(b)
 }
 
 // ── 歌曲目录卡（原好友卡位） ────────────────────────────────────────────────
@@ -354,10 +457,19 @@ func (p *selectPaint) drawCoverImage(so *selectSong, x, y, w, h float32) {
 func (p *selectPaint) drawMainPanel() {
 	ox, oy := float32(8), float32(395)
 	so := p.s.activeSong()
+	// v3.66：切换曲目/难度时主面板动态内容淡入 + 轻微上移（约 0.15s）；底板与四角装饰不参与动画。
+	me := selectEaseOutCubic(p.s.mainAnim)
+	oldA, oldOy := p.alpha, p.oy
+	animOn := func() {
+		p.alpha = oldA * (0.35 + 0.65*me)
+		p.oy = oldOy + (1-me)*5
+	}
+	animOff := func() { p.alpha, p.oy = oldA, oldOy }
 	if so == nil {
 		p.blitGeo("r6/music/main_base", ox, oy, 752, 270, 1)
 		p.blitGeo("r6/music/main_kazari_ball_b", ox+14, oy+12, 16, 16, 1)
 		p.blitGeo("r6/music/main_kazari_ball_b", ox+724, oy+243, 16, 16, 1)
+		animOn()
 		p.blitGeo("r6/music/main_mj_base_b", ox+36, oy+26, 218, 218, 1)
 		p.drawCoverImage(nil, 47, 424, 212, 212)
 		p.textBox("尚未选择歌曲目录", 277, 438, 214, 26, 16, selInk, 700, 0, 1)
@@ -366,12 +478,15 @@ func (p *selectPaint) drawMainPanel() {
 		p.textBox("选择歌曲所在文件夹后即可选曲", 277, 522, 214, 20, 12, selInkSoft, 400, 0, 1)
 		p.blitRaw("r6/music/main_decide_bt_base", 504, 557, 240, 90, 0.4)
 		p.textBox("游玩此乐曲", 504+29, 557+25, 182, 40, 22, rgba(255, 255, 255, 0.7), 700, 1, 1)
+		animOff()
 		return
 	}
 	dif := so.curDiff
 	p.blitGeo("r6/music/main_base", ox, oy, 752, 270, 1)
 	p.blitGeo("r6/music/main_kazari_ball_b", ox+14, oy+12, 16, 16, 1)
 	p.blitGeo("r6/music/main_kazari_ball_b", ox+724, oy+243, 16, 16, 1)
+	animOn()
+	defer animOff()
 
 	// 封面 212×212 @ (47,424)，外框 218×218 @ (44,421)
 	p.drawCoverImage(so, 47, 424, 212, 212)
@@ -497,7 +612,12 @@ func (p *selectPaint) drawSortBar() {
 
 // drawSelectAvatar 在目录卡顶部原徽章位绘制一张随机官方角色卡（裁出脸部）。
 func (p *selectPaint) drawSelectAvatar(x, y, size float32) {
-	idx := demoAvatarCardNorm(p.s.avatar)
+	p.drawAvatarCard(p.s.avatar, x, y, size)
+}
+
+// drawAvatarCard 在圆形徽章位绘制指定角色卡的脸部裁切（目录卡/玩家卡/对手卡共用）。
+func (p *selectPaint) drawAvatarCard(idx int, x, y, size float32) {
+	idx = demoAvatarCardNorm(idx)
 	asset := demoAvatarCardAsset(idx)
 	if !p.c.r.HasImage(asset) {
 		return
@@ -514,12 +634,17 @@ func (p *selectPaint) drawSelectAvatar(x, y, size float32) {
 	p.roundBorder(x-2, y-2, size+4, size+4, 8, 1.6, rgba(0, 0, 0, 0), rgba(255, 226, 150, 0.92))
 }
 
-// drawSortPopup 复刻原版排序弹层 sort_select_base（8 行）。
+// drawSortPopup 复刻原版排序弹层 sort_select_base（8 行）；v3.66 加入上滑淡入/淡出过渡。
 func (p *selectPaint) drawSortPopup() {
 	s := p.s
-	if !s.sortOpen {
+	if s.sortAnim <= 0 {
 		return
 	}
+	e := selectEaseOutCubic(s.sortAnim)
+	oldA, oldOy := p.alpha, p.oy
+	p.alpha = oldA * e
+	p.oy = oldOy - 8*(1-e)
+	defer func() { p.alpha, p.oy = oldA, oldOy }()
 	p.blitGeo("r6/music/sort_select_base", selectSortPopupRect.X, selectSortPopupRect.Y, selectSortPopupRect.W, selectSortPopupRect.H, 1)
 	for i, def := range selectSortModes {
 		r := selectSortRowRect(i)
@@ -535,12 +660,17 @@ func (p *selectPaint) drawSortPopup() {
 	}
 }
 
-// drawGenrePopup 复刻原版筛选弹层 genre_select_base_clean（5 项：全部 / 4 难度）。
+// drawGenrePopup 复刻原版筛选弹层 genre_select_base_clean（5 项：全部 / 4 难度）；v3.66 加入上滑淡入/淡出过渡。
 func (p *selectPaint) drawGenrePopup() {
 	s := p.s
-	if !s.genreOpen {
+	if s.genreAnim <= 0 {
 		return
 	}
+	e := selectEaseOutCubic(s.genreAnim)
+	oldA, oldOy := p.alpha, p.oy
+	p.alpha = oldA * e
+	p.oy = oldOy + 10*(1-e)
+	defer func() { p.alpha, p.oy = oldA, oldOy }()
 	p.blitGeo("r6/music/genre_select_base_clean", selectGenrePopupRect.X, selectGenrePopupRect.Y, selectGenrePopupRect.W, selectGenrePopupRect.H, 1)
 	p.textShadowBox("筛选难度", 40, 550, 300, 30, 18, selWhite, 0)
 	curIdx := s.filter + 1
@@ -565,6 +695,13 @@ func (p *selectPaint) drawGenrePopup() {
 
 func (p *selectPaint) infoText() string {
 	s := p.s
+	// v3.66：底部提示语区域已裁掉，扫描/打开失败等状态改在信息条显示（优先于操作提示）。
+	if s.status != "" {
+		return s.status
+	}
+	if s.scanning && s.total > 0 {
+		return fmt.Sprintf("正在扫描歌曲目录… %d / %d", s.scanned, s.total)
+	}
 	if len(s.songs) == 0 {
 		if s.root == "" {
 			return "请点击上方「歌曲目录」卡选择歌曲所在文件夹，支持 .rb / .rbproj / .ply。"
@@ -615,6 +752,12 @@ func (p *selectPaint) drawCardGrid() {
 		}
 		return
 	}
+	// v3.66：排序/筛选/换曲重排时整组网格淡入 + 上移 10px（缓出约 0.17s）。
+	ge := selectEaseOutCubic(s.gridAnim)
+	oldA, oldOy := p.alpha, p.oy
+	p.alpha = oldA * (0.25 + 0.75*ge)
+	p.oy = oldOy + (1-ge)*10
+	defer func() { p.alpha, p.oy = oldA, oldOy }()
 	for slot, idx := range s.order {
 		if idx < 0 || idx >= len(s.songs) {
 			continue
@@ -662,6 +805,12 @@ func (p *selectPaint) drawCardGrid() {
 		if slot == s.sel {
 			p.blitGeo("r6/music/card_select", x+3, y-3, 320, 162, 1)
 			p.blitGeo("r6/music/card_base_light", x-1, y-1, 328, 158, 1)
+			// v3.66：切换选中项/难度时描边高亮爆光，随 selAnim 渐隐（约 0.18s）。
+			if s.selAnim < 1 {
+				g := 1 - selectEaseOutCubic(s.selAnim)
+				p.roundRect(x, y, selectCardW, selectCardH, 8, rgba(255, 245, 205, 0.22*g))
+				p.roundBorder(x-3, y-3, selectCardW+6, selectCardH+6, 11, 3, rgba(0, 0, 0, 0), rgba(255, 236, 165, 0.92*g))
+			}
 		}
 	}
 }
@@ -724,28 +873,6 @@ func (p *selectPaint) drawCoverMenu() {
 	p.textShadowBox("编辑谱面", er.X, er.Y, er.W, er.H, 19, withA(selWhite), 1)
 
 	p.textBox("点击封面收起", 59, 603, 188, 18, 9.5, rgba(255, 255, 255, 0.72*alpha), 400, 1, 1)
-}
-
-// ── 底部提示与状态 ─────────────────────────────────────────────────────────
-
-func (p *selectPaint) drawBottomHints() {
-	s := p.s
-	hint := "Esc 返回编辑器   ·   ←/→ 切换曲目列   ·   ↑/↓ 选择曲目   ·   空格 展开封面   ·   Enter 开始游戏   ·   E 编辑谱面"
-	p.textBox(hint, 10, 1274, 748, 24, 11, rgba(255, 255, 255, 0.62), 400, 1, 1)
-	msg := ""
-	col := render.Hex(0xffd27a)
-	switch {
-	case s.status != "":
-		msg = s.status
-		col = render.Hex(0xffb36b)
-	case s.scanning && s.total > 0:
-		msg = fmt.Sprintf("正在扫描歌曲目录… %d / %d", s.scanned, s.total)
-	case s.scanning:
-		msg = "正在扫描歌曲目录…"
-	}
-	if msg != "" {
-		p.textBox(msg, 10, 1304, 748, 24, 13, col, 600, 1, 1)
-	}
 }
 
 // ── 编辑器右下角「选曲」悬浮按钮（位于「游戏演示」按钮正上方，同尺寸） ──────

@@ -1050,15 +1050,23 @@ func gameAudioName(name string) string {
 // Tick 由主窗口 16ms 定时器驱动：推进播放时钟、收取异步音频结果、维护提示框与设置写盘。
 // 返回 true 表示需要重绘。
 func (a *App) Tick() bool {
+	dirty := a.tickScreenFade()
 	// 游戏演示模式：由 demoTick 接管（推进谱面时间、自动命中结算、特效动画）
 	if a.demo != nil && a.demo.active {
-		return a.demoTick()
+		if a.demoTick() {
+			dirty = true
+		}
+		a.saveSettingsIfEnabled()
+		return dirty
 	}
-	// v3.64：选曲画面（后台扫描歌曲目录 + 封面展开/滚动动画）
+	// v3.64：选曲画面（后台扫描歌曲目录 + 封面展开/滚动/过渡动画）
 	if a.selectUI != nil && a.selectUI.active {
-		return a.selectTick()
+		if a.selectTick() {
+			dirty = true
+		}
+		a.saveSettingsIfEnabled()
+		return dirty
 	}
-	dirty := false
 	if a.modal != nil || a.speedEdit || a.rpFocus >= 0 || a.meterFocus != 0 {
 		// 输入光标闪烁需要持续重绘
 		dirty = true
@@ -1188,10 +1196,21 @@ type settingsData struct {
 	MusicVol   int     `json:"musicVol"`
 	HitVol     int     `json:"hitVol"`
 	Delay      int     `json:"delay"`
+	// v3.66：默认进入选曲模式时恢复上次歌曲目录与是否包含子目录
+	SelectRoot      string `json:"selectRoot,omitempty"`
+	SelectRecursive bool   `json:"selectRecursive"`
 }
 
 func defaultSettings() settingsData {
-	return settingsData{Zoom: 1, ShowRandom: true, SplitTop: false, MusicVol: 100, HitVol: 100, Delay: 70}
+	return settingsData{Zoom: 1, ShowRandom: true, SplitTop: false, MusicVol: 100, HitVol: 100, Delay: 70, SelectRecursive: true}
+}
+
+// currentSettings 汇总编辑器设置与选曲记忆字段（用于写盘与变更比较）。
+func (a *App) currentSettings() settingsData {
+	sd := settingsFromState(a.State)
+	sd.SelectRoot = a.selectRootSaved
+	sd.SelectRecursive = a.selectRecursiveSaved
+	return sd
 }
 
 func clampF(v, lo, hi float64) float64 {
@@ -1233,6 +1252,8 @@ func (a *App) applySettings(sd settingsData) {
 	a.State.MusicVol = clampF(float64(sd.MusicVol), 0, 100) / 100
 	a.State.HitVol = clampF(float64(sd.HitVol), 0, 100) / 100
 	a.State.Delay = float64(sd.Delay)
+	a.selectRootSaved = strings.TrimSpace(sd.SelectRoot)
+	a.selectRecursiveSaved = sd.SelectRecursive
 	a.pushSettingsToEngine()
 }
 
@@ -1257,7 +1278,7 @@ func (a *App) loadSettingsFrom(path string) {
 		_ = json.Unmarshal(b, &sd)
 	}
 	a.applySettings(sd)
-	a.lastSettings = settingsJSON(settingsFromState(a.State))
+	a.lastSettings = settingsJSON(a.currentSettings())
 }
 
 func settingsJSON(sd settingsData) string {
@@ -1269,7 +1290,7 @@ func (a *App) saveSettingsIfEnabled() {
 	if !a.settingsOn || a.settingsPath == "" {
 		return
 	}
-	cur := settingsJSON(settingsFromState(a.State))
+	cur := settingsJSON(a.currentSettings())
 	if cur == a.lastSettings {
 		return
 	}

@@ -248,11 +248,13 @@ func main() {
 	// 16ms 定时器：推进播放时钟、收取后台音频解码结果、维护提示条与自动保存设置。
 	w.SetTimer(1, 16)
 	// 支持命令行 / 文件关联：`RBEditor.exe 谱面.rb` 或 `工程.rbproj`
+	openedFromArg := false
 	for _, arg := range os.Args[1:] {
 		if arg == "" || arg[0] == '-' {
 			continue
 		}
 		if _, statErr := os.Stat(arg); statErr == nil {
+			openedFromArg = true
 			if openErr := app.OpenPath(arg); openErr != nil {
 				app.ShowToast("打开失败："+openErr.Error(), true)
 			}
@@ -264,6 +266,10 @@ func main() {
 			pendingDialog = os.Args[i+2]
 			break
 		}
+	}
+	// v3.66：默认进入选曲模式（未通过命令行指定谱面/工程、也无 -dialog 与性能基准时）。
+	if !openedFromArg && pendingDialog == "" && benchN == 0 {
+		app.OpenSelectHome()
 	}
 	w.Invalidate()
 

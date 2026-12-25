@@ -2076,7 +2076,12 @@ func (a *App) enterDemo() {
 	d.savedNow = a.State.Now
 	d.speed = demoDefaultSpeed
 	// v3.61：每次进入演示随机两位玩家的悠久角色卡头像（框体下方 YOU/RIVAL 头像窗）。
-	a.pickDemoAvatars()
+	// v3.66：从选曲页进入时沿用顶部左右信息卡正在展示的玩家/对手资料，保持前后一致。
+	if sel := a.selectUI; sel != nil && sel.profileFresh {
+		sel.profileFresh = false
+	} else {
+		a.pickDemoAvatars()
+	}
 
 	if a.engine != nil {
 		if a.engine.State().Playing {
@@ -2115,6 +2120,8 @@ func (a *App) enterDemo() {
 		a.playDemoStartVoice(d, "SD_CV_REFLECBEAT", 0.62, 0)
 	}
 	a.demoAdvanceHits()
+	// v3.66：进入演奏的全屏淡入（保留音频/语音起播时刻不变，只做视觉过渡）。
+	a.startScreenFade()
 }
 
 // playDemoStartVoice 播放开局/难度播报语音：demo 有 pre-roll（startMS<0，从音频 0 起播）时
@@ -2174,9 +2181,17 @@ func (a *App) exitDemo() {
 		sel.genreOpen = false
 		sel.hoverSortOpt = -1
 		sel.hoverFilterOpt = -1
+		sel.hoverYouCard = false
+		sel.hoverRivalCard = false
 		sel.avatar = rand.Intn(demoRFAvatarCount)
+		sel.enterT = 0 // v3.66：返回选曲重新播放入场上滑过渡
+		sel.mainAnim = 1
+		sel.selAnim = 1
+		sel.gridAnim = 1
+		a.selectRefreshProfiles()
 		a.selectEnterAudio()
 	}
+	a.startScreenFade()
 }
 
 // demoResumeEngine 从当前 d.now 重新起播音频（无音频 / 引擎未加载时静默退回墙钟）。

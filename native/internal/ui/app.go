@@ -181,6 +181,10 @@ type App struct {
 	// 选曲「开始游戏」：等新载入的音频解码/应用完成后再进入演示，避免开场无声
 	pendingDemoStart bool
 	audioLoadedEpoch int
+	// v3.66：页面切换淡入动画（编辑器/选曲/演示之间）与记住的选曲目录
+	screenFade           float32
+	selectRootSaved      string
+	selectRecursiveSaved bool
 }
 
 // New 创建界面实例并登记内嵌素材。
@@ -198,6 +202,8 @@ func New(r *render.Renderer) *App {
 		rpFocus:      -1,
 		selBar:       -1,
 		audioEpoch:   1,
+		// v3.66：选曲目录默认含子目录（与 selectState.recursive 默认 true 一致）
+		selectRecursiveSaved: true,
 		project: projectState{
 			audioName: "bgm.m4a",
 			keyName:   "K1",
@@ -512,11 +518,13 @@ func (a *App) Render() {
 	// 游戏演示模式：整窗切换为游戏场地视图（自动演奏）
 	if a.demo != nil && a.demo.active {
 		a.drawDemo(c)
+		a.drawScreenFade(c)
 		return
 	}
-	// v3.64：悠久选曲画面（整窗 768×1360 原版布局等比居中）
+	// v3.64：悠久选曲画面（768×1208 可视布局等比居中，背景铺满整窗）
 	if a.selectUI != nil && a.selectUI.active {
 		a.drawSelectScreen(c)
+		a.drawScreenFade(c)
 		return
 	}
 	c.r.FillRect(rect(0, 0, c.w, c.h), colBg)
@@ -544,6 +552,7 @@ func (a *App) Render() {
 	if a.toastText != "" {
 		a.drawToast(c)
 	}
+	a.drawScreenFade(c)
 }
 
 func (c *canvas) strconvI(v int) string { return strconv.Itoa(v) }

@@ -30,6 +30,12 @@ const (
 	selectLogicalW = 768.0
 	selectLogicalH = 1360.0
 
+	// v3.66：去掉上下空位——顶部 50px（标题上方空白）与底部 102px（提示语/底边空白）裁掉，
+	// 只保留 [selectTrimTop, selectTrimBottom] 的可视逻辑区（768×1208）等比居中；
+	// selectBoxFor 返回的虚拟框仍使用 0..1360 逻辑坐标，所有原版几何/命中坐标不变。
+	selectTrimTop    = 50.0
+	selectTrimBottom = 1258.0
+
 	selectCardW      = 326.0
 	selectCardH      = 156.0
 	selectCardStride = 328.0
@@ -49,6 +55,13 @@ var (
 	// 歌曲目录卡（原好友卡位 190×310 @ (289,57)）
 	selectDirectoryCardRect = selectRect{289, 57, 190, 310}
 	selectFolderBtnRect     = selectRect{305, 298, 158, 50}
+
+	// v3.66：原版 4 人匹配的左右好友卡位 → 补全为「玩家」「对手」两张信息卡（同尺寸 190×310，对称于中心卡）。
+	selectProfileLeftRect  = selectRect{70, 57, 190, 310}
+	selectProfileRightRect = selectRect{508, 57, 190, 310}
+
+	// 原版好友卡底部 TOTAL SKILL 条（friend_card_as_bg 154×34 @ 卡内 (18,257)）
+	selectSkillBarRect = selectRect{18, 257, 154, 34}
 
 	selectRefreshRect = selectRect{676, 358, 84, 42}
 	selectTab0Rect    = selectRect{25, 361, 140, 36}
@@ -170,6 +183,25 @@ type selectState struct {
 	coverAnim float32
 	starting  bool // 「开始游戏」后等待音频解码应用完成，期间保持选曲画面并屏蔽输入
 
+	// v3.66：UI 过渡动画（按帧步进，60fps 定时器下约 0.1–0.3s）
+	enterT    float32 // 进入选曲：整页向上滑入 0→1
+	mainAnim  float32 // 主面板内容切换：淡入+轻微上移 0→1
+	selAnim   float32 // 选中卡片/难度切换：描边高亮爆光 0→1（渐隐）
+	gridAnim  float32 // 排序/筛选/重排：卡片网格淡入+上移 0→1
+	sortAnim  float32 // 排序弹层展开/收起 0→1
+	genreAnim float32 // 筛选弹层展开/收起 0→1
+
+	// v3.66：顶部左右两张信息卡（玩家 YOU / 对手 RIVAL），数据来自 player.txt 或随机
+	youName, rivalName     string
+	youShop, rivalShop     string
+	youAvatar, rivalAvatar int
+	youLevel, rivalLevel   int
+	youSkill, rivalSkill   int
+	youRank, rivalRank     int
+	profileFresh           bool // 选曲页展示的资料尚未被演示重新随机（选曲→演示沿用同一份资料）
+	hoverYouCard           bool
+	hoverRivalCard         bool
+
 	scanning   bool
 	scanCh     chan selectScanMsg
 	scanAbort  chan struct{}
@@ -237,6 +269,11 @@ func (a *App) ensureSelectState() *selectState {
 			hoverFilterOpt: -1,
 			avatar:         rand.Intn(demoRFAvatarCount),
 			pressCard:      -1,
+			youAvatar:      -1,
+			rivalAvatar:    -1,
+			mainAnim:       1,
+			selAnim:        1,
+			gridAnim:       1,
 		}
 	}
 	s := a.selectUI
@@ -249,7 +286,25 @@ func (a *App) ensureSelectState() *selectState {
 	return s
 }
 
-// openSelectScreen 从编辑器/菜单进入选曲画面。
+// selectRefreshProfiles 为顶部左右信息卡准备「玩家 / 对手」资料：
+// player.txt 指定的字段固定，其余随机（与游戏模式底部资料同一套数据源）。
+func (a *App) selectRefreshProfiles() {
+	s := a.ensureSelectState()
+	p := a.applyDemoProfile()
+	s.youName, s.rivalName = p.YouName, p.RivalName
+	s.youShop, s.rivalShop = p.YouShop, p.RivalShop
+	s.youAvatar = demoAvatarCardNorm(p.YouAvatar)
+	s.rivalAvatar = demoAvatarCardNorm(p.RivalAvatar)
+	s.youLevel = 28 + rand.Intn(32)   // 28..59
+	s.rivalLevel = 24 + rand.Intn(36) // 24..59
+	s.youSkill = 1800 + rand.Intn(2400)
+	s.rivalSkill = 1600 + rand.Intn(2400)
+	s.youRank = rand.Intn(8)
+	s.rivalRank = rand.Intn(8)
+	s.profileFresh = true
+}
+
+// openSelectScreen 从编辑器/菜单进入选曲画面（启动时默认进入也走这里，见 OpenSelectHome）。
 func (a *App) openSelectScreen() {
 	s := a.ensureSelectState()
 	a.menuOpen = -1
@@ -258,13 +313,25 @@ func (a *App) openSelectScreen() {
 	s.active = true
 	s.returnToSelect = false
 	s.coverOpen = false
+	s.coverAnim = 0
 	s.sortOpen = false
 	s.genreOpen = false
 	s.hoverSortOpt = -1
 	s.hoverFilterOpt = -1
+	s.hoverYouCard = false
+	s.hoverRivalCard = false
 	s.avatar = rand.Intn(demoRFAvatarCount)
 	s.pressCard = -1
 	s.dragging = false
+	s.starting = false
+	// v3.66：入场过渡动画复位（整页上滑 + 全屏淡入）与两侧信息卡资料。
+	s.enterT = 0
+	s.mainAnim = 1
+	s.selAnim = 1
+	s.gridAnim = 1
+	s.sortAnim = 0
+	s.genreAnim = 0
+	a.selectRefreshProfiles()
 	// 调试/自动化：允许通过 RB_SELECT_DIR 指定初始曲库目录，进入选曲即开始扫描。
 	if s.root == "" {
 		if dir := os.Getenv("RB_SELECT_DIR"); dir != "" {
@@ -272,9 +339,24 @@ func (a *App) openSelectScreen() {
 				s.root = dir
 				a.startSelectScan()
 			}
+		} else if dir := a.selectRootSaved; dir != "" {
+			// v3.66：恢复上次选过的歌曲目录（settings.json），默认进入选曲即可直接看到曲库。
+			if st, err := os.Stat(dir); err == nil && st.IsDir() {
+				s.root = dir
+				s.recursive = a.selectRecursiveSaved
+				if len(s.songs) == 0 && !s.scanning {
+					a.startSelectScan()
+				}
+			}
 		}
 	}
 	a.selectEnterAudio()
+	a.startScreenFade()
+}
+
+// OpenSelectHome 启动时默认进入选曲模式（恢复上次曲库目录并扫描；无目录时显示选择目录卡片）。
+func (a *App) OpenSelectHome() {
+	a.openSelectScreen()
 }
 
 func (a *App) exitSelectScreen() {
@@ -289,6 +371,7 @@ func (a *App) exitSelectScreen() {
 	s.returnToSelect = false
 	a.selectLeaveAudio()
 	a.selectSE("sys_window_close", 0.42)
+	a.startScreenFade()
 }
 
 // selectSE 播放 6 代官方 UI 音效（懒加载声效库）。
@@ -319,7 +402,11 @@ func (a *App) selectChooseFolder() {
 	}
 	s.root = dir
 	s.status = ""
+	// v3.66：记住上次曲库目录（settings.json），下次启动默认进入选曲时自动恢复扫描。
+	a.selectRootSaved = dir
+	a.selectRecursiveSaved = s.recursive
 	a.startSelectScan()
+	a.saveSettingsIfEnabled()
 }
 
 func (a *App) startSelectScan() {
@@ -443,24 +530,38 @@ drained:
 		a.selectRequestPreview()
 		dirty = true
 	}
-	// 封面展开/收起动画（约 160ms）
-	target := float32(0)
-	if s.coverOpen {
-		target = 1
+	// v3.66：过渡动画推进（按 60fps 帧步进；全部结束后不再要求重绘，空闲保持省电）。
+	if selectAdvanceAnim(&s.enterT, 1, 1.0/18.0) {
+		dirty = true
 	}
-	if s.coverAnim != target {
-		const step = 1.0 / 10.0
-		if s.coverAnim < target {
-			s.coverAnim += step
-			if s.coverAnim > target {
-				s.coverAnim = target
-			}
-		} else {
-			s.coverAnim -= step
-			if s.coverAnim < target {
-				s.coverAnim = target
-			}
-		}
+	if selectAdvanceAnim(&s.mainAnim, 1, 1.0/9.0) {
+		dirty = true
+	}
+	if selectAdvanceAnim(&s.selAnim, 1, 1.0/11.0) {
+		dirty = true
+	}
+	if selectAdvanceAnim(&s.gridAnim, 1, 1.0/10.0) {
+		dirty = true
+	}
+	coverTarget := float32(0)
+	if s.coverOpen {
+		coverTarget = 1
+	}
+	if selectAdvanceAnim(&s.coverAnim, coverTarget, 1.0/10.0) {
+		dirty = true
+	}
+	sortTarget := float32(0)
+	if s.sortOpen {
+		sortTarget = 1
+	}
+	if selectAdvanceAnim(&s.sortAnim, sortTarget, 1.0/7.0) {
+		dirty = true
+	}
+	genreTarget := float32(0)
+	if s.genreOpen {
+		genreTarget = 1
+	}
+	if selectAdvanceAnim(&s.genreAnim, genreTarget, 1.0/7.0) {
 		dirty = true
 	}
 	// 卡片列滚动动画（0.20s easeOutCubic，与原版一致）
@@ -582,7 +683,26 @@ func (s *selectState) rebuildOrder(keepPath string) {
 		}
 		return r < 0
 	})
+	changed := len(idx) != len(s.order)
+	if !changed {
+		for k := range idx {
+			if idx[k] != s.order[k] {
+				changed = true
+				break
+			}
+		}
+	}
 	s.order = idx
+	// v3.66：排序/筛选/扫描完成导致顺序变化时，网格做一次淡入+上移过渡（扫描中途不重置，避免闪烁）。
+	if changed {
+		if s.scanning {
+			s.gridAnim = 1
+			s.selAnim = 1
+		} else {
+			s.gridAnim = 0
+			s.selAnim = 0
+		}
+	}
 	s.sel = 0
 	if keepPath != "" {
 		for k, i := range idx {
@@ -648,6 +768,11 @@ func (a *App) selectSelectSlot(slot int, sound bool) {
 	}
 	s.sel = slot
 	s.coverOpen = false
+	s.mainAnim = 0
+	s.selAnim = 0
+	if s.status != "" && len(s.songs) > 0 {
+		s.status = ""
+	}
 	if sound {
 		a.selectSE("sys_select_music", 0.65)
 	}
@@ -662,6 +787,11 @@ func (a *App) selectSelectDiff(d int) {
 		return
 	}
 	so.curDiff = d
+	s.mainAnim = 0
+	s.selAnim = 0
+	if s.sortMode != 0 {
+		s.gridAnim = 0 // 非等级排序时顺序不变，也让网格轻微淡入以提示难度切换
+	}
 	a.selectSE("sys_select_difficulty", 0.65)
 	if s.sortMode == 0 {
 		s.rebuildOrder(so.Path)
@@ -712,6 +842,9 @@ func (a *App) selectJumpLevel(lv int) bool {
 		if s.songs[idx].EffLevel() == lv {
 			s.sel = slot
 			s.coverOpen = false
+			s.mainAnim = 0
+			s.selAnim = 0
+			s.gridAnim = 0
 			s.snapToCol(float32(slot/selectGridCols), false)
 			a.selectSE("sys_sort_decide", 0.65)
 			a.selectRequestPreview()
@@ -849,29 +982,56 @@ func (a *App) selectEditChart() {
 	s.returnToSelect = false
 	a.selectLeaveAudio()
 	a.selectSE("sys_decide_music", 0.68)
+	a.startScreenFade()
 }
 
 // ── 坐标换算 / 命中测试 ────────────────────────────────────────────────────
 
+// selectBoxFor 返回虚拟逻辑框（仍按 0..1360 标注）与缩放比 u。
+// v3.66：按去掉上下空位后的可视区 [selectTrimTop, selectTrimBottom] 等比居中，
+// 因此 virtual box.T 会小于实际可视上边（可能为负）；px(x,y)=box.L+x*u / box.T+y*u 仍成立。
 func selectBoxFor(c *canvas) (render.Rect, float32) {
+	w, h := float32(0), float32(0)
+	if c != nil {
+		w, h = c.w, c.h
+	}
+	return selectBoxForSize(w, h)
+}
+
+// selectBoxForSize 是 selectBoxFor 的纯计算版本（便于单元测试）。
+func selectBoxForSize(w, h float32) (render.Rect, float32) {
 	u := float32(1)
-	if c != nil && c.w > 0 && c.h > 0 {
-		uw := c.w / selectLogicalW
-		uh := c.h / selectLogicalH
+	if w > 0 && h > 0 {
+		visH := float32(selectTrimBottom - selectTrimTop)
+		uw := w / selectLogicalW
+		uh := h / visH
 		u = uw
 		if uh < u {
 			u = uh
 		}
 	}
-	w, h := selectLogicalW*u, selectLogicalH*u
-	l := (c.w - w) / 2
-	t := (c.h - h) / 2
-	return render.Rect{L: l, T: t, R: l + w, B: t + h}, u
+	visW := selectLogicalW * u
+	visH := float32(selectTrimBottom-selectTrimTop) * u
+	left := (w - visW) / 2
+	top := (h - visH) / 2
+	vt := top - selectTrimTop*u
+	return render.Rect{L: left, T: vt, R: left + visW, B: vt + selectLogicalH*u}, u
+}
+
+// selectVisibleRect 返回实际可视的屏幕矩形（裁掉上下空位后的区域）。
+func selectVisibleRect(box render.Rect, u float32) render.Rect {
+	return render.Rect{
+		L: box.L,
+		T: box.T + selectTrimTop*u,
+		R: box.R,
+		B: box.T + selectTrimBottom*u,
+	}
 }
 
 func selectLogicalAt(c *canvas, x, y float32) (lx, ly float32, ok bool) {
 	box, u := selectBoxFor(c)
-	if u <= 0 || x < box.L || x >= box.R || y < box.T || y >= box.B {
+	vis := selectVisibleRect(box, u)
+	if u <= 0 || x < vis.L || x >= vis.R || y < vis.T || y >= vis.B {
 		return 0, 0, false
 	}
 	return (x - box.L) / u, (y - box.T) / u, true
@@ -1062,6 +1222,7 @@ func (a *App) selectMouseDownWin(x, y float32) {
 		wantRec := target == 0
 		if s.recursive != wantRec {
 			s.recursive = wantRec
+			a.selectRecursiveSaved = wantRec
 			a.selectSE("sys_tab_change", 0.6)
 			if s.root != "" {
 				a.startSelectScan()
@@ -1092,6 +1253,7 @@ func (a *App) selectMouseDownWin(x, y float32) {
 	if selectSortRect.contains(lx, ly) {
 		s.genreOpen = false
 		s.sortOpen = true
+		s.sortAnim = 0.18 // 立即给一帧初值，随后由 selectTick 推到 1（上滑淡入）
 		s.hoverSortOpt = -1
 		a.selectSE("sys_window_open", 0.42)
 		return
@@ -1099,6 +1261,7 @@ func (a *App) selectMouseDownWin(x, y float32) {
 	if selectFilterRect.contains(lx, ly) {
 		s.sortOpen = false
 		s.genreOpen = true
+		s.genreAnim = 0.18
 		s.hoverFilterOpt = -1
 		a.selectSE("sys_window_open", 0.42)
 		return
@@ -1141,14 +1304,17 @@ func (a *App) selectMouseMoveWin(x, y float32) {
 		lx, ly = -1, -1
 	}
 	if s.sortOpen {
+		s.hoverYouCard, s.hoverRivalCard = false, false
 		s.hoverSortOpt = s.sortOptionAt(lx, ly)
 		return
 	}
 	if s.genreOpen {
+		s.hoverYouCard, s.hoverRivalCard = false, false
 		s.hoverFilterOpt = s.genreOptionAt(lx, ly)
 		return
 	}
 	if s.dragging {
+		s.hoverYouCard, s.hoverRivalCard = false, false
 		dx := lx - s.dragStartX
 		if dx > 4 || dx < -4 {
 			s.dragMoved = true
@@ -1190,6 +1356,8 @@ func (a *App) selectMouseMoveWin(x, y float32) {
 	s.hoverSort = selectSortRect.contains(lx, ly)
 	s.hoverFilter = selectFilterRect.contains(lx, ly)
 	s.hoverLevel = selectLevelAt(lx, ly)
+	s.hoverYouCard = !s.coverOpen && selectProfileLeftRect.contains(lx, ly)
+	s.hoverRivalCard = !s.coverOpen && selectProfileRightRect.contains(lx, ly)
 	s.hoverCard = -1
 	if !s.coverOpen && ly >= 787 {
 		s.hoverCard = s.cardAt(lx, ly)
@@ -1346,6 +1514,8 @@ func (a *App) selectMoveSlot(slot int) {
 	if slot != s.sel {
 		s.sel = slot
 		s.coverOpen = false
+		s.mainAnim = 0
+		s.selAnim = 0
 		s.snapToCol(float32(slot/selectGridCols), false)
 		a.selectSE("sys_common_cursor", 0.55)
 		a.selectRequestPreview()
