@@ -48,13 +48,12 @@ const (
 	selectGridCols = selectGridRows
 
 	// 纵向基准（v3.72 去掉顶部卡片后的新布局）
-	selectTopBarH   = float32(86)  // menu_up_base 木纹栏不透明下沿
-	selectMainY     = float32(86)  // 主面板顶
-	selectSortY     = float32(356) // 排序条顶
-	selectInfoY     = float32(409) // info_base 顶（48 高）
-	selectGenreTabY = float32(413) // 常驻流派标签顶（info_base + 4）
-	selectPosY      = float32(457) // position_base 顶（26 高）
-	selectGridY     = float32(485) // 网格首行顶（5 行末行底 1257，底栏不透明起始 1265）
+	selectTopBarH = float32(86)  // menu_up_base 木纹栏不透明下沿
+	selectMainY   = float32(86)  // 主面板顶
+	selectSortY   = float32(356) // 排序/筛选跳转条顶
+	selectInfoY   = float32(409) // info_base 提示条顶（48 高，原版对话提示）
+	selectPosY    = float32(457) // position_base 顶（26 高）
+	selectGridY   = float32(485) // 网格首行顶（5 行末行底 1257，底栏不透明起始 1265）
 )
 
 type selectRect struct{ X, Y, W, H float32 }
@@ -88,9 +87,10 @@ var (
 	selectCoverStartRect = selectRect{59, selectMainY + 61, 188, 64}
 	selectCoverEditRect  = selectRect{59, selectMainY + 141, 188, 64}
 
-	// 排序条（原 y=665 → 上移 309）
-	selectSortRect   = selectRect{4, selectSortY + 6, 100, 40}
-	selectFilterRect = selectRect{118, selectSortY + 7, 94, 40}
+	// 排序条（原 y=665 → 上移 309）：官方 6 代底栏从左到右是 絞り込み(筛选) → 並び替え(排序) → jump_bt_* 跳转键。
+	// v3.75：修正此前与官方相反的左右顺序（排序在左、筛选在右）。
+	selectFilterRect = selectRect{4, selectSortY + 6, 100, 40}
+	selectSortRect   = selectRect{118, selectSortY + 7, 94, 40}
 	selectJumpX0     = float32(222)
 	selectJumpStep   = float32(35)
 	selectJumpY      = selectSortY + 11
@@ -152,71 +152,8 @@ func selectShiboriGenreRect(i int) selectRect {
 // selectGenreBtnRect 保留旧名（v3.68 起指向 shibori 弹层里的流派按钮，7 个流派 00..06）。
 func selectGenreBtnRect(i int) selectRect { return selectShiboriGenreRect(i) }
 
-// v3.69：选曲信息条上常驻的流派快速切换条（对齐参考图 ジャンル別 彩色标签行）：
-// 左侧金色「流派 / 点击切换」标签 + 7 个彩色流派标签（复用 shibori_bt_genre_XX_clean 素材）。
-// 点击标签直接筛选该流派，再点已选中的标签 = 取消（回到全部）；点击左侧标签也可清除流派筛选。
-const (
-	selectGenreTabW    = float32(88)
-	selectGenreTabH    = float32(32)
-	selectGenreTabX0   = float32(84)
-	selectGenreTabStep = float32(91)
-)
-
+// 流派简称（shibori 筛选弹层底部的 7 个流派筛选按钮用；中文动态宋体，不贴烘字贴图）。
 var selectGenreShortLabels = [7]string{"J-POP/动漫", "游戏", "综艺", "原创", "东方改编", "VOCALOID", "ひなビタ♪"}
-var selectGenreLabelRect = selectRect{18, selectInfoY + 2, 62, 44}
-
-func selectGenreTabRect(i int) selectRect {
-	return selectRect{selectGenreTabX0 + selectGenreTabStep*float32(i), selectGenreTabY, selectGenreTabW, selectGenreTabH}
-}
-
-// selectGenreBarVisible：有曲目可浏览且不在扫描/错误提示时，信息条改为常驻流派切换条。
-func selectGenreBarVisible(s *selectState) bool {
-	return s != nil && s.status == "" && !s.scanning && len(s.songs) > 0
-}
-
-func selectGenreTabAt(lx, ly float32) int {
-	for i := 0; i < len(selectGenreLabels); i++ {
-		if selectGenreTabRect(i).contains(lx, ly) {
-			return i
-		}
-	}
-	return -1
-}
-
-// v3.70：原版 genre_select_base_clean 流派选择弹层（730×282 @ (20,540)）：
-// 6 个 186×62 彩色按钮，3 列 × 2 行（坐标来自 dl_m_genre_select.json）。
-// 点击左侧「流派 / 点击切换」打开；点按钮筛选该流派（再点取消），点外部/Esc 关闭。
-const (
-	selectGenrePickCols = 3
-	selectGenrePickRows = 2
-	selectGenrePickW    = float32(186)
-	selectGenrePickH    = float32(62)
-	selectGenrePickX0   = float32(66)
-	selectGenrePickY0   = float32(619)
-	selectGenrePickDX   = float32(226)
-	selectGenrePickDY   = float32(96)
-)
-
-var selectGenrePickRect = selectRect{20, 540, 730, 282}
-var selectGenrePickLabels = [6]string{"J-POP/动漫", "游戏", "综艺", "原创", "东方改编", "VOCALOID"}
-
-func selectGenrePickBtnRect(i int) selectRect {
-	col, row := i%selectGenrePickCols, i/selectGenrePickCols
-	return selectRect{
-		X: selectGenrePickX0 + selectGenrePickDX*float32(col),
-		Y: selectGenrePickY0 + selectGenrePickDY*float32(row),
-		W: selectGenrePickW, H: selectGenrePickH,
-	}
-}
-
-func selectGenrePickAt(lx, ly float32) int {
-	for i := 0; i < selectGenrePickCols*selectGenrePickRows; i++ {
-		if selectGenrePickBtnRect(i).contains(lx, ly) {
-			return i
-		}
-	}
-	return -1
-}
 
 func selectBadgeRect(i int) selectRect {
 	return selectRect{274 + 54*float32(i), selectMainY + 186, 52, 56}
@@ -365,14 +302,6 @@ type selectState struct {
 	vsColor      int     // カラーセレクト 0..2（0 粉、1 RANDOM、2 蓝）
 	vsTimeLeft   float32 // v3.69：GMVS 倒计时剩余秒数（顶部菜单 timer 球，15 秒到 0 自动开演）
 
-	// v3.69：选曲信息条上的常驻「流派」快速切换条（7 流派标签）
-	hoverGenreTab   int
-	hoverGenreLabel bool
-	// v3.70：原版 genre_select_base_clean 流派选择弹层
-	genrePickOpen  bool
-	genrePickAnim  float32
-	hoverGenrePick int
-
 	// v3.66：UI 过渡动画（按帧步进，60fps 定时器下约 0.1–0.3s）
 	enterT    float32 // 进入选曲：整页向上滑入 0→1
 	mainAnim  float32 // 主面板内容切换：淡入+轻微上移 0→1
@@ -465,8 +394,6 @@ func (a *App) ensureSelectState() *selectState {
 			hoverLevel:      -1,
 			hoverJump:       -1,
 			hoverCard:       -1,
-			hoverGenreTab:   -1,
-			hoverGenrePick:  -1,
 			hoverSortOpt:    -1,
 			hoverFilterOpt:  -1,
 			hoverFilterKind: selectFilterKindNone,
@@ -520,11 +447,6 @@ func (a *App) openSelectScreen() {
 	s.coverAnim = 0
 	s.sortOpen = false
 	s.genreOpen = false
-	s.genrePickOpen = false
-	s.genrePickAnim = 0
-	s.hoverGenrePick = -1
-	s.hoverGenreTab = -1
-	s.hoverGenreLabel = false
 	s.hoverSortOpt = -1
 	s.hoverFilterOpt = -1
 	s.hoverFilterKind = selectFilterKindNone
@@ -586,7 +508,6 @@ func (a *App) exitSelectScreen() {
 	s.coverOpen = false
 	s.sortOpen = false
 	s.genreOpen = false
-	s.genrePickOpen = false
 	s.returnToSelect = false
 	a.selectLeaveAudio()
 	a.selectSE("sys_window_close", 0.42)
@@ -798,13 +719,6 @@ drained:
 		genreTarget = 1
 	}
 	if selectAdvanceAnim(&s.genreAnim, genreTarget, 1.0/7.0) {
-		dirty = true
-	}
-	genrePickTarget := float32(0)
-	if s.genrePickOpen {
-		genrePickTarget = 1
-	}
-	if selectAdvanceAnim(&s.genrePickAnim, genrePickTarget, 1.0/7.0) {
 		dirty = true
 	}
 	// 卡片列滚动动画（0.20s easeOutCubic，与原版一致）
@@ -1068,6 +982,24 @@ func (a *App) selectSelectDiff(d int) {
 	// 选择难度后重排只改变卡片顺序，当前歌曲仍为选中项；主面板保持不收起。
 }
 
+// selectCycleSelectedDiff 复刻官方逻辑：再次点击已选中的乐曲面板时，按 BASIC→MEDIUM→HARD→SPECIAL
+// 顺序循环切换到下一个可用难度（官方 info_text_01「再度タッチすると、プレー難易度を変更できます」）。
+func (a *App) selectCycleSelectedDiff() {
+	so := a.selectActiveSong()
+	if a.selectUI == nil || so == nil {
+		return
+	}
+	for k := 1; k <= 4; k++ {
+		d := (so.curDiff + k) % 4
+		if d >= 0 && d < 4 && so.Has[d] {
+			if d != so.curDiff {
+				a.selectSelectDiff(d)
+			}
+			return
+		}
+	}
+}
+
 func (a *App) selectCycleSort() {
 	s := a.selectUI
 	if s == nil {
@@ -1223,7 +1155,6 @@ func (a *App) selectStartGame() {
 	s.coverOpen = false
 	s.sortOpen = false
 	s.genreOpen = false
-	s.genrePickOpen = false
 	s.vsOpen = false
 	s.vsHover = vsHoverNone
 	a.editorSkin = demoSkinReflesia
@@ -1349,7 +1280,6 @@ func (a *App) selectEditChart() {
 	s.coverOpen = false
 	s.sortOpen = false
 	s.genreOpen = false
-	s.genrePickOpen = false
 	s.active = false
 	s.returnToSelect = false
 	a.selectLeaveAudio()
@@ -1784,8 +1714,6 @@ func (a *App) selectApplyShibori(kind, idx int) {
 	s.rebuildOrder(keep)
 	s.sortOpen = false
 	s.genreOpen = false
-	s.genrePickOpen = false
-	s.hoverGenrePick = -1
 	s.hoverFilterOpt = -1
 	s.hoverFilterKind = selectFilterKindNone
 	s.hoverFilterIdx = -1
@@ -1832,11 +1760,9 @@ func (a *App) selectClosePopups(sound bool) {
 	if s == nil {
 		return
 	}
-	wasOpen := s.sortOpen || s.genreOpen || s.genrePickOpen
+	wasOpen := s.sortOpen || s.genreOpen
 	s.sortOpen = false
 	s.genreOpen = false
-	s.genrePickOpen = false
-	s.hoverGenrePick = -1
 	s.hoverSortOpt = -1
 	s.hoverFilterOpt = -1
 	s.hoverFilterKind = selectFilterKindNone
@@ -1859,19 +1785,6 @@ func (a *App) selectMouseDownWin(x, y float32) {
 	}
 	if s.vsOpen {
 		a.selectVSMouseDown(lx, ly)
-		return
-	}
-	// v3.70：原版流派选择弹层（genre_select_base_clean）打开时：点按钮应用并关闭，点弹层外关闭。
-	if s.genrePickOpen {
-		if i := selectGenrePickAt(lx, ly); i >= 0 {
-			s.genrePickOpen = false
-			a.selectApplyShibori(selectFilterKindGenre, i)
-			return
-		}
-		if selectGenrePickRect.contains(lx, ly) {
-			return
-		}
-		a.selectClosePopups(true)
 		return
 	}
 	// 排序弹层打开时：点选项应用，点弹层外/再次点排序按钮收起。
@@ -1962,43 +1875,23 @@ func (a *App) selectMouseDownWin(x, y float32) {
 		}
 	}
 
-	// v3.69：信息条常驻流派切换条——点标签直接筛选（再点取消）；
-	// v3.70：点左侧「流派」打开原版 genre_select_base_clean 流派选择弹层（含 6 个官方彩钮）。
-	if selectGenreBarVisible(s) {
-		if idx := selectGenreTabAt(lx, ly); idx >= 0 {
-			a.selectApplyShibori(selectFilterKindGenre, idx)
-			return
-		}
-		if selectGenreLabelRect.contains(lx, ly) {
-			s.sortOpen = false
-			s.genreOpen = false
-			s.coverOpen = false
-			s.genrePickOpen = true
-			s.genrePickAnim = 0.18
-			s.hoverGenrePick = -1
-			a.selectSE("sys_window_open", 0.42)
-			return
-		}
-	}
-
-	// 排序 / 筛选弹层（原版 sort_select_base / shibori_select_base）；等级跳转仍直接触发。
-	if selectSortRect.contains(lx, ly) {
-		s.genreOpen = false
-		s.genrePickOpen = false
-		s.sortOpen = true
-		s.sortAnim = 0.18 // 立即给一帧初值，随后由 selectTick 推到 1（上滑淡入）
-		s.hoverSortOpt = -1
-		a.selectSE("sys_window_open", 0.42)
-		return
-	}
+	// 排序 / 筛选弹层（原版 sort_select_base / shibori_select_base）；等级/流派等跳转键直接触发。
+	// 官方底栏顺序：左侧 絞り込み(筛选) → 並び替え(排序) → 右侧 jump_bt_* 跳转键。
 	if selectFilterRect.contains(lx, ly) {
 		s.sortOpen = false
-		s.genrePickOpen = false
 		s.genreOpen = true
 		s.genreAnim = 0.18
 		s.hoverFilterOpt = -1
 		s.hoverFilterKind = selectFilterKindNone
 		s.hoverFilterIdx = -1
+		a.selectSE("sys_window_open", 0.42)
+		return
+	}
+	if selectSortRect.contains(lx, ly) {
+		s.genreOpen = false
+		s.sortOpen = true
+		s.sortAnim = 0.18 // 立即给一帧初值，随后由 selectTick 推到 1（上滑淡入）
+		s.hoverSortOpt = -1
 		a.selectSE("sys_window_open", 0.42)
 		return
 	}
@@ -2043,17 +1936,6 @@ func (a *App) selectMouseMoveWin(x, y float32) {
 	if s.vsOpen {
 		s.vsHover = selectVSHoverAt(lx, ly)
 		return
-	}
-	if s.genrePickOpen {
-		s.hoverGenrePick = selectGenrePickAt(lx, ly)
-		s.hoverYouCard, s.hoverRivalCard = false, false
-		return
-	}
-	s.hoverGenrePick = -1
-	s.hoverGenreTab, s.hoverGenreLabel = -1, false
-	if selectGenreBarVisible(s) && !s.sortOpen && !s.genreOpen {
-		s.hoverGenreTab = selectGenreTabAt(lx, ly)
-		s.hoverGenreLabel = selectGenreLabelRect.contains(lx, ly)
 	}
 	if s.sortOpen {
 		s.hoverYouCard, s.hoverRivalCard = false, false
@@ -2143,8 +2025,9 @@ func (a *App) selectMouseUpWin(x, y float32) {
 		return
 	}
 	if slot == s.sel {
-		// 再次点击已选中的卡片：展开封面操作菜单（等同点击封面）
-		a.selectOpenCoverMenu()
+		// 原版官方逻辑：再次点击已选中的乐曲面板 → 循环切换当前曲目的游玩难度
+		// （BASIC→MEDIUM→HARD→SPECIAL/WHITE HARD；封面菜单仍由点击左上方封面展开）。
+		a.selectCycleSelectedDiff()
 		return
 	}
 	a.selectSelectSlot(slot, true)
@@ -2155,7 +2038,7 @@ func (a *App) selectWheel(delta int) bool {
 	if s == nil || !s.active || delta == 0 || len(s.order) == 0 || s.starting {
 		return false
 	}
-	if s.sortOpen || s.genreOpen || s.genrePickOpen {
+	if s.sortOpen || s.genreOpen {
 		return true
 	}
 	cur := int(math.Round(float64(s.scrollTo / selectCardStride)))
@@ -2184,37 +2067,6 @@ func (a *App) selectKeyDown(vk uint32, mods uint32) bool {
 	}
 	if s.vsOpen {
 		return a.selectVSKeyDown(vk)
-	}
-	if s.genrePickOpen {
-		switch vk {
-		case win32.VK_ESCAPE:
-			a.selectClosePopups(true)
-		case vkReturn:
-			if s.hoverGenrePick >= 0 {
-				idx := s.hoverGenrePick
-				s.genrePickOpen = false
-				a.selectApplyShibori(selectFilterKindGenre, idx)
-			}
-		case win32.VK_LEFT:
-			if s.hoverGenrePick > 0 {
-				s.hoverGenrePick--
-			}
-		case win32.VK_RIGHT:
-			if s.hoverGenrePick < 0 {
-				s.hoverGenrePick = 0
-			} else if s.hoverGenrePick%selectGenrePickCols < selectGenrePickCols-1 {
-				s.hoverGenrePick++
-			}
-		case 0x26: // ↑
-			if s.hoverGenrePick >= selectGenrePickCols {
-				s.hoverGenrePick -= selectGenrePickCols
-			}
-		case 0x28: // ↓
-			if s.hoverGenrePick >= 0 && s.hoverGenrePick+selectGenrePickCols < selectGenrePickCols*selectGenrePickRows {
-				s.hoverGenrePick += selectGenrePickCols
-			}
-		}
-		return true
 	}
 	if s.sortOpen || s.genreOpen {
 		switch vk {

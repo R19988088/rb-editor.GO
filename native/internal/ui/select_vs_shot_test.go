@@ -87,17 +87,39 @@ func TestSelectVSShot(t *testing.T) {
 		}
 	}
 
-	// 附加：打开 shibori 筛选弹层，核对新几何与底栏跳转按钮。
-	s.genreOpen = true
-	s.genreAnim = 1
-	s.hoverFilterKind = selectFilterKindGenre
-	s.hoverFilterIdx = 4
-	for i := 0; i < 3; i++ {
+	// 附加：切到「流派顺」排序，核对官方底栏：筛选在左、排序在中、右侧 7 个彩色 jump_bt_genre 跳转键，
+	// 信息条恢复原版提示对话（v3.75）。
+	s.sortMode = 3
+	s.rebuildOrder("")
+	for i := 0; i < 5; i++ {
+		a.Tick()
 		if r.Begin(render.Hex(0x070a0f)) {
 			a.Render()
 			r.End()
 		}
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(120 * time.Millisecond)
+	}
+	if rgba3, cw3, ch3, ok3 := win32.CaptureClientRGBA(a.hwnd); ok3 {
+		img3 := image.NewRGBA(image.Rect(0, 0, cw3, ch3))
+		copy(img3.Pix, rgba3)
+		if f3, err := os.Create(filepath.Join(out, "genre_sort.png")); err == nil {
+			png.Encode(f3, img3)
+			f3.Close()
+		}
+	}
+
+	// 附加：打开 shibori 筛选弹层，核对新几何与流派中文按钮（00..05 _clean + 中文宋体）。
+	s.genreOpen = true
+	s.genreAnim = 1
+	s.hoverFilterKind = selectFilterKindGenre
+	s.hoverFilterIdx = 4
+	for i := 0; i < 5; i++ {
+		a.Tick()
+		if r.Begin(render.Hex(0x070a0f)) {
+			a.Render()
+			r.End()
+		}
+		time.Sleep(120 * time.Millisecond)
 	}
 	rgba2, cw2, ch2, ok2 := win32.CaptureClientRGBA(a.hwnd)
 	if ok2 {
@@ -107,28 +129,6 @@ func TestSelectVSShot(t *testing.T) {
 		if f2 != nil {
 			png.Encode(f2, img2)
 			f2.Close()
-		}
-	}
-
-	// 附加：打开 v3.70 原版 genre_select_base_clean 流派选择弹层。
-	s.genreOpen = false
-	s.genreAnim = 0
-	s.genrePickOpen = true
-	s.genrePickAnim = 1
-	s.hoverGenrePick = 4
-	for i := 0; i < 3; i++ {
-		if r.Begin(render.Hex(0x070a0f)) {
-			a.Render()
-			r.End()
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	if rgba3, cw3, ch3, ok3 := win32.CaptureClientRGBA(a.hwnd); ok3 {
-		img3 := image.NewRGBA(image.Rect(0, 0, cw3, ch3))
-		copy(img3.Pix, rgba3)
-		if f3, err := os.Create(filepath.Join(out, "genre_picker.png")); err == nil {
-			png.Encode(f3, img3)
-			f3.Close()
 		}
 	}
 }

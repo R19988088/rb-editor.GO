@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"strings"
 	"testing"
 
 	"rbeditor/internal/win32"
@@ -98,85 +99,129 @@ func TestSelectVSFlow(t *testing.T) {
 	}
 }
 
-// TestSelectGenreBarQuickSwitch 校验 v3.69 信息条常驻流派切换条：命中几何、点击筛选、再点取消、左侧标签清除。
-func TestSelectGenreBarQuickSwitch(t *testing.T) {
-	a := &App{}
-	a.selectUI = &selectState{
-		active: true,
-		filter: -1, filterLevel: -1, filterClear: -1, filterRank: -1, filterVer: -1,
-		favorites: map[string]bool{},
-		songs: []selectSong{
-			{Path: `a.rb`, Title: "A", Genre: 0, Has: [4]bool{true, false, false, false}, Levels: [4]float64{3, 0, 0, 0}},
-			{Path: `b.rb`, Title: "B", Genre: 4, Has: [4]bool{true, false, false, false}, Levels: [4]float64{5, 0, 0, 0}},
-			{Path: `c.rb`, Title: "C", Genre: 4, Has: [4]bool{true, false, false, false}, Levels: [4]float64{7, 0, 0, 0}},
-		},
+// TestSelectSortBarOfficialLayout v3.75：官方 6 代底栏顺序 = 左 筛选(絞り込み) → 排序(並び替え) → 右 jump_bt_*；
+// 流派按钮不再常驻在信息条上，而是排序为「流派顺」时的 jump_bt_genre_00..06（7 个彩色跳转键）。
+func TestSelectSortBarOfficialLayout(t *testing.T) {
+	// 筛选在左、排序在右，互不重叠且都落在排序条内。
+	if !(selectFilterRect.X+selectFilterRect.W <= selectSortRect.X) {
+		t.Fatalf("官方底栏应筛选在左、排序在右: filter=%+v sort=%+v", selectFilterRect, selectSortRect)
 	}
-	s := a.selectUI
-	s.rebuildOrder("")
-	if !selectGenreBarVisible(s) {
-		t.Fatalf("有曲目且无扫描/错误时应显示常驻流派条")
+	for _, r := range []selectRect{selectFilterRect, selectSortRect} {
+		if r.Y < selectSortY || r.Y+r.H > selectSortY+52 || r.X < 0 || r.X+r.W > selectLogicalW {
+			t.Fatalf("底栏按钮超出排序条: %+v", r)
+		}
 	}
-	r := selectGenreTabRect(4)
-	if got := selectGenreTabAt(r.X+10, r.Y+10); got != 4 {
-		t.Fatalf("流派标签 4 命中=%d", got)
+	if d := selectJumpDefs[3]; d.prefix != "jump_bt_genre" || d.count != 7 {
+		t.Fatalf("流派顺应对应 7 个 jump_bt_genre 跳转键: %+v", d)
 	}
-	if got := selectGenreTabAt(selectGenreLabelRect.X+5, selectGenreLabelRect.Y+5); got != -1 {
-		t.Fatalf("左侧标签不应命中流派按钮，实际 %d", got)
-	}
-	a.selectApplyShibori(selectFilterKindGenre, 4)
-	if s.filter != 4 || len(s.order) != 2 {
-		t.Fatalf("选流派 4 后应仅剩 2 首，filter=%d len=%d", s.filter, len(s.order))
-	}
-	// 再点同一标签取消筛选。
-	a.selectApplyShibori(selectFilterKindGenre, 4)
-	if s.filter != -1 || len(s.order) != 3 {
-		t.Fatalf("再点流派 4 应取消筛选，filter=%d len=%d", s.filter, len(s.order))
-	}
-	// 选中后点左侧「流派」标签清除。
-	a.selectApplyShibori(selectFilterKindGenre, 4)
-	a.selectApplyShibori(selectFilterKindGenre, s.filter)
-	if s.filter != -1 || len(s.order) != 3 {
-		t.Fatalf("左侧标签应清除流派筛选，filter=%d len=%d", s.filter, len(s.order))
+	// 流派顺的 7 个跳转键都在排序条内、互不重叠、不压住排序按钮。
+	prevR := selectSortRect.X + selectSortRect.W
+	for i := 0; i < selectJumpDefs[3].count; i++ {
+		r := selectJumpRect(3, i)
+		if r.X < prevR {
+			t.Fatalf("流派跳转键 %d 与左侧按钮/前一键重叠: %+v (prevRight=%v)", i, r, prevR)
+		}
+		if r.Y < selectSortY || r.Y+r.H > selectSortY+52 || r.X+r.W > selectLogicalW+0.01 {
+			t.Fatalf("流派跳转键 %d 超出排序条: %+v", i, r)
+		}
+		prevR = r.X + r.W
 	}
 }
 
-// TestSelectGenrePicker 校验 v3.70 原版 genre_select_base_clean 流派选择弹层：
-// 6 个按钮 3×2 位于面板内、命中几何正确、点击即筛选并自动关闭。
-func TestSelectGenrePicker(t *testing.T) {
-	if selectGenrePickCols*selectGenrePickRows != 6 {
-		t.Fatalf("genre picker 应有 6 个按钮")
-	}
-	for i := 0; i < 6; i++ {
-		r := selectGenrePickBtnRect(i)
-		if !selectGenrePickRect.contains(r.X+1, r.Y+1) || !selectGenrePickRect.contains(r.X+r.W-1, r.Y+r.H-1) {
-			t.Fatalf("流派按钮 %d 超出面板: %+v", i, r)
-		}
-		if got := selectGenrePickAt(r.X+r.W/2, r.Y+r.H/2); got != i {
-			t.Fatalf("流派按钮 %d 命中=%d", i, got)
-		}
-	}
+// TestSelectGenreJumpAndInfoText v3.75：流派顺下点击彩色流派键 = 跳到该流派第一首（不是筛选），
+// 底部信息条恢复原版提示对话（默认显示「再次点击已选中的乐曲面板，即可更改游玩难度。」）。
+func TestSelectGenreJumpAndInfoText(t *testing.T) {
 	a := &App{}
 	a.selectUI = &selectState{
 		active: true,
 		filter: -1, filterLevel: -1, filterClear: -1, filterRank: -1, filterVer: -1,
 		favorites: map[string]bool{},
 		songs: []selectSong{
-			{Path: `a.rb`, Title: "A", Genre: 0, Has: [4]bool{true, false, false, false}, Levels: [4]float64{3, 0, 0, 0}},
-			{Path: `b.rb`, Title: "B", Genre: 4, Has: [4]bool{true, false, false, false}, Levels: [4]float64{5, 0, 0, 0}},
+			{Path: `a.rb`, Title: "A", Genre: 0, Has: [4]bool{true, false, false, false}, Known: [4]bool{true, false, false, false}, Levels: [4]float64{3, 0, 0, 0}},
+			{Path: `b.rb`, Title: "B", Genre: 4, Has: [4]bool{true, false, false, false}, Known: [4]bool{true, false, false, false}, Levels: [4]float64{5, 0, 0, 0}},
+			{Path: `c.rb`, Title: "C", Genre: 4, Has: [4]bool{true, false, false, false}, Known: [4]bool{true, false, false, false}, Levels: [4]float64{7, 0, 0, 0}},
 		},
 	}
 	s := a.selectUI
+	s.sortMode = 3 // 流派顺
 	s.rebuildOrder("")
-	s.genrePickOpen = true
-	if i := selectGenrePickAt(selectGenrePickBtnRect(4).X+10, selectGenrePickBtnRect(4).Y+10); i != 4 {
-		t.Fatalf("应命中流派按钮 4，实际 %d", i)
+	if len(s.order) != 3 {
+		t.Fatalf("流派顺不应筛掉曲目: %v", s.order)
 	}
-	s.genrePickOpen = false
-	a.selectApplyShibori(selectFilterKindGenre, 4)
-	if s.filter != 4 || len(s.order) != 1 {
-		t.Fatalf("选流派 4 后应剩 1 首，filter=%d len=%d", s.filter, len(s.order))
+	// 点流派跳转键 4（东方改编）→ 选中该流派第一首（同流派内等级降序 → C），列表不缩小、filter 不变。
+	if !a.selectJumpBy(3, 4) {
+		t.Fatalf("流派跳转键 4 应命中")
 	}
-	if s.genrePickOpen {
-		t.Fatalf("应用筛选后流派弹层应关闭")
+	if so := a.selectActiveSong(); so == nil || so.Genre != 4 || so.Title != "C" {
+		t.Fatalf("流派跳转结果错误: %+v", so)
+	}
+	if s.filter != -1 || len(s.order) != 3 {
+		t.Fatalf("流派跳转不应改筛选: filter=%d len=%d", s.filter, len(s.order))
+	}
+	// 底部提示条：原版对话（默认）。
+	p := &selectPaint{s: s}
+	want := "再次点击已选中的乐曲面板，即可更改游玩难度。"
+	if got := p.infoText(); got != want {
+		t.Fatalf("底部原版提示对话错误: got %q want %q", got, want)
+	}
+	// 展开封面菜单时给出操作提示；无曲目时提示选择目录。
+	s.coverOpen = true
+	if got := p.infoText(); got != "请选择「开始游戏」进入演奏，或选择「编辑谱面」在编辑器中打开。" {
+		t.Fatalf("封面菜单提示错误: %q", got)
+	}
+	s.coverOpen = false
+	s.songs, s.order = nil, nil
+	if got := p.infoText(); !strings.Contains(got, "选择歌曲目录") {
+		t.Fatalf("空曲库应提示选择目录: %q", got)
+	}
+}
+
+// TestSelectRetapSelectedCardCyclesDifficulty v3.75：再次点击已选中的乐曲面板（卡片）→
+// 按 BASIC→MEDIUM→HARD→SPECIAL 循环切换到下一个可用难度（官方 info_text_01 逻辑），不再误弹封面菜单。
+func TestSelectRetapSelectedCardCyclesDifficulty(t *testing.T) {
+	a := newFixTestApp(t)
+	a.openSelectScreen()
+	s := a.selectUI
+	s.songs = []selectSong{
+		{Path: "a.rb", Kind: "rb", Title: "A", Has: [4]bool{true, true, true, true}, Levels: [4]float64{3, 6, 9, 10}, curDiff: 0},
+	}
+	s.order = []int{0}
+	s.sel = 0
+	s.scanning = false
+	retap := func() {
+		s.dragging = true
+		s.dragMoved = false
+		s.pressCard = s.sel
+		a.selectMouseUpWin(0, 0)
+	}
+	retap()
+	if s.songs[0].curDiff != 1 {
+		t.Fatalf("第一次再点选中卡应切到 MEDIUM(1)，实际 %d", s.songs[0].curDiff)
+	}
+	retap()
+	if s.songs[0].curDiff != 2 {
+		t.Fatalf("第二次再点应切到 HARD(2)，实际 %d", s.songs[0].curDiff)
+	}
+	retap()
+	if s.songs[0].curDiff != 3 {
+		t.Fatalf("第三次再点应切到 SPECIAL(3)，实际 %d", s.songs[0].curDiff)
+	}
+	retap()
+	if s.songs[0].curDiff != 0 {
+		t.Fatalf("第四次再点应循环回 BASIC(0)，实际 %d", s.songs[0].curDiff)
+	}
+	if s.coverOpen {
+		t.Fatalf("再点选中卡切难度不应展开封面菜单")
+	}
+	// 不存在的难度要跳过：只有 BASIC + HARD 时 0 → 2 → 0。
+	s.songs[0].Has = [4]bool{true, false, true, false}
+	s.songs[0].curDiff = 0
+	retap()
+	if s.songs[0].curDiff != 2 {
+		t.Fatalf("应跳过不存在的 MEDIUM 切到 HARD，实际 %d", s.songs[0].curDiff)
+	}
+	retap()
+	if s.songs[0].curDiff != 0 {
+		t.Fatalf("再点应跳过不存在的 SPECIAL 回到 BASIC，实际 %d", s.songs[0].curDiff)
 	}
 }

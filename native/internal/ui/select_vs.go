@@ -94,7 +94,6 @@ func (a *App) selectOpenVS() {
 	s.coverOpen = false
 	s.sortOpen = false
 	s.genreOpen = false
-	s.genrePickOpen = false
 	s.vsOpen = true
 	s.vsAnim = 0
 	s.vsT = 0

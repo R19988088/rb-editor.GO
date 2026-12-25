@@ -202,8 +202,8 @@ func (p *selectPaint) drawBottomBar() {
 	s := p.s
 
 	p.blitRaw("r6/menu/menu_under_base", -1, 1230, 770, 130, 1)
-	// 提示语（放在底栏木纹下方留白带，不遮挡 5 行网格的最后一行；沿用原版居中细提示语风格）
-	hint := p.shrinkText(p.infoText(), 13.5, 712, 600)
+	// 底部操作提示（与上方原版 info_base 对话提示条区分：这里提示本程序的操作方式）。
+	hint := p.shrinkText(p.bottomHint(), 13.5, 712, 600)
 	p.textBox(hint, 28+1.2, 1327+1.6, 712, 20, 13.5, rgba(0, 0, 0, 0.76), 600, 0, 1)
 	p.textBox(hint, 28, 1327, 712, 20, 13.5, render.Hex(0xfff4dc), 600, 0, 1)
 
@@ -347,7 +347,6 @@ func (a *App) drawSelectScreen(c *canvas) {
 	p.drawBottomBar()
 	p.drawSortPopup()
 	p.drawGenrePopup()
-	p.drawGenrePicker()
 	p.drawCoverMenu()
 	if s.starting {
 		p.fillRect(0, selectTrimTop, selectLogicalW, selectTrimBottom-selectTrimTop, rgba(0, 0, 0, 0.52))
@@ -656,7 +655,8 @@ func (p *selectPaint) drawMainPanel() {
 		r := selectBadgeRect(i)
 		bx, by := r.X, r.Y
 		if !so.Has[i] {
-			p.blitGeo("r6/music/main_dif_base_"+key, bx, by, 52, 52, 0.34)
+			// 原版主面板只显示该曲实际存在的难度徽章（如没有 SPECIAL/WHITE HARD 就不画第 4 枚，
+			// 也不再画半透明占位圆）。
 			continue
 		}
 		p.blitGeo("r6/music/main_dif_base_"+key, bx, by, 52, 52, 1)
@@ -695,37 +695,48 @@ func (p *selectPaint) drawMainPanel() {
 
 // ── 排序条 ────────────────────────────────────────────────────────────────
 
-// drawSortBar 画原版底栏：左排序按钮（sort_base + sort_bt_title_*）、筛选按钮（当前条件）、
-// 右侧按当前排序键切换的 jump_bt_* 跳转按钮组（等级 15 / 曲名 10 / 艺术家 10 / 流派 7 /
-// 通关 5 / 评级 8 / 技能率 10）。
+// drawSortBar 画原版底栏（官方 6 代顺序）：左 絞り込み/筛选 按钮 → 並び替え/排序 按钮 →
+// 右侧按当前排序键切换的 jump_bt_* 跳转按钮组：
+//
+//	等级顺 → jump_bt_level 1..15
+//	曲名顺/艺术家顺 → jump_bt_name 10
+//	流派顺 → jump_bt_genre 00..06（7 个彩色流派跳转按钮，点击跳到该流派第一首）
+//	通关 5 / 评级 8 / 技能 10
+//
+// v3.75：此前排序/筛选左右写反，且把「流派」另画成信息条上的常驻快捷筛选条（位置与用法都错）；
+// 现在流派按钮回到排序条的 jump_bt_genre 位置，信息条恢复原版提示对话。
 func (p *selectPaint) drawSortBar() {
 	s := p.s
 	sy := selectSortY
 	p.blitGeo("r6/music/sort_base", 0, sy, 768, 52, 1)
 
-	// 排序按钮 92×32 @ (6,675)（整体随排序条上移到 selectSortY+10）
-	def := selectSortModes[s.sortMode%len(selectSortModes)]
-	if s.hoverSort || s.sortOpen {
-		p.roundRect(4, sy+8, 96, 36, 6, rgba(255, 255, 255, 0.14))
-	}
-	p.blitRaw("r6/music/"+def.tex, 6, sy+10, 92, 32, 1)
-	p.textShadowBox("排序", 6, sy+10.5, 92, 12, 8.5, selWhite, 1)
-	p.textShadowBox(p.shrinkText(def.label, 15, 86, 700), 6, sy+20, 92, 20, 15, selWhite, 1)
-
-	// 筛选按钮（原版底栏 shibori 条件按钮，未筛选用 genre_00_clean 底 + 「全部」）
+	// 筛选按钮（原版底栏第 1 个槽位 selectFilterRect {4, sy+6, 100, 40}；76×32 贴图居中）。
 	shiboriKey := "00"
 	if s.filterActive == selectFilterKindGenre && s.filter >= 0 && s.filter < len(selectGenreTexKeys) {
 		shiboriKey = selectGenreTexKeys[s.filter]
 	}
 	filterLabel := s.filterSummary()
+	fx := selectFilterRect.X + (selectFilterRect.W-76)/2
+	fy := selectFilterRect.Y + (selectFilterRect.H-32)/2
 	if s.hoverFilter || s.genreOpen {
-		p.roundRect(123, sy+8, 84, 38, 6, rgba(255, 255, 255, 0.14))
+		p.roundRect(selectFilterRect.X+2, selectFilterRect.Y+2, selectFilterRect.W-4, selectFilterRect.H-4, 8, rgba(255, 255, 255, 0.14))
 	}
-	p.blitRaw("r6/music/shibori_bt_genre_"+shiboriKey+"_clean", 127, sy+11, 76, 32, 1)
-	p.textShadowBox("筛选", 127, sy+11.5, 76, 12, 8.5, selWhite, 1)
-	p.textShadowBox(p.shrinkText(filterLabel, 14.5, 68, 700), 127, sy+21, 76, 20, 14.5, selGold, 1)
+	p.blitRaw("r6/music/shibori_bt_genre_"+shiboriKey+"_clean", fx, fy, 76, 32, 1)
+	p.textShadowBox("筛选", fx, fy+1, 76, 12, 8.5, selWhite, 1)
+	p.textShadowBox(p.shrinkText(filterLabel, 14, 68, 700), fx, fy+9.5, 76, 20, 14, selGold, 1)
 
-	// 右侧 jump_bt_*：随排序键切换素材与数量
+	// 排序按钮（原版底栏第 2 个槽位 selectSortRect {118, sy+7, 94, 40}；92×32 贴图居中）。
+	def := selectSortModes[s.sortMode%len(selectSortModes)]
+	sx := selectSortRect.X + (selectSortRect.W-92)/2
+	sy2 := selectSortRect.Y + (selectSortRect.H-32)/2
+	if s.hoverSort || s.sortOpen {
+		p.roundRect(selectSortRect.X+2, selectSortRect.Y+2, selectSortRect.W-4, selectSortRect.H-4, 8, rgba(255, 255, 255, 0.14))
+	}
+	p.blitRaw("r6/music/"+def.tex, sx, sy2, 92, 32, 1)
+	p.textShadowBox("排序", sx, sy2+0.5, 92, 12, 8.5, selWhite, 1)
+	p.textShadowBox(p.shrinkText(def.label, 15, 86, 700), sx, sy2+9.5, 92, 20, 15, selWhite, 1)
+
+	// 右侧 jump_bt_*：随排序键切换素材与数量（流派顺时是 7 个彩色流派跳转按钮）。
 	defJ := selectJumpDefs[s.sortMode%len(selectJumpDefs)]
 	curGroup := -1
 	if so := s.activeSong(); so != nil {
@@ -863,44 +874,22 @@ func (p *selectPaint) drawGenrePopup() {
 	for i := 0; i < 6; i++ {
 		drawOpt(selectFilterKindVer, i, selectShiboriVerRect(i), fmt.Sprintf("shibori_bt_ver_%02d", i), 92, 32, s.filterVer == i)
 	}
-	// 流派 genre 00..06（6 个一行 + 07 第 7 个在下一行）
+	// 流派 genre 00..06（6 个一行 + 第 7 个（ひなビタ♪）在下一行）。
+	// v3.75：00..05 用 shibori_bt_genre_XX_clean + 中文流派名宋体（不再贴烘焙日文原图）；
+	// 06（ひなビタ♪）没有 _clean 版且文字与中文标签一致，直接用原图。
 	for i := 0; i < len(selectGenreLabels); i++ {
 		r := selectShiboriGenreRect(i)
 		// 流派素材 76×32，居中放进 92×32 命中框
-		drawOpt(selectFilterKindGenre, i, r, fmt.Sprintf("shibori_bt_genre_%02d", i), 76, 32, s.filter == i)
-	}
-}
-
-// drawGenrePicker 绘制 v3.70 原版流派选择弹层（genre_select_base_clean 730×282 @ (20,540)）：
-// 6 个 186×62 彩色按钮（genre_select_bt_00..05_clean + 共享阴影 sdw），坐标对齐 dl_m_genre_select.json。
-func (p *selectPaint) drawGenrePicker() {
-	s := p.s
-	if s.genrePickAnim <= 0 {
-		return
-	}
-	e := selectEaseOutCubic(s.genrePickAnim)
-	p.fillRect(0, 0, selectLogicalW, selectLogicalH, rgba(0, 0, 0, 0.46*e))
-	p.blitGeo("r6/music/genre_select_base_clean", selectGenrePickRect.X, selectGenrePickRect.Y, selectGenrePickRect.W, selectGenrePickRect.H, 1)
-	// 木质标题栏与提示（原版底图标题被擦除为 _clean，按本地化用中文绘制）。
-	p.textShadowBox("流派选择", 36, 545, 180, 24, 17, selWhite, 1)
-	if s.filter >= 0 && s.filter < len(selectGenreLabels) {
-		p.textBox("当前："+selectGenreLabels[s.filter], 228, 548, 230, 20, 11.5, selGold, 600, 1, 1)
-	} else {
-		p.textBox("当前：全部流派", 228, 548, 160, 20, 11.5, rgba(255, 238, 198, 0.9), 600, 1, 1)
-	}
-	p.textBox("点击切换 · 再点取消 · Esc / 点击外部关闭", 430, 548, 300, 20, 10.5, rgba(255, 238, 198, 0.88), 400, 1, 1)
-	for i := 0; i < selectGenrePickCols*selectGenrePickRows; i++ {
-		r := selectGenrePickBtnRect(i)
-		hover := s.hoverGenrePick == i
-		p.blitRaw("r6/music/genre_select_bt_sdw", r.X-1, r.Y-1, 194, 70, 1)
-		p.blitRaw(fmt.Sprintf("r6/music/genre_select_bt_%02d_clean", i), r.X, r.Y, r.W, r.H, 1)
-		if s.filter == i {
-			p.roundBorder(r.X-2, r.Y-2, r.W+4, r.H+4, 12, 2.4, rgba(255, 215, 90, 0.3), rgba(255, 238, 150, 0.98))
+		asset := fmt.Sprintf("shibori_bt_genre_%02d_clean", i)
+		if i == 6 {
+			asset = "shibori_bt_genre_06"
 		}
-		if hover {
-			p.roundRect(r.X+3, r.Y+3, r.W-6, r.H-6, 10, rgba(255, 255, 255, 0.18))
+		drawOpt(selectFilterKindGenre, i, r, asset, 76, 32, s.filter == i)
+		if i < 6 {
+			x := r.X + (r.W-76)/2
+			y := r.Y
+			p.textShadowBox(p.shrinkText(selectGenreShortLabels[i], 10.5, 70, 700), x, y, 76, 32, 10.5, selWhite, 1)
 		}
-		p.textShadowBox(p.shrinkText(selectGenrePickLabels[i], 20, r.W-16, 700), r.X, r.Y, r.W, r.H, 20, selWhite, 1)
 	}
 }
 
@@ -908,7 +897,7 @@ func (p *selectPaint) drawGenrePicker() {
 
 func (p *selectPaint) infoText() string {
 	s := p.s
-	// v3.66：底部提示语区域已裁掉，扫描/打开失败等状态改在信息条显示（优先于操作提示）。
+	// 状态/错误提示优先于常规引导（显示在 info_base 提示条内）。
 	if s.status != "" {
 		return s.status
 	}
@@ -927,37 +916,44 @@ func (p *selectPaint) infoText() string {
 	if s.coverOpen {
 		return "请选择「开始游戏」进入演奏，或选择「编辑谱面」在编辑器中打开。"
 	}
-	return "点击封面展开操作，或直接点击「游玩此乐曲」开始游戏，左右拖动/滚轮切换曲目。"
+	// 原版官方 info_text_01（对照 RB_悠久 screen_music.go musicInfoTexts 与 assets/music/info_text_01.png）：
+	// 再次触摸已选中的乐曲面板 → 更改游玩难度。
+	return "再次点击已选中的乐曲面板，即可更改游玩难度。"
 }
 
+// bottomHint 返回底栏最下方操作提示（与信息条 info_base 的原版对话提示分开，避免两处重复同一句）。
+func (p *selectPaint) bottomHint() string {
+	s := p.s
+	if s.status != "" {
+		return s.status
+	}
+	if len(s.songs) == 0 {
+		if s.root == "" {
+			return "点击左下角「选择歌曲目录」选择歌曲文件夹，支持 .rb / .rbproj / .ply。"
+		}
+		if s.scanning {
+			return "正在扫描歌曲目录，请稍候…"
+		}
+		return "该目录下没有可用谱面，可重新选择歌曲目录。"
+	}
+	if s.coverOpen {
+		return "选择「开始游戏」进入演奏，或选择「编辑谱面」在编辑器中打开。"
+	}
+	return "点击左上封面可展开「开始游戏 / 编辑谱面」；空格键同样展开，左右拖动 / 滚轮切换曲目。"
+}
+
+// drawInfoBar 原版底部提示对话条：info_base 738×48 @ (15,409) + 白色文渊宋体提示语。
+// v3.75：恢复为原版 info 提示条（v3.69 曾在此处错误地常驻流派快捷筛选条）。
 func (p *selectPaint) drawInfoBar() {
 	s := p.s
 	iy := selectInfoY
 	p.blitGeo("r6/music/info_base", 15, iy, 738, 48, 1)
-	// v3.69：常驻流派快速切换条（参考图 ジャンル別 标签行）——点击直接筛选/取消流派。
-	if selectGenreBarVisible(s) {
-		if s.hoverGenreLabel || s.filter >= 0 {
-			p.roundRect(selectGenreLabelRect.X, selectGenreLabelRect.Y, selectGenreLabelRect.W, selectGenreLabelRect.H, 7, rgba(255, 214, 110, 0.16))
-		}
-		p.textShadowBox("流派", 18, iy+2, 62, 24, 15, selGold, 1)
-		p.textShadowBox("点击切换", 18, iy+22, 62, 16, 8.5, rgba(255, 240, 200, 0.92), 1)
-		for i := 0; i < len(selectGenreLabels); i++ {
-			r := selectGenreTabRect(i)
-			p.blitRaw("r6/music/shibori_bt_genre_"+selectGenreTexKeys[i]+"_clean", r.X, r.Y, r.W, r.H, 1)
-			if s.filter == i {
-				// 流派标签选中态只保留单层金色描边；不再叠 shibori_bt_select_02（50 高的粉色上下条
-				// 会伸出 32 高的按钮，形成上下双层的粉色外框）。
-				p.roundBorder(r.X-1, r.Y-1, r.W+2, r.H+2, 7, 2, rgba(255, 210, 63, 0.28), rgba(255, 233, 140, 0.98))
-			}
-			if s.hoverGenreTab == i && s.filter != i {
-				p.roundRect(r.X+2, r.Y+2, r.W-4, r.H-4, 5, rgba(255, 255, 255, 0.18))
-			}
-			p.textShadowBox(p.shrinkText(selectGenreShortLabels[i], 12.5, r.W-8, 700), r.X, r.Y, r.W, r.H, 12.5, selWhite, 1)
-		}
+	if s.status != "" {
+		p.textShadowBox(p.shrinkText(s.status, 17, 700, 700), 22, iy+8, 724, 32, 17, selWhite, 1)
 		return
 	}
-	txt := p.shrinkText(p.infoText(), 15, 690, 700)
-	p.textShadowBox(txt, 22, iy+8, 724, 32, 15, selWhite, 1)
+	txt := p.shrinkText(p.infoText(), 17, 700, 700)
+	p.textShadowBox(txt, 22, iy+8, 724, 32, 17, selWhite, 1)
 }
 
 func (p *selectPaint) drawPositionBar() {
