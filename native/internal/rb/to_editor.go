@@ -135,7 +135,7 @@ func ChartToNotes(c *RbChart, seed int) []chart.MNote {
 		out = append(out, item)
 	}
 	if c.Version >= 20 {
-		return AssignRandomLanesKeepFixedChains(out, seed, ChartChains(c))
+		return AssignAreaMakerRandomLanes(c, out, seed)
 	}
 	return AssignRandomLanes(out, seed, ChartChains(c))
 }

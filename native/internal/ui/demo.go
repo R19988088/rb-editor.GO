@@ -1205,7 +1205,7 @@ func demoBigBangXIn(pos int, lanes *demoLaneSet) float64 {
 //
 //	order：该侧音符的全局下标，已按 (round(hitTime), note number) 升序（y0.i 的排序器）；
 //	结果写入 out[全局下标]。
-func demoPlanSide(notes []chart.MNote, cv []demoConvNote, order []int, version int, two bool, hard bool, side chart.Side, rng *demoRng, out []demoPlan, lanes *demoLaneSet) {
+func demoPlanSide(notes []chart.MNote, cv []demoConvNote, order []int, version int, two bool, hard bool, areaAssigned bool, side chart.Side, rng *demoRng, out []demoPlan, lanes *demoLaneSet) {
 	if lanes == nil {
 		lanes = &demoLanesClassic
 	}
@@ -1303,7 +1303,10 @@ func demoPlanSide(notes []chart.MNote, cv []demoConvNote, order []int, version i
 		}
 	}
 	// 0x021c–0x08f8：链组 laneIdx 传播 + 随机轨（lane=−2）布局分配；写回 cv[].laneIdx。
-	demoAssignRandomLanes(notes, cv, order, groups, groupOf, rng)
+	// 悠久 6 代皮肤已由 rbsim AreaMaker 版在 buildDemo 中预先分配（areaAssigned），这里不再跑 APK y0.a 抽签。
+	if !areaAssigned {
+		demoAssignRandomLanes(notes, cv, order, groups, groupOf, rng)
+	}
 	// over[g]（0x0914–0x0968）：组内音符依次扫描，纵向 → 该音符主轨中心；否则
 	// 「上排 && parentId ≥ 0」→ 0.5；后写覆盖先写。NaN = 未覆盖。
 	nan := math.NaN()
@@ -1644,6 +1647,13 @@ func (a *App) buildDemo() *demoState {
 	}
 	// v1.10.0：按 y1.y0.a() + .so LiveNote ctor 的完整规则算出每颗音符的 x0 / x1 / 折返 lane。
 	conv := demoBuildConv(notes, st)
+	// 悠久 6 代：随机轨分配使用 rbsim 版 AreaMaker（替换 APK y0.a 的 650/500/... 阈值抽签）；
+	// 经典 5 代皮肤仍保持 APK y0.a 原始逻辑。
+	areaAssigned := false
+	if d.geoReflesia {
+		demoAssignAreaMakerLanes(notes, conv, st, uint32(st.RandSeed))
+		areaAssigned = true
+	}
 	verInt := demoVersion(st, notes)
 	hard := st.Difficulty == chart.Hard || st.Difficulty == chart.Special
 	plans := make([]demoPlan, len(notes))
@@ -1663,7 +1673,7 @@ func (a *App) buildDemo() *demoState {
 			return conv[order[x]].num < conv[order[y]].num
 		})
 		// 1P（红）先处理、2P（蓝）后处理，RNG 是同一个实例——顺序与 y0.i 一致。
-		demoPlanSide(notes, conv, order, verInt, d.two, hard || d.geoReflesia, side, rng, plans, &d.lanes)
+		demoPlanSide(notes, conv, order, verInt, d.two, hard || d.geoReflesia, areaAssigned, side, rng, plans, &d.lanes)
 	}
 	noteHit := make([]int, 0, len(notes)) // d.notes[i] 头部命中事件在 d.hits 中的下标（非普通命中记 -1）
 	for _, side := range []chart.Side{chart.SideRed, chart.SideBlue} {
