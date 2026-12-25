@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"path/filepath"
+	"strconv"
 
 	"rbeditor/internal/render"
 )
@@ -824,19 +825,22 @@ func (p *selectPaint) drawGenrePopup() {
 	defer func() { p.alpha, p.oy = oldA, oldOy }()
 	// 弹层外全屏压暗
 	p.fillRect(0, 0, selectLogicalW, selectLogicalH, rgba(0, 0, 0, 0.46))
-	p.blitGeo("r6/music/shibori_select_base", selectShiboriPopupRect.X, selectShiboriPopupRect.Y, selectShiboriPopupRect.W, selectShiboriPopupRect.H, 1)
+	// v3.76：使用去日文文字的底图（shibori_select_base_clean），标题与页脚提示改为动态中文宋体。
+	px, py := selectShiboriPopupRect.X, selectShiboriPopupRect.Y
+	p.blitGeo("r6/music/shibori_select_base_clean", px, py, selectShiboriPopupRect.W, selectShiboriPopupRect.H, 1)
+	p.textShadowBox(p.shrinkText("请点击想要筛选的条件按钮进行选择。", 15, 620, 700), px+40, py+4, selectShiboriPopupRect.W-80, 28, 15, selWhite, 1)
+	p.textBox("点击筛选窗口外部即可关闭窗口。", px+selectShiboriPopupRect.W-300, py+554, 276, 20, 10.5, render.Hex(0x5a3416), 700, 2, 1)
 
-	drawOpt := func(kind, idx int, r selectRect, asset string, dw, dh float32, selected bool) {
+	// 选中态/悬停底板（官方阴影 + 官方粉色选中框，单层不叠金框）。
+	drawFrame := func(kind, idx int, r selectRect, dw float32, selected bool) {
 		// v3.70：接入原版 shibori_bt_sdw* 阴影底板（92×32 用 sdwa，76×32 流派用 sdwc）。
-		sdw := "shibori_bt_sdwa"
-		sw := float32(100)
+		sdw, sw := "shibori_bt_sdwa", float32(100)
 		if dw < 90 {
 			sdw, sw = "shibori_bt_sdwc", 84
 		}
 		p.blitRaw("r6/music/"+sdw, r.X-4, r.Y-4, sw, 40, 1)
 		if selected {
 			// 原版选中态粉色外框（普通按钮 select_00 98×50；76 宽流派按钮 select_02 82×50）。
-			// 选中框本身就是完整单层框，不再额外叠 roundBorder 黄色描边，避免「双层框」。
 			selAsset, selW := "shibori_bt_select_00", float32(98)
 			if dw < 90 {
 				selAsset, selW = "shibori_bt_select_02", 82
@@ -847,49 +851,134 @@ func (p *selectPaint) drawGenrePopup() {
 		} else if s.hoverFilterKind == kind && s.hoverFilterIdx == idx {
 			p.roundRect(r.X-2, r.Y-2, r.W+4, r.H+4, 8, rgba(255, 255, 255, 0.22))
 		}
-		x := r.X + (r.W-dw)/2
-		y := r.Y + (r.H-dh)/2
-		p.blitRaw("r6/music/"+asset, x, y, dw, dh, 1)
 	}
 
-	// 顶部：全ての楽曲 / 全ての譜面 / マイリスト
+	// 顶部：全ての楽曲 / 全ての譜面 / マイリスト → 全部乐曲 / 全部谱面 / 我的收藏
 	noFilter := s.filter < 0 && s.filterLevel < 0 && s.filterClear < 0 && s.filterRank < 0 && s.filterVer < 0 && !s.mylistOnly
-	drawOpt(selectFilterKindMusic, 0, selectShiboriMusicRect(0), "shibori_bt_music_00", 92, 32, noFilter)
-	drawOpt(selectFilterKindMusic, 1, selectShiboriMusicRect(1), "shibori_bt_music_01", 92, 32, s.filterLevel < 0 && s.filterClear < 0 && s.filterRank < 0 && !noFilter)
-	drawOpt(selectFilterKindMyList, 0, selectShiboriMusicRect(2), "shibori_bt_mylist", 92, 32, s.mylistOnly)
+	r0 := selectShiboriMusicRect(0)
+	drawFrame(selectFilterKindMusic, 0, r0, 92, noFilter)
+	p.shiboriButton(r0, 92, shiboriPalMusic0, "筛选", "全部乐曲", 13)
+	r1 := selectShiboriMusicRect(1)
+	sel1 := s.filterLevel < 0 && s.filterClear < 0 && s.filterRank < 0 && !noFilter
+	drawFrame(selectFilterKindMusic, 1, r1, 92, sel1)
+	p.shiboriButton(r1, 92, shiboriPalMusic1, "筛选", "全部谱面", 13)
+	r2 := selectShiboriMusicRect(2)
+	drawFrame(selectFilterKindMyList, 0, r2, 92, s.mylistOnly)
+	p.shiboriButton(r2, 92, shiboriPalMusic2, "筛选", "我的收藏", 13)
 
-	// 通关类型 clear 00..04
+	// 通关类型 clear 00..04（原版 FULL COMBO / HARD CLEARED / CLEARED / PLAYED / NO PLAY）
+	clearCn := [5]string{"全连", "红谱通关", "已通关", "玩过", "未玩过"}
 	for i := 0; i < 5; i++ {
-		drawOpt(selectFilterKindClear, i, selectShiboriClearRect(i), fmt.Sprintf("shibori_bt_clear_%02d", i), 92, 32, s.filterClear == i)
+		r := selectShiboriClearRect(i)
+		drawFrame(selectFilterKindClear, i, r, 92, s.filterClear == i)
+		p.shiboriButton(r, 92, shiboriPalClear[i], "通关类型", clearCn[i], 12.5)
 	}
-	// 评级 rank 00..06
+	// 评级 rank 00..06（S / AAA+ / AAA / AA / A / B / C）
 	for i := 0; i < 7; i++ {
-		drawOpt(selectFilterKindRank, i, selectShiboriRankRect(i), fmt.Sprintf("shibori_bt_rank_%02d", i), 92, 32, s.filterRank == i)
+		r := selectShiboriRankRect(i)
+		drawFrame(selectFilterKindRank, i, r, 92, s.filterRank == i)
+		p.shiboriButton(r, 92, shiboriPalRank[i], "评级", selectRankLabels[i], 13.5)
 	}
 	// 等级 level 00..15（1..16）
 	for i := 0; i < 16; i++ {
-		drawOpt(selectFilterKindLevel, i, selectShiboriLevelRect(i), fmt.Sprintf("shibori_bt_level_%02d", i), 92, 32, s.filterLevel == i)
+		r := selectShiboriLevelRect(i)
+		drawFrame(selectFilterKindLevel, i, r, 92, s.filterLevel == i)
+		p.shiboriButton(r, 92, shiboriPalLevel(i), "等级", strconv.Itoa(i+1), 14)
 	}
 	// 版本 ver 00..05
 	for i := 0; i < 6; i++ {
-		drawOpt(selectFilterKindVer, i, selectShiboriVerRect(i), fmt.Sprintf("shibori_bt_ver_%02d", i), 92, 32, s.filterVer == i)
+		r := selectShiboriVerRect(i)
+		drawFrame(selectFilterKindVer, i, r, 92, s.filterVer == i)
+		p.shiboriButton(r, 92, shiboriPalVer[i], "版本", selectVerLabels[i], 12)
 	}
-	// 流派 genre 00..06（6 个一行 + 第 7 个（ひなビタ♪）在下一行）。
-	// v3.75：00..05 用 shibori_bt_genre_XX_clean + 中文流派名宋体（不再贴烘焙日文原图）；
-	// 06（ひなビタ♪）没有 _clean 版且文字与中文标签一致，直接用原图。
+	// 流派 genre 00..06（6 个一行 + 第 7 个（雏比特♪）在下一行）。
 	for i := 0; i < len(selectGenreLabels); i++ {
 		r := selectShiboriGenreRect(i)
-		// 流派素材 76×32，居中放进 92×32 命中框
-		asset := fmt.Sprintf("shibori_bt_genre_%02d_clean", i)
-		if i == 6 {
-			asset = "shibori_bt_genre_06"
+		drawFrame(selectFilterKindGenre, i, r, 76, s.filter == i)
+		pal := shiboriPalette{render.Hex(0xe8a6dc), render.Hex(0xc04aae), render.Hex(0x7c2674)}
+		if i < len(shiboriPalGenre) {
+			pal = shiboriPalGenre[i]
 		}
-		drawOpt(selectFilterKindGenre, i, r, asset, 76, 32, s.filter == i)
-		if i < 6 {
-			x := r.X + (r.W-76)/2
-			y := r.Y
-			p.textShadowBox(p.shrinkText(selectGenreShortLabels[i], 10.5, 70, 700), x, y, 76, 32, 10.5, selWhite, 1)
-		}
+		p.shiboriButton(r, 76, pal, "", selectGenreShortLabels[i], 10.5)
+	}
+}
+
+// ── v3.76 汉化筛选弹层按钮：程序化绘制官方风格圆角渐变按钮 + 中文文渊宋体（不再贴烘焙日文贴图）──
+
+type shiboriPalette struct{ top, mid, bot render.Color }
+
+var (
+	shiboriPalMusic0 = shiboriPalette{render.Hex(0xe8dca0), render.Hex(0xc4a244), render.Hex(0x86661c)}
+	shiboriPalMusic1 = shiboriPalette{render.Hex(0xe4a6e0), render.Hex(0xbe52b2), render.Hex(0x842a7c)}
+	shiboriPalMusic2 = shiboriPalette{render.Hex(0xb0e09a), render.Hex(0x5aac46), render.Hex(0x2c7022)}
+	shiboriPalClear  = [5]shiboriPalette{
+		{render.Hex(0xe4a4dc), render.Hex(0xb84caa), render.Hex(0x7e2c76)},
+		{render.Hex(0xdc9c88), render.Hex(0xa85240), render.Hex(0x6c2a1e)},
+		{render.Hex(0xa6dcaa), render.Hex(0x4a9e50), render.Hex(0x1e6622)},
+		{render.Hex(0xa4d6e2), render.Hex(0x3f84ba), render.Hex(0x1c4c7a)},
+		{render.Hex(0xd4d6d6), render.Hex(0x929698), render.Hex(0x5c6062)},
+	}
+	shiboriPalRank = [7]shiboriPalette{
+		{render.Hex(0xe2aae8), render.Hex(0xb44ec6), render.Hex(0x722880)},
+		{render.Hex(0xe8a8e4), render.Hex(0xd04cb8), render.Hex(0x8e2282)},
+		{render.Hex(0xe8aa98), render.Hex(0xb85444), render.Hex(0x7e2c1e)},
+		{render.Hex(0xe8cc98), render.Hex(0xc08a3a), render.Hex(0x7e4e16)},
+		{render.Hex(0xe8dc9a), render.Hex(0xc0a642), render.Hex(0x80641a)},
+		{render.Hex(0xaadcea), render.Hex(0x3f88bc), render.Hex(0x1c4c80)},
+		{render.Hex(0xd6b2ea), render.Hex(0x8a56c2), render.Hex(0x4c2280)},
+	}
+	shiboriPalVer = [6]shiboriPalette{
+		{render.Hex(0xc49ade), render.Hex(0x8a4eb0), render.Hex(0x4e1c6c)},
+		{render.Hex(0xaadc8a), render.Hex(0x5a9c3c), render.Hex(0x2e6c1c)},
+		{render.Hex(0x98d6de), render.Hex(0x3f919e), render.Hex(0x1c5c6c)},
+		{render.Hex(0xdcd292), render.Hex(0xb08c3a), render.Hex(0x6e5416)},
+		{render.Hex(0x9acae6), render.Hex(0x3f74b6), render.Hex(0x1a4680)},
+		{render.Hex(0xcad8e8), render.Hex(0x7fa0c2), render.Hex(0x446a90)},
+	}
+	shiboriPalGenre = [6]shiboriPalette{
+		{render.Hex(0xe4d68c), render.Hex(0xb89c3c), render.Hex(0x7a641e)},
+		{render.Hex(0xd68ad0), render.Hex(0xa03ca0), render.Hex(0x6a1e6c)},
+		{render.Hex(0x94d68c), render.Hex(0x3e9a3e), render.Hex(0x1e6622)},
+		{render.Hex(0xdcb27c), render.Hex(0xa86c30), render.Hex(0x6a3c14)},
+		{render.Hex(0xc298e0), render.Hex(0x7c48b0), render.Hex(0x421e6e)},
+		{render.Hex(0x8ad0e8), render.Hex(0x347cb8), render.Hex(0x184680)},
+	}
+)
+
+func shiboriPalLevel(i int) shiboriPalette {
+	switch {
+	case i <= 2: // 等级 1..3 绿
+		return shiboriPalette{render.Hex(0xa6dcaa), render.Hex(0x3e9a3a), render.Hex(0x1f6a1c)}
+	case i <= 5: // 4..6 黄绿
+		return shiboriPalette{render.Hex(0xd6de94), render.Hex(0x8e9e34), render.Hex(0x5e6e14)}
+	case i <= 8: // 7..9 金
+		return shiboriPalette{render.Hex(0xdcc27a), render.Hex(0xb08432), render.Hex(0x7a5414)}
+	case i <= 11: // 10..12 橙
+		return shiboriPalette{render.Hex(0xe0a676), render.Hex(0xb86426), render.Hex(0x7e3e12)}
+	case i <= 14: // 13..15 红
+		return shiboriPalette{render.Hex(0xdc8a78), render.Hex(0xb04234), render.Hex(0x701e16)}
+	default: // 16 青
+		return shiboriPalette{render.Hex(0x5cf0e8), render.Hex(0x10c0b6), render.Hex(0x0a8882)}
+	}
+}
+
+// shiboriButton 画一枚官方风格筛选按钮：深色圆角外框 + 三段竖向渐变 + 顶部高光 + 白色文渊宋体中文。
+// kicker 为上方小字（如「筛选 等级」），label 为主文字（如「16」「已通关」）。
+func (p *selectPaint) shiboriButton(r selectRect, dw float32, pal shiboriPalette, kicker, label string, labelSize float32) {
+	x := r.X + (r.W-dw)/2
+	y := r.Y + (r.H-32)/2
+	w, h, rad := dw, float32(32), float32(7)
+	p.roundRect(x, y, w, h, rad, render.Hex(0x46341c))
+	p.roundRect(x+1, y+1, w-2, h-2, rad-1, pal.bot)
+	p.roundRect(x+1.5, y+1.5, w-3, h*0.62, rad-1, pal.mid)
+	p.roundRect(x+2, y+2, w-4, h*0.42, rad-1.2, pal.top)
+	p.roundRect(x+3, y+2.5, w-6, 1.8, 1, rgba(255, 255, 255, 0.55))
+	p.roundBorder(x+1.5, y+1.5, w-3, h-3, rad-1, 1, rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0.30))
+	if kicker != "" {
+		p.textShadowBox(p.shrinkText(kicker, 9, w-10, 700), x, y+2, w, 11, 9, selWhite, 1)
+		p.textShadowBox(p.shrinkText(label, labelSize, w-8, 700), x, y+11, w, h-12, labelSize, selWhite, 1)
+	} else {
+		p.textShadowBox(p.shrinkText(label, labelSize, w-8, 700), x, y, w, h, labelSize, selWhite, 1)
 	}
 }
 

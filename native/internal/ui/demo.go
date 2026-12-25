@@ -1152,25 +1152,30 @@ func demoAssignRandomLanes(notes []chart.MNote, cv []demoConvNote, order []int, 
 	}
 }
 
-// demoBigBangX 是 BigBang 横条的场地中心 x：
-//   - position 0/6 为大号横条（360×72），分别贴左/右边缘 → 中心 180/640=0.28125、1−0.28125；
-//   - position 1/3/5 为小号横条（240×72），中心对齐主轨 1/3/5。
+// demoBigBangBig 是 RBFF v20 type3（6 代大/滑条音符）的宽变体：position 0/6 为大号（360×72），其余为小号（240×72）。
 func demoBigBangBig(pos int) bool { return pos == 0 || pos == 6 }
+
+// demoBigBangLane 按原始悠久 rbsim/runtime.go 的 slide 重映射把 v20 type3 的
+// position（0..6）归到实际落点主轨：0→1（宽）、1/2→1、3→3、4/5→5、6→5（宽）。
+func demoBigBangLane(pos int) int {
+	switch pos {
+	case 0, 1, 2:
+		return 1
+	case 4, 5, 6:
+		return 5
+	default:
+		return 3
+	}
+}
 
 func demoBigBangX(pos int) float64 { return demoBigBangXIn(pos, &demoLanesClassic) }
 
-// demoBigBangXIn 按指定轨位几何返回 BigBang 中心 x（经典 180/640；悠久 180/768）。
+// demoBigBangXIn 按重映射后的 1/3/5 主轨中心返回大/滑条音符 center x。
 func demoBigBangXIn(pos int, lanes *demoLaneSet) float64 {
 	if lanes == nil {
 		lanes = &demoLanesClassic
 	}
-	switch pos {
-	case 0:
-		return lanes.bigInset
-	case 6:
-		return 1.0 - lanes.bigInset
-	}
-	return lanes.main[demoClampInt(pos, 0, len(lanes.main)-1)]
+	return lanes.main[demoClampInt(demoBigBangLane(pos), 0, len(lanes.main)-1)]
 }
 
 // demoPlanSide 对一侧（1P 红 / 2P 蓝）的已排序音符列表复刻 y1.y0.a() 的主算法

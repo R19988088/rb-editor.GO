@@ -153,7 +153,7 @@ func selectShiboriGenreRect(i int) selectRect {
 func selectGenreBtnRect(i int) selectRect { return selectShiboriGenreRect(i) }
 
 // 流派简称（shibori 筛选弹层底部的 7 个流派筛选按钮用；中文动态宋体，不贴烘字贴图）。
-var selectGenreShortLabels = [7]string{"J-POP/动漫", "游戏", "综艺", "原创", "东方改编", "VOCALOID", "ひなビタ♪"}
+var selectGenreShortLabels = [7]string{"J-POP/动漫", "游戏", "综艺", "原创", "东方改编", "VOCALOID", "雏比特♪"}
 
 func selectBadgeRect(i int) selectRect {
 	return selectRect{274 + 54*float32(i), selectMainY + 186, 52, 56}
@@ -1561,9 +1561,9 @@ func (s *selectState) filterSummary() string {
 }
 
 var (
-	selectClearLabels = [5]string{"FULL COMBO", "ALL JUST", "CLEAR", "FAILED", "NO PLAY"}
+	selectClearLabels = [5]string{"全连", "红谱通关", "已通关", "玩过", "未玩过"}
 	selectRankLabels  = [7]string{"S", "AAA+", "AAA", "AA", "A", "B", "C"}
-	selectVerLabels   = [6]string{"初代", "Limelight", "Colette", "Groovin'", "VOLZZA", "リフレシア"}
+	selectVerLabels   = [6]string{"初代", "limelight", "colette", "groovin'!!", "VOLZZA", "悠久"}
 )
 
 // selectShiboriHit 返回原版 shibori_select 弹层中命中的条件按钮。

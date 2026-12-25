@@ -113,7 +113,14 @@ func (v *noteView) xLane(side chart.Side, lane float64, top bool) float32 {
 	return float32(chart.MainLaneX(side, int(lane), v.layout))
 }
 
-func (v *noteView) xNote(n *chart.MNote) float32 { return v.xLane(n.Side, n.Lane, n.IsTop()) }
+func (v *noteView) xNote(n *chart.MNote) float32 {
+	lane := n.Lane
+	if n.Kind == chart.KindBigBang {
+		// v3.76：v20 type3 按原始悠久 slide 重映射落到主轨 1/3/5（绘制/命中/链线共用）。
+		lane = float64(demoBigBangLane(int(math.Round(n.Lane))))
+	}
+	return v.xLane(n.Side, lane, n.IsTop())
+}
 
 func (v *noteView) yTime(t float64) float32 {
 	return float32(float64(v.g.judgeY) - (t-v.now)*v.px)
@@ -721,29 +728,18 @@ func (a *App) drawSlideNote(c *canvas, v *noteView, n *chart.MNote, nodes []char
 	c.resetTransform()
 }
 
-// drawEditorBigBang 在编辑器画布用官方横条素材绘制 RBFF v20 BigBang（36px 基准高，大 180×36 / 小 120×36）。
-// 位置口径与演示模式一致：pos 0/6 为大胶囊且中心落在 180/640 处，1/3/5 为小胶囊居中于对应主轨。
+// drawEditorBigBang 在编辑器画布用官方横条素材绘制 RBFF v20 type3（6 代大/滑条音符，36px 基准高，大 180×36 / 小 120×36）。
+// 位置口径与原始悠久 rbsim/runtime.go 的 slide 重映射一致：pos 0/1/2 落主轨 1（0 为宽变体）、
+// 3 落主轨 3、4/5/6 落主轨 5（6 为宽变体）。
 func (a *App) drawEditorBigBang(c *canvas, v *noteView, n *chart.MNote) {
-	cx, cy := v.sxNote(n), v.syTime(n.Time)
 	pos := int(math.Round(n.Lane))
-	big := pos == 0 || pos == 6
+	big := demoBigBangBig(pos)
+	cx, cy := v.sxNote(n), v.syTime(n.Time)
 	w := float32(120)
 	if big {
 		w = 180
 	}
 	const h float32 = 36
-	if big {
-		sideLeft := v.g.fieldL
-		if n.Side == chart.SideBlue {
-			sideLeft += v.g.fieldW / 2
-		}
-		sideW := v.g.fieldW / 2
-		if pos == 0 {
-			cx = sideLeft + sideW*(180.0/640.0)
-		} else {
-			cx = sideLeft + sideW*(1.0-180.0/640.0)
-		}
-	}
 	if v.selected[n.ID] {
 		c.drawSelectionOutline(cx-w/2-3, cy-h/2-3, cx+w/2+3, cy+h/2+3)
 	}

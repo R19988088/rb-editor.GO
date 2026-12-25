@@ -95,8 +95,8 @@ func TestDemoV325BigBangAndSwitch(t *testing.T) {
 	if len(d.hits) != 5 {
 		t.Fatalf("hits=%d want 5: %+v", len(d.hits), d.hits)
 	}
-	if math.Abs(d.hits[0].x-180.0/768.0) > 1e-9 {
-		t.Fatalf("BigBang big pos0 中心 x=%v want %v", d.hits[0].x, 180.0/768.0)
+	if math.Abs(d.hits[0].x-demoRFMainX[1]) > 1e-9 {
+		t.Fatalf("v20 type3 pos0 宽变体重映射主轨1 x=%v want %v", d.hits[0].x, demoRFMainX[1])
 	}
 	if math.Abs(d.hits[1].x-demoRFMainX[3]) > 1e-9 {
 		t.Fatalf("BigBang small pos3 x=%v want %v", d.hits[1].x, demoRFMainX[3])
@@ -118,6 +118,18 @@ func TestDemoV325BigBangAndSwitch(t *testing.T) {
 		if !demoIsVertical(&n, 0, 20) {
 			t.Fatalf("新音符应恒为纵向: %+v", n)
 		}
+	}
+	// v3.76：原始悠久 rbsim/runtime.go 的 slide（v20 type3）重映射：
+	// 0→主轨1（宽）、1/2→1、3→3、4/5→5、6→5（宽）。
+	for _, tc := range []struct{ pos, lane int }{
+		{0, 1}, {1, 1}, {2, 1}, {3, 3}, {4, 5}, {5, 5}, {6, 5},
+	} {
+		if got := demoBigBangLane(tc.pos); got != tc.lane {
+			t.Fatalf("type3 pos=%d 重映射轨=%d want %d", tc.pos, got, tc.lane)
+		}
+	}
+	if !demoBigBangBig(0) || !demoBigBangBig(6) || demoBigBangBig(1) || demoBigBangBig(3) || demoBigBangBig(5) {
+		t.Fatalf("宽变体应仅 pos 0/6")
 	}
 }
 
