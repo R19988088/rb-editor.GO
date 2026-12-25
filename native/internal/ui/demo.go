@@ -326,9 +326,11 @@ type demoTraj struct {
 	wait, baseWait float64
 }
 
-// demoNode 是 slide 路径节点（归一化 x + 命中时间）。
+// demoNode 是 slide/Switch 路径节点（归一化 x + 命中时间）。
+// 对 Switch 节点：route 是 RBFF v20 SOP 表原始低 2 位（bit0 同押环、bit1 斜向环）。
 type demoNode struct {
-	x, t float64
+	x, t  float64
+	route int
 }
 
 // demoObj 是一个演示音符（普通 / 长按 / slide 头）。
@@ -343,6 +345,7 @@ type demoObj struct {
 	jreflec bool    // JustReflec 金色普通音符（可左右滑加分）
 	target  bool    // 反射源（Links 的 From 端点）：编辑器显示金色 target_* 球，演示用 GoldPuck 同款金色
 	big     bool    // v3.25：BigBang 大号横条（RBFF v20 raw position 0/6 → obj_bigbang_big_*；1/3/5 → small）
+	diag    bool    // v3.78：悠久 magic bit1（0x02）→ 斜向同押环 eff_douji_naname_{red,blue}（RecollectBeat scene_render diagonal_ring）
 	asset   string  // 音符贴图名（parts/*）
 	size    float32 // 贴图基准尺寸（36 / 34）
 	head    demoTraj
@@ -1172,11 +1175,25 @@ func demoBigBangLane(pos int) int {
 func demoBigBangX(pos int) float64 { return demoBigBangXIn(pos, &demoLanesClassic) }
 
 // demoBigBangXIn 按重映射后的 1/3/5 主轨中心返回大/滑条音符 center x。
+// v3.78：原始 rbsim/geometry.go XSlot 对 t190=1（小号 240 宽）在 13..15 槽做 ±b70（64px）补偿：
+// 以 1P 红侧（局部镜像后）为准，raw 1/2 落在主轨 1 中心 −64px（128/768），
+// raw 4/5 落在主轨 5 中心 +64px（640/768）；raw 0/3/6（宽/中）无偏移。
 func demoBigBangXIn(pos int, lanes *demoLaneSet) float64 {
 	if lanes == nil {
 		lanes = &demoLanesClassic
 	}
-	return lanes.main[demoClampInt(demoBigBangLane(pos), 0, len(lanes.main)-1)]
+	lane := demoClampInt(demoBigBangLane(pos), 0, len(lanes.main)-1)
+	x := lanes.main[lane]
+	if lanes.bigInset > 0 {
+		off := 64.0 * lanes.bigInset / 180.0 // 64 / 场地逻辑宽度（由 bigInset=180/W 反推）
+		switch pos {
+		case 1, 2:
+			x -= off
+		case 4, 5:
+			x += off
+		}
+	}
+	return x
 }
 
 // demoPlanSide 对一侧（1P 红 / 2P 蓝）的已排序音符列表复刻 y1.y0.a() 的主算法
@@ -1575,8 +1592,12 @@ func (a *App) buildDemo() *demoState {
 		flyDefault = 2400
 	}
 	rng := &demoRng{s: uint32(st.RandSeed)}
-	// 同时押(sim) 与编辑器预览一致：编辑器用 rb.MarkSim 动态标出同侧同刻 ≥2 个音符；
-	// 工程里不一定持久化 "sim" 字段，演示若直接读 n.IsSim() 会漏掉外圈金环。
+	// 同时押(sim)：经典皮肤沿用编辑器 rb.MarkSim（同侧同刻 ≥2 个音符）。
+	// v3.78：悠久皮肤按 6 代原始 magic 位（RecollectBeat scene_render.rs）：
+	//   bit0(0x01) = simultaneous_ring（该音符自身画同押环，不是按“同刻≥2”临时推断）；
+	//   bit1(0x02) = diagonal_ring（斜向环 eff_douji_naname_{red,blue}）；
+	//   Slide(type3) 永不画同押环；Switch 在头部命中后不再画（见 drawDemoFly/drawDemoHold）。
+	//   RBFF v20 导入的音符 Plain 字段恒非 nil（= magic&1），手工谱面 Plain=nil 时退回 MarkSim。
 	notes := rb.MarkSim(st.Notes)
 	// 反射源（Links 的 From 端点）用 target 贴图（与编辑器 notes.go: targets[l.From]=true 完全一致）。
 	targets := make(map[string]bool, len(st.Links))
@@ -1597,6 +1618,26 @@ func (a *App) buildDemo() *demoState {
 	d.hasRed, d.hasBlue = hasRed, hasBlue
 	// v3.49：悠久（6 代）皮肤使用官方 768×1360 场地几何（轨位 96..672 / 上排 128·384·640 / 落点线 871）。
 	d.geoReflesia = d.skin == demoSkinReflesia
+	if d.geoReflesia {
+		for i := range notes {
+			n := &notes[i]
+			if n.Kind == chart.KindBigBang {
+				n.Sim = chart.Bool(false)
+				continue
+			}
+			if n.Plain != nil {
+				n.Sim = chart.Bool(n.IsPlain())
+			}
+		}
+	}
+	// 斜向环位：RBFF v20 extraFlags bit1（0x02），按音符 ID 在构造对象时查询。
+	diagByID := make(map[string]bool)
+	for i := range st.Notes {
+		n := &st.Notes[i]
+		if n.Raw != nil && n.Raw.ExtraFlags&0x02 != 0 {
+			diagByID[n.ID] = true
+		}
+	}
 	d.lanes = demoLanesClassic
 	if d.geoReflesia {
 		d.lanes = demoLanesReflesia
@@ -1665,7 +1706,7 @@ func (a *App) buildDemo() *demoState {
 				hx := demoClamp(x1, tr.c, 1-tr.c)
 				ni := len(d.notes)
 				d.notes = append(d.notes, demoObj{
-					kind: demoObjLong, id: n.ID, side: side, top: top, lane: objLane, vert: plan.vert, sim: n.IsSim(), asset: asset, size: size,
+					kind: demoObjLong, id: n.ID, side: side, top: top, lane: objLane, vert: plan.vert, sim: n.IsSim(), diag: diagByID[n.ID], asset: asset, size: size,
 					head: tr, hitT: hit, endT: hit + longMs, longMs: longMs, hx: hx, hy: tr.yEnd,
 				})
 				noteHit = append(noteHit, -1)
@@ -1688,7 +1729,7 @@ func (a *App) buildDemo() *demoState {
 				}
 				ni := len(d.notes)
 				d.notes = append(d.notes, demoObj{
-					kind: demoObjSlide, id: n.ID, side: side, vert: true, sim: n.IsSim(), asset: asset, size: size,
+					kind: demoObjSlide, id: n.ID, side: side, vert: true, sim: n.IsSim(), diag: diagByID[n.ID], asset: asset, size: size,
 					head: tr, hitT: hit, endT: last, nodes: nodes, hx: hx, hy: 1.0,
 				})
 				noteHit = append(noteHit, -1)
@@ -1715,12 +1756,12 @@ func (a *App) buildDemo() *demoState {
 				last := hit
 				for _, cp := range n.SwitchPath {
 					tk := math.Max(cp.Time, last+1)
-					nodes = append(nodes, demoNode{x: hx, t: tk})
+					nodes = append(nodes, demoNode{x: hx, t: tk, route: cp.Route})
 					last = tk
 				}
 				ni := len(d.notes)
 				d.notes = append(d.notes, demoObj{
-					kind: demoObjSwitch, id: n.ID, side: side, lane: demoClampInt(objLane, 0, 6), vert: true, sim: n.IsSim(),
+					kind: demoObjSwitch, id: n.ID, side: side, lane: demoClampInt(objLane, 0, 6), vert: true, sim: n.IsSim(), diag: diagByID[n.ID],
 					head: tr, hitT: hit, endT: last, longMs: last - hit, nodes: nodes, hx: hx, hy: 1,
 				})
 				noteHit = append(noteHit, -1)
@@ -1733,7 +1774,7 @@ func (a *App) buildDemo() *demoState {
 				hx := demoClamp(x1, tr.c, 1-tr.c)
 				ni := len(d.notes)
 				d.notes = append(d.notes, demoObj{
-					kind: demoObjNote, id: n.ID, side: side, top: top, lane: objLane, vert: plan.vert, sim: n.IsSim(), jreflec: jreflec, target: target, asset: asset, size: size,
+					kind: demoObjNote, id: n.ID, side: side, top: top, lane: objLane, vert: plan.vert, sim: n.IsSim(), diag: diagByID[n.ID], jreflec: jreflec, target: target, asset: asset, size: size,
 					head: tr, hitT: hit, endT: hit, hx: hx, hy: tr.yEnd,
 				})
 				noteHit = append(noteHit, len(d.hits))
@@ -3424,7 +3465,46 @@ func (a *App) drawDemoChains(c *canvas, L demoLayout, t float64) {
 		}
 		ax, ay := anchor(oa)
 		bx, by := anchor(ob)
-		if math.Hypot(float64(bx-ax), float64(by-ay)) < 1 {
+		distance := math.Hypot(float64(bx-ax), float64(by-ay))
+		// v3.78：悠久 6 代链带按 RecollectBeat push_chain_link：
+		//   eff_chain_{red,blue}（26×48，原生有效 46u 跨度），center=A+d·0.5·ratio，高=length·ratio，
+		//   ratio=48/46；屏幕距离 <36u 抑制（不足半个球径）；alpha=两端 opacity 乘积；加法混合；
+		//   TOP 链同样使用该素材（不再走 5 代绿色手绘线）。
+		if d.isReflesia() {
+			if distance < 1 {
+				continue
+			}
+			v := L.view(oa.side)
+			unit := v.rfUnit()
+			if distance < 36*float64(unit) {
+				continue
+			}
+			asset := "rf/eff_chain_red"
+			if oa.side == chart.SideBlue {
+				asset = "rf/eff_chain_blue"
+			}
+			if !c.r.HasImage(asset) {
+				continue
+			}
+			ratio := 48.0 / 46.0
+			dx, dy := float64(bx-ax), float64(by-ay)
+			mx := float32(float64(ax) + dx*0.5*ratio)
+			my := float32(float64(ay) + dy*0.5*ratio)
+			w := unit * 26.0
+			h := float32(distance * ratio)
+			deg := float32(math.Atan2(-dx, dy) * 180 / math.Pi)
+			alpha := oa.head.entryAlphaAt(t) * ob.head.entryAlphaAt(t)
+			if alpha <= 0.001 {
+				continue
+			}
+			c.r.SetAdditive(true)
+			c.pushRotate(mx, my, deg)
+			c.r.DrawImageOpacity(asset, rect(-w/2, -h/2, w, h), alpha)
+			c.resetTransform()
+			c.r.SetAdditive(false)
+			continue
+		}
+		if distance < 1 {
 			continue
 		}
 		if oa.top || ob.top {
@@ -4393,7 +4473,9 @@ func (a *App) drawDemoFly(c *canvas, L demoLayout, o *demoObj) {
 		if !refSkin {
 			return
 		}
-		if !a.drawDemoBigBang(c, L, o, sx, sy, 1) {
+		// v3.78：Slide 入场等待拍按官方 head_scale(0.7+0.3·entry_alpha) 淡入放大。
+		entry := o.head.entryAlphaAt(d.now)
+		if !a.drawDemoBigBang(c, L, o, sx, sy, entry) {
 			a.drawDemoBigBangFallback(c, L, o, sx, sy)
 		}
 		return
@@ -4402,7 +4484,14 @@ func (a *App) drawDemoFly(c *canvas, L demoLayout, o *demoObj) {
 		if !refSkin {
 			return
 		}
-		a.drawDemoSwitchHead(c, L, o, sx, sy, 1, false)
+		// v3.78：Switch 头同样按 entry_alpha 淡入缩放（缩放系数在 drawDemoSwitchMarker 内按 alpha 换算）；
+		// 头部同押/斜向环只在飞行阶段画，命中后由 drawDemoSwitchHold 接管、不再画环。
+		entry := o.head.entryAlphaAt(d.now)
+		a.drawDemoSwitchHead(c, L, o, sx, sy, entry, false)
+		if o.sim {
+			sz := v.rfUnit() * float32(demoRFNoteSizeUX) * (0.7 + 0.3*entry)
+			a.drawDemoRFDoujiRing(c, o.side, o.diag, sx, sy, sz, entry)
+		}
 		return
 	}
 	if refSkin {
@@ -4429,7 +4518,7 @@ func (a *App) drawDemoFly(c *canvas, L demoLayout, o *demoObj) {
 			}
 		}
 		if o.sim {
-			a.drawDemoRFSim(c, o, sx, sy, sz)
+			a.drawDemoRFSim(c, o, sx, sy, sz, entry)
 		}
 		return
 	}
@@ -4494,7 +4583,7 @@ func (a *App) drawDemoHold(c *canvas, L demoLayout, o *demoObj) {
 		a.drawDemoRFExpLoopFx(c, v, sx, jy, o, d.now)
 		a.drawDemoRFTouchSpark(c, v, sx, jy, o.side, int(o.hitT)+o.lane, demoRFTouchHoldOpacity)
 		if o.sim {
-			a.drawDemoRFSim(c, o, sx, jy, rsz)
+			a.drawDemoRFSim(c, o, sx, jy, rsz, 1)
 		}
 		return
 	}

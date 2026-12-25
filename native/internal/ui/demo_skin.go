@@ -129,16 +129,39 @@ func demoRFLongTailBgAsset(o *demoObj) string {
 	return "rf/long_tail_bg_red"
 }
 
-// drawDemoRFSim 画 6 代同押（sim）金色光环：gmobject 的 eff_douji_normal（有效 102×102u，
-// 102/72 倍音符直径），加法发光。
-func (a *App) drawDemoRFSim(c *canvas, o *demoObj, cx, cy, sz float32) {
-	if c == nil || c.r == nil || o == nil || sz <= 0 || !c.r.HasImage("rf/eff_douji_normal") {
+// drawDemoRFSim 画 6 代同押（sim）光环（加法发光，素材有效 102×102u，102/72 倍音符直径）。
+// v3.78：magic bit1（diagonal_ring）时改用斜向环素材 eff_douji_naname_{red,blue}
+// （RecollectBeat skin.rs：DoujiRingDiagonalRed/Blue；普通同押仍用 eff_douji_normal）。
+func (a *App) drawDemoRFSim(c *canvas, o *demoObj, cx, cy, sz, opacity float32) {
+	if o == nil {
 		return
+	}
+	a.drawDemoRFDoujiRing(c, o.side, o.diag, cx, cy, sz, 0.90*opacity)
+}
+
+// drawDemoRFDoujiRing 是悠久同押/斜向环的共用绘制：侧别决定斜向素材红/蓝，透明度可指定
+// （Switch 头部入场等待期传 entry_alpha）。素材缺失时静默跳过。
+func (a *App) drawDemoRFDoujiRing(c *canvas, side chart.Side, diagonal bool, cx, cy, sz, opacity float32) {
+	if c == nil || c.r == nil || sz <= 0 || opacity <= 0 {
+		return
+	}
+	asset := "rf/eff_douji_normal"
+	if diagonal {
+		asset = "rf/eff_douji_naname_red"
+		if side == chart.SideBlue {
+			asset = "rf/eff_douji_naname_blue"
+		}
+	}
+	if !c.r.HasImage(asset) {
+		asset = "rf/eff_douji_normal"
+		if !c.r.HasImage(asset) {
+			return
+		}
 	}
 	diam := sz * float32(102.0/72.0)
 	c.r.SetAdditive(true)
 	c.pushRotate(cx, cy, 0)
-	c.r.DrawImageOpacity("rf/eff_douji_normal", rect(-diam/2, -diam/2, diam, diam), 0.90)
+	c.r.DrawImageOpacity(asset, rect(-diam/2, -diam/2, diam, diam), opacity)
 	c.resetTransform()
 	c.r.SetAdditive(false)
 }

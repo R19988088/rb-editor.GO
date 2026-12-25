@@ -134,6 +134,12 @@ func (a *App) drawDemoBigBang(c *canvas, L demoLayout, o *demoObj, sx, sy, alpha
 		w = unit * float32(demoBigBangBigWUX)
 	}
 	h := unit * float32(demoBigBangHUX)
+	// v3.78：官方 draw_slide head_scale：入场等待拍 scale=0.7+0.3·entry_alpha（alpha 即 entry）。
+	if alpha < 1 {
+		sc := float32(0.7 + 0.3*alpha)
+		w *= sc
+		h *= sc
+	}
 	if alpha < 1 {
 		// 先画一层柔光再画贴图，保持官方横条边缘清晰
 		col := [3]float32{255, 82, 82}
@@ -220,6 +226,10 @@ func (a *App) drawDemoSwitchMarker(c *canvas, L demoLayout, o *demoObj, sx, sy, 
 	}
 	v := L.view(o.side)
 	sz := v.rfUnit() * float32(demoSwitchHeadUX)
+	// v3.78：入场等待拍按官方 switch head_scale=0.7+0.3·entry_alpha 放大淡入（alpha 即 entry）。
+	if alpha < 1 {
+		sz *= float32(0.7 + 0.3*alpha)
+	}
 	asset := demoSwitchHeadAsset(on)
 	deg := demoRotateDeg(v)
 	if !c.r.HasImage(asset) {
@@ -419,7 +429,18 @@ func (a *App) drawDemoSwitchBody(c *canvas, L demoLayout, o *demoObj, t float64)
 		if p.passed {
 			continue
 		}
-		a.drawDemoSwitchMarker(c, L, o, p.x, p.y, 1, k%2 == 1, -1)
+		// v3.78：RecollectBeat switch_marks 要求 exposed && before_line 才画检查点；
+		// exposed = 该检查点的轨迹进度已越过入场原点（等价于 t > start + (tk−hitT)）。
+		// 注意：带环的未显露点官方仍会在原点画环（scene_render switch_rings 注释）。
+		exposed := k+1 < len(o.nodes) && t > o.head.start+(o.nodes[k+1].t-o.hitT)
+		if exposed {
+			a.drawDemoSwitchMarker(c, L, o, p.x, p.y, 1, k%2 == 1, -1)
+		}
+		// SOP 检查点 route 低两位 = 同押环 bit0 / 斜向环 bit1（只画在非尾帽的边界点）。
+		if k+1 < len(o.nodes) && o.nodes[k+1].route&1 != 0 {
+			sz := v.rfUnit() * float32(demoRFNoteSizeUX)
+			a.drawDemoRFDoujiRing(c, o.side, o.nodes[k+1].route&2 != 0, p.x, p.y, sz, 1)
+		}
 	}
 }
 
