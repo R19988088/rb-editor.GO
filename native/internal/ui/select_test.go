@@ -28,7 +28,6 @@ func TestSelectGeometry(t *testing.T) {
 		{"mainPanel", selectMainPanelRect},
 		{"cover", selectCoverRect},
 		{"coverImg", selectCoverImgRect},
-		{"coverHint", selectCoverHintRect},
 		{"decide", selectDecideRect},
 		{"coverStart", selectCoverStartRect},
 		{"coverEdit", selectCoverEditRect},

@@ -28,6 +28,7 @@ var (
 	procLoadIconW                     = user32.NewProc("LoadIconW")
 	procGetClientRect                 = user32.NewProc("GetClientRect")
 	procGetWindowRect                 = user32.NewProc("GetWindowRect")
+	procAdjustWindowRectEx            = user32.NewProc("AdjustWindowRectEx")
 	procSetWindowPos                  = user32.NewProc("SetWindowPos")
 	procInvalidateRect                = user32.NewProc("InvalidateRect")
 	procBeginPaint                    = user32.NewProc("BeginPaint")
@@ -77,6 +78,7 @@ const (
 	WM_ERASEBKGND      = 0x0014
 	WM_SETCURSOR       = 0x0020
 	WM_GETMINMAXINFO   = 0x0024
+	WM_SIZING          = 0x0214
 	WM_TIMER           = 0x0113
 	WM_MOUSEMOVE       = 0x0200
 	WM_LBUTTONDOWN     = 0x0201
@@ -119,6 +121,15 @@ const (
 	SIZE_RESTORED  = 0
 	SIZE_MINIMIZED = 1
 	SIZE_MAXIMIZED = 2
+
+	WMSZ_LEFT        = 1
+	WMSZ_RIGHT       = 2
+	WMSZ_TOP         = 3
+	WMSZ_TOPLEFT     = 4
+	WMSZ_TOPRIGHT    = 5
+	WMSZ_BOTTOM      = 6
+	WMSZ_BOTTOMLEFT  = 7
+	WMSZ_BOTTOMRIGHT = 8
 
 	SWP_NOSIZE       = 0x0001
 	SWP_NOMOVE       = 0x0002

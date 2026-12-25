@@ -357,7 +357,7 @@ func (a *App) execMenuCommand(cmd string) {
 	case "new":
 		a.cmdNew()
 	case "select":
-		a.openSelectScreen()
+		a.openSelectEntry()
 	case "import":
 		a.cmdImport()
 	case "open":

@@ -8,41 +8,41 @@ import (
 	"time"
 )
 
-// v3.66：去掉上下空位——可视逻辑区 [selectTrimTop, selectTrimBottom] 等比居中，虚拟框仍为 0..1360。
+// v3.67：游戏窗口恢复官方 768×1360 纵向比例，选曲整幅显示（可视逻辑区 = 0..1360，不再裁上下空位）。
 func TestSelectTrimLayout(t *testing.T) {
-	// 16:9 横屏窗口（1426×868 CSS）：可视高 1208 决定缩放，上下无空位，左右由整窗渐变铺满。
-	box, u := selectBoxForSize(1426, 868)
+	// 1440×900 编辑窗口：按 768×1360 整幅等比居中（左右由整窗渐变铺满）。
+	box, u := selectBoxForSize(1440, 900)
 	vis := selectVisibleRect(box, u)
-	if absF(vis.T) > 0.01 || absF(vis.B-868) > 0.01 {
-		t.Fatalf("横屏可视区上下应贴边: vis=%.2f..%.2f", vis.T, vis.B)
+	if absF(vis.L-box.L) > 0.01 || absF(vis.R-box.R) > 0.01 || absF(vis.T-box.T) > 0.01 || absF(vis.B-box.B) > 0.01 {
+		t.Fatalf("整幅模式下可视区应等于逻辑框: vis=%+v box=%+v", vis, box)
 	}
-	if absF(u-868.0/1208.0) > 1e-4 {
-		t.Fatalf("缩放应改为按裁切后高度计算: u=%.5f want %.5f", u, 868.0/1208.0)
+	if absF(u-900.0/1360.0) > 1e-4 {
+		t.Fatalf("缩放应按 1360 高度计算: u=%.5f want %.5f", u, 900.0/1360.0)
 	}
-	if absF(box.T+selectTrimTop*u-vis.T) > 0.01 || absF(box.T+selectTrimBottom*u-vis.B) > 0.01 {
-		t.Fatalf("逻辑裁剪边界未对齐可视边: box.T=%.2f", box.T)
+	if absF(box.T) > 0.01 || absF(box.L-float32((1440-768*u)/2)) > 0.01 {
+		t.Fatalf("逻辑框居中错误: box=%+v", box)
 	}
-	// 竖屏窗口 768×1208：u=1，逻辑 50 映射到屏幕 0，逻辑 1258 映射到屏幕 1208。
-	box2, u2 := selectBoxForSize(768, 1208)
-	if absF(u2-1) > 1e-5 {
-		t.Fatalf("竖屏 u=%.4f want 1", u2)
+	// 官方纵向游戏窗口 768×1360：u=1、整框贴合窗口四边。
+	box2, u2 := selectBoxForSize(768, 1360)
+	if absF(u2-1) > 1e-5 || absF(box2.L) > 0.01 || absF(box2.T) > 0.01 || absF(box2.R-768) > 0.01 || absF(box2.B-1360) > 0.01 {
+		t.Fatalf("768×1360 应 1:1 整幅: u=%.4f box=%+v", u2, box2)
 	}
 	vis2 := selectVisibleRect(box2, u2)
-	if absF(vis2.T) > 0.01 || absF(vis2.B-1208) > 0.01 {
-		t.Fatalf("竖屏可视区上下应贴边: %.2f..%.2f", vis2.T, vis2.B)
+	if absF(vis2.T) > 0.01 || absF(vis2.B-1360) > 0.01 {
+		t.Fatalf("游戏窗口可视区应贴满: %.2f..%.2f", vis2.T, vis2.B)
 	}
-	c := &canvas{w: 768, h: 1208}
+	c := &canvas{w: 768, h: 1360}
 	lx, ly, ok := selectLogicalAt(c, 10, 0)
-	if !ok || absF(lx-10) > 0.01 || absF(ly-selectTrimTop) > 0.01 {
+	if !ok || absF(lx-10) > 0.01 || absF(ly) > 0.01 {
 		t.Fatalf("逻辑映射错误 lx=%.2f ly=%.2f ok=%v", lx, ly, ok)
 	}
-	if _, _, ok := selectLogicalAt(c, 10, 1207.5); !ok {
-		t.Fatalf("可视底边应可点击")
+	if _, ly, ok := selectLogicalAt(c, 10, 1359.5); !ok || absF(ly-1359.5) > 0.01 {
+		t.Fatalf("可视底边应可点击且映射到原版逻辑底部: ly=%.2f ok=%v", ly, ok)
 	}
-	// 卡片网格仍完整位于可视区内（最后一行底边 1251 <= 1258）。
+	// 卡片网格仍完整位于原版 1360 高度内（末行底边 1251）。
 	last := selectCardSlotRect((3*selectGridCols)-1, 0)
-	if last.Y+last.H > selectTrimBottom {
-		t.Fatalf("末行卡片超出可视底边: %.1f > %.1f", last.Y+last.H, selectTrimBottom)
+	if last.Y+last.H > selectLogicalH {
+		t.Fatalf("末行卡片超出画布: %.1f > %.1f", last.Y+last.H, selectLogicalH)
 	}
 	if selectProfileLeftRect.X+selectProfileLeftRect.W >= selectDirectoryCardRect.X {
 		t.Fatalf("左信息卡与目录卡重叠")

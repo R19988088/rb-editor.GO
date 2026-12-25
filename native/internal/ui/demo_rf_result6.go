@@ -687,7 +687,11 @@ func (a *App) drawDemoRFResultPanel(c *canvas, box render.Rect, u float32, res d
 	txt(judgeStat, 24, 1236, 560, 26, 16, 600, render.RGBA(0xdd, 0xe6, 0xf5, 0xff), 0)
 
 	// 底部提示：原版结果页无声循环；编辑器演示用一行小字提示操作（不遮挡原版按钮）。
-	hint := "点击「次へ」/ Enter 返回编辑器    R 再看一遍    Esc 退出"
+	backLabel := "返回编辑器"
+	if a.selectUI != nil && a.selectUI.returnToSelect {
+		backLabel = "返回选曲"
+	}
+	hint := "点击「次へ」/ Enter " + backLabel + "    R 再看一遍    Esc 退出"
 	st := c.textStyle(15*u, 500, rgba(1, 1, 1, 0.88))
 	st.Align = 1
 	st.VAlign = 1

@@ -217,7 +217,32 @@ func main() {
 		},
 	}
 
-	w, err := win32.NewWindow(win32.Config{
+	// v3.67：窗口模式由启动参数决定——带谱面/工程文件或 -dialog（编辑器验收）用编辑器横向窗口；
+	// 否则（默认）进入独立「游戏窗口」：锁定官方 768×1360（48:85）纵向比例，编辑谱面另起新进程。
+	editorMode := false
+	for _, arg := range os.Args[1:] {
+		if arg == "-dialog" {
+			editorMode = true
+			break
+		}
+		if arg != "" && arg[0] != '-' {
+			if _, statErr := os.Stat(arg); statErr == nil {
+				editorMode = true
+				break
+			}
+		}
+	}
+	diffArg := -1
+	for i := 1; i+1 < len(os.Args); i++ {
+		if os.Args[i] == "-diff" {
+			if n, convErr := strconv.Atoi(os.Args[i+1]); convErr == nil {
+				diffArg = n
+			}
+			break
+		}
+	}
+
+	winCfg := win32.Config{
 		Title:          "RB谱面编辑器",
 		Width:          1440,
 		Height:         900,
@@ -225,7 +250,21 @@ func main() {
 		MinHeight:      640,
 		IconResourceID: 2,
 		Handlers:       handlers,
-	})
+	}
+	if !editorMode {
+		winCfg = win32.Config{
+			Title:          "RBEditor — 悠久演奏",
+			Width:          768,
+			Height:         1360,
+			MinWidth:       360,
+			MinHeight:      638,
+			AspectW:        48,
+			AspectH:        85,
+			IconResourceID: 2,
+			Handlers:       handlers,
+		}
+	}
+	w, err := win32.NewWindow(winCfg)
 	if err != nil {
 		win32.MessageBox(0, fmt.Sprintf("创建窗口失败：%v", err), "RB谱面编辑器", win32.MB_OK|win32.MB_ICONERROR)
 		os.Exit(1)
@@ -255,7 +294,7 @@ func main() {
 		}
 		if _, statErr := os.Stat(arg); statErr == nil {
 			openedFromArg = true
-			if openErr := app.OpenPath(arg); openErr != nil {
+			if openErr := app.OpenEditorTarget(arg, diffArg); openErr != nil {
 				app.ShowToast("打开失败："+openErr.Error(), true)
 			}
 		}
@@ -269,8 +308,16 @@ func main() {
 	}
 	// v3.66：默认进入选曲模式（未通过命令行指定谱面/工程、也无 -dialog 与性能基准时）。
 	if !openedFromArg && pendingDialog == "" && benchN == 0 {
+		if !editorMode {
+			app.EnableStandaloneGameWindow()
+		}
 		app.OpenSelectHome()
 	}
+	// v3.67：宿主回调——编辑器「选曲」另起独立游戏窗口；游戏窗口选曲按 Esc 直接关闭窗口。
+	app.SetHostCallbacks(
+		ui.SpawnGameWindowProcess,
+		func() { win32.PostClose(w.HWND) },
+	)
 	w.Invalidate()
 
 	w.Run()

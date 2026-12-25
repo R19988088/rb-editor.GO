@@ -488,9 +488,10 @@ func (p *selectPaint) drawMainPanel() {
 	animOn()
 	defer animOff()
 
-	// 封面 212×212 @ (47,424)，外框 218×218 @ (44,421)
-	p.drawCoverImage(so, 47, 424, 212, 212)
+	// 封面 212×212 @ (47,424)，外框 218×218 @ (44,421)：先画原版金属外框，再把曲绘盖在框内，
+	// 否则底板会把曲绘整个盖成缺省 mj_none（v3.67 修复）。
 	p.blitGeo("r6/music/main_mj_base_b", ox+36, oy+26, 218, 218, 1)
+	p.drawCoverImage(so, 47, 424, 212, 212)
 	if p.s.hoverCover && !p.s.coverOpen {
 		p.roundRect(47, 424, 212, 212, 4, rgba(255, 255, 255, 0.10))
 		p.roundBorder(44, 421, 218, 218, 8, 2, rgba(0, 0, 0, 0), rgba(255, 226, 140, 0.85))
@@ -549,10 +550,6 @@ func (p *selectPaint) drawMainPanel() {
 		}
 	}
 
-	// 原「切换到技能率显示」位置 → 改为操作提示（底板仍用原版 _clean 贴图）
-	p.blitGeo("r6/music/main_change_bt_00_clean", ox+376, oy+161, 106, 24, 1)
-	p.textShadowBox("点击封面展开操作", ox+376, oy+161, 106, 24, 10, selWhite, 1)
-
 	// 「游玩此乐曲」决定按钮 240×90 @ (504,557)
 	dr := selectDecideRect
 	p.blitGeo("r6/music/main_decide_bt_base_sdw", dr.X+4, dr.Y+5, 232, 82, 1)
@@ -579,17 +576,20 @@ func (p *selectPaint) drawSortBar() {
 	p.textShadowBox("排序", 6, 675.5, 92, 12, 8.5, selWhite, 1)
 	p.textShadowBox(p.shrinkText(def.label, 15, 86, 700), 6, 685, 92, 20, 15, selWhite, 1)
 
-	// 筛选按钮 76×32 @ (127,676)
-	idx := s.filter + 1
-	if idx < 0 || idx >= len(selectFilterLabels) {
-		idx = 0
+	// 筛选按钮 76×32 @ (127,676)：原版 shibori_bt_genre_XX_clean（未筛选 00 + 全部；
+	// 选中流派 0..5 时用对应 00..05 底图，再点已选中的流派取消筛选）。
+	shiboriKey := "00"
+	filterLabel := "全部"
+	if s.filter >= 0 && s.filter < len(selectGenreLabels) {
+		shiboriKey = selectGenreTexKeys[s.filter]
+		filterLabel = selectGenreLabels[s.filter]
 	}
 	if s.hoverFilter || s.genreOpen {
 		p.roundRect(123, 673, 84, 38, 6, rgba(255, 255, 255, 0.14))
 	}
-	p.blitRaw("r6/music/shibori_bt_genre_"+selectFilterTexKeys[idx]+"_clean", 127, 676, 76, 32, 1)
+	p.blitRaw("r6/music/shibori_bt_genre_"+shiboriKey+"_clean", 127, 676, 76, 32, 1)
 	p.textShadowBox("筛选", 127, 676.5, 76, 12, 8.5, selWhite, 1)
-	p.textShadowBox(selectFilterLabels[idx], 127, 686, 76, 20, 14.5, selGold, 1)
+	p.textShadowBox(p.shrinkText(filterLabel, 14.5, 68, 700), 127, 686, 76, 20, 14.5, selGold, 1)
 
 	// 15 个等级跳转键
 	curLv := 0
@@ -660,7 +660,8 @@ func (p *selectPaint) drawSortPopup() {
 	}
 }
 
-// drawGenrePopup 复刻原版筛选弹层 genre_select_base_clean（5 项：全部 / 4 难度）；v3.66 加入上滑淡入/淡出过渡。
+// drawGenrePopup 复刻原版流派筛选弹层 genre_select_base_clean：6 个流派按钮（3 列 2 行），
+// 不设「全部」按钮——再点当前选中的流派即取消筛选；其余流派略压暗。v3.66 加入上滑淡入/淡出过渡。
 func (p *selectPaint) drawGenrePopup() {
 	s := p.s
 	if s.genreAnim <= 0 {
@@ -671,23 +672,31 @@ func (p *selectPaint) drawGenrePopup() {
 	p.alpha = oldA * e
 	p.oy = oldOy + 10*(1-e)
 	defer func() { p.alpha, p.oy = oldA, oldOy }()
+	// 原版上下黑幕（弹层外压暗）
+	p.fillRect(0, 0, selectLogicalW, selectGenrePopupRect.Y-4, rgba(0, 0, 0, 0.42))
+	p.fillRect(0, selectGenrePopupRect.Y+selectGenrePopupRect.H, selectLogicalW, selectLogicalH-(selectGenrePopupRect.Y+selectGenrePopupRect.H), rgba(0, 0, 0, 0.42))
 	p.blitGeo("r6/music/genre_select_base_clean", selectGenrePopupRect.X, selectGenrePopupRect.Y, selectGenrePopupRect.W, selectGenrePopupRect.H, 1)
-	p.textShadowBox("筛选难度", 40, 550, 300, 30, 18, selWhite, 0)
-	curIdx := s.filter + 1
-	if curIdx < 0 || curIdx >= len(selectFilterLabels) {
-		curIdx = 0
-	}
-	for i, label := range selectFilterLabels {
+	p.textShadowBox("请触摸你喜欢的流派。", 30, 547, 708, 34, 21, selWhite, 1)
+	for i, label := range selectGenreLabels {
 		r := selectGenreBtnRect(i)
-		if i == curIdx {
-			p.roundBorder(r.X-3, r.Y-3, r.W+6, r.H+6, 12, 2, rgba(255, 210, 63, 0.25), rgba(255, 226, 120, 0.95))
+		selected := s.filter == i
+		alpha := float32(1)
+		if s.filter >= 0 && !selected {
+			alpha = 0.55
 		}
-		if i == s.hoverFilterOpt && i != curIdx {
+		if selected {
+			p.roundBorder(r.X-3, r.Y-3, r.W+6, r.H+6, 14, 2, rgba(255, 210, 63, 0.25), rgba(255, 226, 120, 0.95))
+		}
+		if i == s.hoverFilterOpt && !selected {
 			p.roundRect(r.X-2, r.Y-2, r.W+4, r.H+4, 12, rgba(255, 255, 255, 0.22))
 		}
-		p.blitRaw("r6/music/genre_select_bt_sdw", r.X+3, r.Y+5, r.W-2, r.H-2, 0.85)
-		p.blitRaw("r6/music/genre_select_bt_"+selectFilterTexKeys[i]+"_clean", r.X, r.Y, r.W, r.H, 1)
-		p.textShadowBox(label, r.X, r.Y, r.W, r.H, 17, selWhite, 1)
+		p.blitRaw("r6/music/genre_select_bt_sdw", r.X+3, r.Y+5, r.W-2, r.H-2, 0.85*alpha)
+		p.blitRaw("r6/music/genre_select_bt_"+selectGenreTexKeys[i]+"_clean", r.X, r.Y, r.W, r.H, alpha)
+		sz := float32(17)
+		if p.textW(label, sz, 700) > r.W-18 {
+			sz = 14
+		}
+		p.textBox(label, r.X, r.Y, r.W, r.H, sz, rgba(255, 255, 255, alpha), 700, 1, 1)
 	}
 }
 

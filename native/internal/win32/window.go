@@ -4,6 +4,7 @@ package win32
 
 import (
 	"fmt"
+	"math"
 	"syscall"
 	"unsafe"
 )
@@ -45,8 +46,11 @@ type Config struct {
 	Width, Height int
 	// MinWidth/MinHeight 是最小外框逻辑尺寸（默认 1000×640）。
 	MinWidth, MinHeight int
-	IconResourceID      uint32
-	Handlers            Handlers
+	// AspectW/AspectH（v3.67）：>0 时锁定客户区宽高比（如 48:85 对应官方 768×1360 纵向窗口），
+	// 初始尺寸按工作区 92% 内的最大等比客户区自动换算（忽略 Width/Height），拖拽边框由 WM_SIZING 保持比例。
+	AspectW, AspectH int
+	IconResourceID   uint32
+	Handlers         Handlers
 }
 
 // Window 封装一个 Win32 顶层窗口。
@@ -128,13 +132,40 @@ func NewWindow(cfg Config) (*Window, error) {
 	scale := float64(w.dpi) / 96.0
 	wx, wy, ww, wh := WorkArea()
 
+	style := uintptr(WS_OVERLAPPEDWINDOW)
+	if w.aspectActive() {
+		// 锁定比例时去掉最大化（最大化后的客户区比例会偏离游戏窗口）。
+		style &^= WS_MAXIMIZEBOX
+	}
 	width := int(float64(cfg.Width) * scale)
 	height := int(float64(cfg.Height) * scale)
-	if maxW := ww * 92 / 100; width > maxW {
-		width = maxW
-	}
-	if maxH := wh * 92 / 100; height > maxH {
-		height = maxH
+	if w.aspectActive() {
+		// 先取工作区 92% 内允许的最大客户区，按目标比例收缩，再换算成外框尺寸。
+		fw, fh := windowFrameExtras(style)
+		maxCW := ww*94/100 - fw
+		maxCH := wh*92/100 - fh
+		if maxCW < 120 {
+			maxCW = 120
+		}
+		if maxCH < 120 {
+			maxCH = 120
+		}
+		ratio := float64(cfg.AspectW) / float64(cfg.AspectH)
+		cw, ch := float64(maxCW), float64(maxCH)
+		if cw/ch > ratio {
+			cw = math.Floor(ch * ratio)
+		} else {
+			ch = math.Floor(cw / ratio)
+		}
+		width = int(cw) + fw
+		height = int(ch) + fh
+	} else {
+		if maxW := ww * 92 / 100; width > maxW {
+			width = maxW
+		}
+		if maxH := wh * 92 / 100; height > maxH {
+			height = maxH
+		}
 	}
 	x := wx + (ww-width)/2
 	y := wy + (wh-height)/2
@@ -145,7 +176,7 @@ func NewWindow(cfg Config) (*Window, error) {
 		WS_EX_APPWINDOW,
 		uintptr(unsafe.Pointer(cls)),
 		uintptr(unsafe.Pointer(title)),
-		WS_OVERLAPPEDWINDOW,
+		style,
 		uintptr(x), uintptr(y), uintptr(width), uintptr(height),
 		0, 0, hInst, 0,
 	)
@@ -206,6 +237,24 @@ func (w *Window) Scale() float32 { return float32(w.dpi) / 96.0 }
 
 // ClientSize 返回客户区物理像素尺寸。
 func (w *Window) ClientSize() (int, int) { return w.clientW, w.clientH }
+
+func (w *Window) aspectActive() bool { return w.cfg.AspectW > 0 && w.cfg.AspectH > 0 }
+
+func (w *Window) windowStyle() uintptr {
+	style := uintptr(WS_OVERLAPPEDWINDOW)
+	if w.aspectActive() {
+		style &^= WS_MAXIMIZEBOX
+	}
+	return style
+}
+
+// windowFrameExtras 返回给定窗口样式下，外框比客户区多出的宽/高（标题栏 + 边框）。
+func windowFrameExtras(style uintptr) (int, int) {
+	const probe = 100
+	rc := Rect{0, 0, probe, probe}
+	procAdjustWindowRectEx.Call(uintptr(unsafe.Pointer(&rc)), style, 0, WS_EX_APPWINDOW)
+	return int(rc.Right-rc.Left) - probe, int(rc.Bottom-rc.Top) - probe
+}
 
 // Invalidate 请求重绘整个客户区。
 func (w *Window) Invalidate() {
@@ -338,7 +387,69 @@ func wndProc(hwnd, umsg, wparam, lparam uintptr) uintptr {
 		s := float64(w.dpi) / 96.0
 		mmi.PtMinTrack.X = int32(float64(w.cfg.MinWidth) * s)
 		mmi.PtMinTrack.Y = int32(float64(w.cfg.MinHeight) * s)
+		if w.aspectActive() {
+			// 最小尺寸按比例联动：宽高都不得小于对应等比值（同时在系统再夹一次最小客户区）。
+			style := w.windowStyle()
+			fw, fh := windowFrameExtras(style)
+			ratio := float64(w.cfg.AspectW) / float64(w.cfg.AspectH)
+			minCW, minCH := float64(w.cfg.MinWidth)*s-float64(fw), float64(w.cfg.MinHeight)*s-float64(fh)
+			if v := math.Max(minCW, minCH*ratio); v > 0 {
+				minCW = v
+				minCH = v / ratio
+			}
+			mmi.PtMinTrack.X = int32(minCW + float64(fw))
+			mmi.PtMinTrack.Y = int32(minCH + float64(fh))
+		}
 		return r
+
+	case WM_SIZING:
+		if !w.aspectActive() || lparam == 0 {
+			break
+		}
+		r, _, _ := procDefWindowProcW.Call(hwnd, umsg, wparam, lparam)
+		rc := (*Rect)(addrToPtr(lparam))
+		ow, oh := float64(rc.Right-rc.Left), float64(rc.Bottom-rc.Top)
+		if ow < 1 || oh < 1 {
+			return r
+		}
+		fw, fh := windowFrameExtras(w.windowStyle())
+		cw, ch := ow-float64(fw), oh-float64(fh)
+		if cw < 80 {
+			cw = 80
+		}
+		if ch < 80 {
+			ch = 80
+		}
+		ratio := float64(w.cfg.AspectW) / float64(w.cfg.AspectH)
+		edge := wparam
+		horizontal := edge == WMSZ_LEFT || edge == WMSZ_RIGHT || edge == WMSZ_TOPLEFT || edge == WMSZ_TOPRIGHT || edge == WMSZ_BOTTOMLEFT || edge == WMSZ_BOTTOMRIGHT
+		if horizontal {
+			ch = cw / ratio
+		} else {
+			cw = ch * ratio
+		}
+		ow, oh = math.Round(cw+float64(fw)), math.Round(ch+float64(fh))
+		switch edge {
+		case WMSZ_LEFT:
+			rc.Left = rc.Right - int32(ow)
+		case WMSZ_RIGHT:
+			rc.Right = rc.Left + int32(ow)
+		case WMSZ_TOP:
+			rc.Top = rc.Bottom - int32(oh)
+		case WMSZ_BOTTOM:
+			rc.Bottom = rc.Top + int32(oh)
+		case WMSZ_TOPLEFT:
+			rc.Left, rc.Top = rc.Right-int32(ow), rc.Bottom-int32(oh)
+		case WMSZ_TOPRIGHT:
+			rc.Right, rc.Top = rc.Left+int32(ow), rc.Bottom-int32(oh)
+		case WMSZ_BOTTOMLEFT:
+			rc.Left, rc.Bottom = rc.Right-int32(ow), rc.Top+int32(oh)
+		case WMSZ_BOTTOMRIGHT:
+			rc.Right, rc.Bottom = rc.Left+int32(ow), rc.Top+int32(oh)
+		default:
+			rc.Right, rc.Bottom = rc.Left+int32(ow), rc.Top+int32(oh)
+		}
+		return 1
 
 	case WM_DPICHANGED:
 		dpi := uint32(hiword(wparam))

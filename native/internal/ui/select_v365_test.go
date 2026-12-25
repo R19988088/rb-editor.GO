@@ -114,8 +114,8 @@ func TestSelectSortGenrePopups(t *testing.T) {
 	a.openSelectScreen()
 	s := a.selectUI
 	s.songs = []selectSong{
-		{Path: "a.rb", Kind: "rb", Title: "B Song", Artist: "Z", Bpm: 150, Has: [4]bool{true, false, false, false}, Levels: [4]float64{5, 0, 0, 0}},
-		{Path: "b.rb", Kind: "rb", Title: "A Song", Artist: "Y", Bpm: 120, Has: [4]bool{true, true, true, false}, Levels: [4]float64{3, 7, 9, 0}},
+		{Path: "a.rb", Kind: "rb", Title: "B Song", Artist: "Z", Bpm: 150, Genre: 0, Has: [4]bool{true, false, false, false}, Levels: [4]float64{5, 0, 0, 0}},
+		{Path: "b.rb", Kind: "rb", Title: "A Song", Artist: "Y", Bpm: 120, Genre: 4, Has: [4]bool{true, true, true, false}, Levels: [4]float64{3, 7, 9, 0}},
 	}
 	s.order = []int{0, 1}
 	s.sel = 0
@@ -143,21 +143,37 @@ func TestSelectSortGenrePopups(t *testing.T) {
 	if s.order[0] != 1 {
 		t.Fatalf("曲名排序结果错误: %v", s.order)
 	}
-	// 打开筛选弹层并选「Hard」(index 3 → filter=2)
+	// 打开流派筛选弹层并选「东方改编」(index 4 → filter=4)
 	x, y = toWin(selectFilterRect.X+10, selectFilterRect.Y+10)
 	a.selectMouseDownWin(x, y)
 	if !s.genreOpen || s.sortOpen {
 		t.Fatalf("点筛选未打开筛选弹层")
 	}
 	a.Render()
-	r = selectGenreBtnRect(3)
+	r = selectGenreBtnRect(4)
 	x, y = toWin(r.X+r.W/2, r.Y+r.H/2)
 	a.selectMouseDownWin(x, y)
-	if s.genreOpen || s.filter != 2 {
-		t.Fatalf("筛选 Hard 失败: open=%v filter=%d", s.genreOpen, s.filter)
+	if s.genreOpen || s.filter != 4 {
+		t.Fatalf("筛选 东方改编 失败: open=%v filter=%d", s.genreOpen, s.filter)
 	}
 	if len(s.order) != 1 || s.order[0] != 1 {
-		t.Fatalf("Hard 筛选结果错误: %v", s.order)
+		t.Fatalf("流派筛选结果错误: %v", s.order)
+	}
+	// 再点一次同一个流派 = 取消筛选（回到全部）。
+	x, y = toWin(selectFilterRect.X+10, selectFilterRect.Y+10)
+	a.selectMouseDownWin(x, y)
+	a.Render()
+	r = selectGenreBtnRect(4)
+	x, y = toWin(r.X+r.W/2, r.Y+r.H/2)
+	a.selectMouseDownWin(x, y)
+	if s.filter != -1 || len(s.order) != 2 {
+		t.Fatalf("再点已选流派应取消筛选: filter=%d order=%v", s.filter, s.order)
+	}
+	// 流派顺排序：按 Genre 升序（东方改编在 J-POP 后）。
+	s.sortMode = 3
+	s.rebuildOrder("")
+	if len(s.order) != 2 || s.order[0] != 0 || s.order[1] != 1 {
+		t.Fatalf("流派排序错误: %v", s.order)
 	}
 }
 

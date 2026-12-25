@@ -491,6 +491,9 @@ type demoState struct {
 	hoverPResume    bool
 	hoverPRestart   bool
 	hoverPExit      bool
+	// v3.67：独立纵向游戏窗口（768×1360 官方全屏）下，自定义操作收进左上角「菜单」悬浮层。
+	ctrlOpen  bool // 控制面板是否展开
+	hoverMenu bool // 左上角菜单按钮悬停
 }
 
 // 演示倍速范围：1.0–3.0，步进 0.1（用户需求：右侧切换，小数点后 1 位，如 x2.5）；默认 2.0。
@@ -2158,6 +2161,7 @@ func (a *App) exitDemo() {
 		a.playDemoVoice("SD_CV_THANKYOU", 0.55)
 	}
 	d.active = false
+	d.ctrlOpen = false
 	a.demo = nil
 	a.demoBtnHover = false
 	a.mouseInField = false
@@ -2348,6 +2352,7 @@ func (a *App) restartDemo() {
 		return
 	}
 	d.phase = demoPlaying
+	d.ctrlOpen = false
 	// v3.61：重新开始同样随机换一组 YOU/RIVAL 头像。
 	a.pickDemoAvatars()
 	a.demoSE.Reset()
@@ -2798,6 +2803,10 @@ func (a *App) demoKeyDown(vk uint32, mods uint32) bool {
 	}
 	switch vk {
 	case win32.VK_ESCAPE:
+		if d.ctrlOpen {
+			d.ctrlOpen = false
+			return true
+		}
 		a.exitDemo()
 	case ' ':
 		a.toggleDemoPause()
@@ -2805,6 +2814,10 @@ func (a *App) demoKeyDown(vk uint32, mods uint32) bool {
 		a.restartDemo()
 	case 'H':
 		a.openDemoHowto(1)
+	case 'M':
+		if a.demoLayoutNow().official {
+			d.ctrlOpen = !d.ctrlOpen
+		}
 	case win32.VK_RETURN:
 		if d.phase == demoFinished && d.isReflesia() {
 			nowMS := float64(time.Now().UnixMilli())
@@ -2854,6 +2867,10 @@ func (a *App) demoMouseMove(x, y float32) {
 		d.hoverHowClose = closeR.contains(x, y)
 		return
 	}
+	var CL demoLayout
+	if L.official {
+		CL = a.demoCtrlLayout(&canvas{w: L.w, h: L.h})
+	}
 	d.hoverHowto = L.howtoBtn.contains(x, y)
 	d.hoverFrameStyle = L.frameStyleBtn.h() > 0 && L.frameStyleBtn.contains(x, y)
 	if d.phase == demoPaused {
@@ -2866,7 +2883,34 @@ func (a *App) demoMouseMove(x, y float32) {
 		return
 	}
 	if d.speedDrag {
-		a.setDemoSpeed(demoSpeedFromX(L, x))
+		if L.official {
+			a.setDemoSpeed(demoSpeedFromX(CL, x))
+		} else {
+			a.setDemoSpeed(demoSpeedFromX(L, x))
+		}
+		return
+	}
+	if L.official {
+		d.hoverMenu = L.menuBtn.contains(x, y)
+		d.hoverPause, d.hoverExit = false, false
+		d.hoverSpd, d.hoverRestart = false, false
+		d.hoverHowto, d.hoverFrameStyle = false, false
+		d.hoverSkin = [2]bool{}
+		d.hoverDiff = [4]bool{}
+		if d.ctrlOpen {
+			d.hoverSpd = CL.spdTrack.contains(x, y)
+			d.hoverRestart = CL.restartBtn.contains(x, y)
+			d.hoverHowto = CL.howtoBtn.contains(x, y)
+			d.hoverFrameStyle = CL.frameStyleBtn.h() > 0 && CL.frameStyleBtn.contains(x, y)
+			for i := range CL.diffBtns {
+				d.hoverDiff[i] = CL.diffBtns[i].contains(x, y) && a.diffHasNotes(chart.DIFFS[i])
+			}
+		}
+		nowMS := float64(time.Now().UnixMilli())
+		showOn := a.demoRFClearShowActiveAt(nowMS)
+		rfResult := d.phase == demoFinished && (a.demoRFResultIntroActiveAt(d, nowMS) || a.demoRFResultPanelReadyAt(d, nowMS))
+		d.hoverReplay = d.phase == demoFinished && !showOn && !rfResult && !d.ctrlOpen && L.replayBtn.contains(x, y)
+		d.hoverBack = d.phase == demoFinished && !showOn && !rfResult && !d.ctrlOpen && L.backBtn.contains(x, y)
 		return
 	}
 	d.hoverPause = L.pauseBtn.contains(x, y)
@@ -2899,6 +2943,7 @@ func (a *App) demoMouseLeave() {
 	d.hoverHowto, d.hoverHowPrev, d.hoverHowNext, d.hoverHowClose = false, false, false, false
 	d.hoverFrameStyle = false
 	d.hoverPResume, d.hoverPRestart, d.hoverPExit = false, false, false
+	d.hoverMenu = false
 }
 
 // demoMouseUp 松手：结束速度拖拽；结束进度条无级倒带并按按下前的状态续播（播放态 → 从松手位置继续播放；
@@ -2948,6 +2993,39 @@ func (a *App) demoMouseDown(x, y float32) {
 			a.demoHowtoStep(1)
 		}
 		return
+	}
+	if L.official {
+		// 官方全屏纵向游戏窗口：左上/右上「菜单」按钮展开悬浮控制面板。
+		if L.menuBtn.contains(x, y) {
+			d.ctrlOpen = !d.ctrlOpen
+			return
+		}
+		if d.ctrlOpen {
+			CL := a.demoCtrlLayout(&canvas{w: L.w, h: L.h})
+			for i := range CL.diffBtns {
+				if CL.diffBtns[i].contains(x, y) {
+					d.ctrlOpen = false
+					a.demoSwitchDifficulty(chart.DIFFS[i])
+					return
+				}
+			}
+			switch {
+			case CL.spdTrack.contains(x, y):
+				d.speedDrag = true
+				a.setDemoSpeed(demoSpeedFromX(CL, x))
+			case CL.restartBtn.contains(x, y):
+				d.ctrlOpen = false
+				a.restartDemo()
+			case CL.howtoBtn.contains(x, y):
+				d.ctrlOpen = false
+				a.openDemoHowto(1)
+			case CL.frameStyleBtn.h() > 0 && CL.frameStyleBtn.contains(x, y):
+				a.cycleDemoFrameStyle()
+			default:
+				d.ctrlOpen = false
+			}
+			return
+		}
 	}
 	if L.progHit.contains(x, y) {
 		// 无级倒带：按下即冻结时钟（暂停引擎但不切 phase，不弹暂停遮罩），拖动期间 demoSeek 精确跟随
@@ -3058,6 +3136,11 @@ type demoLayout struct {
 	progX       float32 // 底部进度条左端
 	progW       float32 // 底部进度条宽度
 	progHit     uiRect  // 进度条命中区（含上下留白，可点击/拖动无级倒带）
+
+	// v3.67：悠久纵向窗口（官方 768×1360 全屏）模式：场地/框体/结算铺满整窗，
+	// 顶栏/底部进度/右侧面板隐藏，自定义控制改由左上角「菜单」悬浮层提供。
+	official bool
+	menuBtn  uiRect
 }
 
 // view 返回该侧场地映射。单人（只有一侧有音符）时红蓝共用同一块正向场地。
@@ -3076,6 +3159,11 @@ func demoLayoutAt(c *canvas, twoPlayer bool) demoLayout { return demoLayoutAtMod
 
 // demoLayoutAtMode 按皮肤构建布局：reflesia=true 时场地改用 6 代官方 768×1360 几何。
 func demoLayoutAtMode(c *canvas, twoPlayer, reflesia bool) demoLayout {
+	// v3.67：悠久 + 纵向游戏窗口（宽高比接近 768×1360）→ 官方全屏模式：去掉自定义顶栏/底栏/右面板，
+	// 场地与 gmframe 798×1360 按整窗等比铺满，背景/结算 bg_00 也整窗显示；自定义控制收进悬浮菜单。
+	if reflesia && c != nil && c.w > 0 && c.h > c.w*1.25 {
+		return demoLayoutOfficial(c, twoPlayer)
+	}
 	var L demoLayout
 	L.w, L.h = c.w, c.h
 	L.padX = float32(math.Max(26, math.Min(96, float64(c.w)*0.05)))
@@ -3187,6 +3275,59 @@ func demoLayoutAtMode(c *canvas, twoPlayer, reflesia bool) demoLayout {
 	return L
 }
 
+// demoLayoutOfficial 是悠久皮肤在纵向游戏窗口（768×1360）下的原版全屏布局：
+// 无自定义顶栏/进度条/右侧面板，场地(side 0/0/全窗) 与官方框体/结算同比例铺满整窗。
+func demoLayoutOfficial(c *canvas, twoPlayer bool) demoLayout {
+	var L demoLayout
+	L.w, L.h = c.w, c.h
+	L.padX = 26
+	L.topH = 0
+	L.areaTop = 0
+	L.areaBot = c.h
+	L.twoPlayer = twoPlayer
+	L.official = true
+	L.courtR = makeDemoReflesiaCourtView(chart.SideRed, 0, 0, c.w, c.h, false)
+	L.courtB = makeDemoReflesiaCourtView(chart.SideBlue, 0, 0, c.w, c.h, twoPlayer)
+	L.progY = -999
+	L.hintY = -999
+	L.progHit = uiRect{}
+	pw, ph, pgap := float32(150), float32(42), float32(16)
+	ptotal := 3*pw + 2*pgap
+	py := L.midY() + 18
+	px0 := c.w/2 - ptotal/2
+	L.pResumeBtn = uiRect{L: px0, T: py, R: px0 + pw, B: py + ph}
+	L.pRestartBtn = uiRect{L: px0 + pw + pgap, T: py, R: px0 + 2*pw + pgap, B: py + ph}
+	L.pExitBtn = uiRect{L: px0 + 2*(pw+pgap), T: py, R: px0 + 3*pw + 2*pgap, B: py + ph}
+	cx, cy := c.w/2, L.midY()
+	L.replayBtn = uiRect{L: cx - 178, T: cy + 86, R: cx - 10, B: cy + 128}
+	L.backBtn = uiRect{L: cx + 10, T: cy + 86, R: cx + 178, B: cy + 128}
+	L.menuBtn = uiRect{L: c.w - 64, T: 84, R: c.w - 8, B: 114}
+	return L
+}
+
+// demoCtrlLayout 返回官方全屏模式下悬浮控制面板的按钮坐标（复用横向布局的右侧面板几何，
+// 面板中心与全屏窗口居中对齐，避免窄屏下溢出）。
+func (a *App) demoCtrlLayout(c *canvas) demoLayout {
+	// 用一个略矮于 1.25 比例阈值的画布拿到标准横向面板几何（含悠久皮肤「框体」按钮），
+	// 再把整块面板平移：水平居中于当前窗口，垂直居中于整窗。
+	tmp := &canvas{w: c.w, h: c.w * 1.2}
+	CL := demoLayoutAtMode(tmp, false, true)
+	dx := c.w/2 - (CL.diffBtns[0].L+CL.diffBtns[1].R)/2
+	dy := (c.h - tmp.h) / 2
+	if dx != 0 || dy != 0 {
+		shift := func(r *uiRect) { r.L += dx; r.R += dx; r.T += dy; r.B += dy }
+		for i := range CL.diffBtns {
+			shift(&CL.diffBtns[i])
+		}
+		shift(&CL.spdTrack)
+		shift(&CL.restartBtn)
+		shift(&CL.howtoBtn)
+		shift(&CL.frameStyleBtn)
+	}
+	CL.w, CL.h = c.w, c.h
+	return CL
+}
+
 // noteSize 把编辑器里的贴图基准尺寸（480 宽单侧下的 34/36）换算到演示场地（按该侧 court 宽）。
 func (l demoLayout) noteSize(side chart.Side, base float32) float32 {
 	if base <= 0 {
@@ -3291,9 +3432,13 @@ func (a *App) drawDemo(c *canvas) {
 	L := demoLayoutAtMode(c, d.two, d.isReflesia())
 	L.hard = d.diff == string(chart.Hard) || d.diff == string(chart.Special)
 
-	// 1. 背景：shader_3 framePass（场地外侧 chrome）——classic theme=0 垂直渐变
-	//    top(16,25,38)→bottom(11,17,26)、对角斜纹、贴场地外框的 edge 光晕 + 描边。
-	a.drawDemoFrame(c, L)
+	// 1. 背景：官方全屏模式（纵向 768×1360 游戏窗口）直接整窗黑底，随后由场地背景/框体/结算 bg_00 铺满；
+	//    横向编辑器演示仍画 shader_3 framePass（场地外侧 chrome）。
+	if !L.official {
+		a.drawDemoFrame(c, L)
+	} else {
+		c.r.FillRect(rect(0, 0, c.w, c.h), render.Hex(0x000000))
+	}
 
 	// 1.5 v3.26：BigBang 命中震动（振動エフェクト）——只移动游戏场景（场地/侧轨/判定线/
 	// 命中特效/游戏内 HUD）；v3.33 用户验收：不晃动音符本体（音符头、长按/Switch 条、链线等
@@ -3345,16 +3490,24 @@ func (a *App) drawDemo(c *canvas) {
 		a.drawDemoPaused(c, L)
 	}
 
-	// 5. 顶栏 + 进度条
-	a.drawDemoHUD(c, L)
+	// 5. 顶栏 + 进度条（官方全屏模式隐藏，只留左上角「菜单」按钮）
+	if !L.official {
+		a.drawDemoHUD(c, L)
+	} else {
+		a.drawDemoOfficialMenu(c, L)
+	}
 
 	// 6. 演奏完成卡片
 	if d.phase == demoFinished {
 		a.drawDemoFinished(c, L)
 	}
 
-	// 7. 右侧操作面板（难度 / 速度 / 重新开始 / 玩法说明）——压在完成卡片遮罩之上，任何阶段都可见可点
-	a.drawDemoPanel(c, L)
+	// 7. 右侧操作面板（难度 / 速度 / 重新开始 / 玩法说明）；官方全屏模式改为可展开的居中悬浮菜单
+	if !L.official {
+		a.drawDemoPanel(c, L)
+	} else if d.ctrlOpen {
+		a.drawDemoOfficialCtrl(c, L)
+	}
 
 	// 8. v3.25 官方 HOW TO PLAY 教程弹层（最顶层）
 	if d.howtoPage > 0 {
@@ -4834,6 +4987,38 @@ func (a *App) drawDemoPanel(c *canvas, L demoLayout) {
 	}
 }
 
+func (a *App) drawDemoOfficialMenu(c *canvas, L demoLayout) {
+	d := a.demo
+	if d == nil {
+		return
+	}
+	a.drawDemoHudBtn(c, L.menuBtn, "菜单", d.hoverMenu || d.ctrlOpen, false)
+}
+
+// drawDemoOfficialCtrl 是官方全屏（768×1360 纵向）下展开的悬浮控制面板：
+// 背景压暗整窗，面板居中显示难度 / 速度 / 重新开始 / 玩法说明 / 框体风格（沿用横向右侧面板）。
+func (a *App) drawDemoOfficialCtrl(c *canvas, L demoLayout) {
+	d := a.demo
+	if d == nil {
+		return
+	}
+	CL := a.demoCtrlLayout(c)
+	c.r.FillRect(rect(0, 0, c.w, c.h), rgba(4, 7, 12, 0.80))
+	x0 := CL.diffBtns[0].L - 14
+	y0 := CL.diffBtns[0].T - 28
+	x1 := CL.diffBtns[1].R + 14
+	y1 := CL.frameStyleBtn.B + 14
+	if CL.frameStyleBtn.h() <= 0 {
+		y1 = CL.howtoBtn.B + 14
+	}
+	c.roundBoxBorder(x0, y0, x1-x0, y1-y0, 16, rgba(12, 18, 30, 0.97), render.Hex(0x35507a), c.bw)
+	a.drawDemoPanel(c, CL)
+	st := c.textStyle(11, 500, render.Hex(0x8b9db6))
+	st.Align = 1
+	st.VAlign = 1
+	c.text("点空白处或按 M 关闭 · 空格 暂停 · R 重开", render.Rect{L: 40, T: y1 + 14, R: c.w - 40, B: y1 + 42}, st)
+}
+
 func (a *App) drawDemoHudBtn(c *canvas, r uiRect, label string, hover, danger bool) {
 	fill := rgba(255, 255, 255, 0.06)
 	border := render.Hex(0x2a3a52)
@@ -4969,7 +5154,11 @@ func (a *App) drawDemoFinished(c *canvas, L demoLayout) {
 	c.text(jrLine, render.Rect{L: cx - 220, T: y + 198, R: cx + 220, B: y + 220}, stJR)
 
 	a.drawDemoBigBtn(c, L.replayBtn, "再看一遍  R", d.hoverReplay, true)
-	a.drawDemoBigBtn(c, L.backBtn, "返回编辑器  Esc", d.hoverBack, false)
+	backLabel := "返回编辑器  Esc"
+	if a.selectUI != nil && a.selectUI.returnToSelect {
+		backLabel = "返回选曲  Esc"
+	}
+	a.drawDemoBigBtn(c, L.backBtn, backLabel, d.hoverBack, false)
 }
 
 // drawDemoBigBtn 画结束卡片上的主/次按钮。

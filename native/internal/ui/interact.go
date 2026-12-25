@@ -317,7 +317,7 @@ func (a *App) MouseDown(x, y float32, button int, mods uint32) {
 	}
 	// 编辑器右下角「选曲」与「游戏演示」悬浮按钮（优先于右侧栏/舞台的点击判定）
 	if a.selectButtonHit(x, y) {
-		a.openSelectScreen()
+		a.openSelectEntry()
 		return
 	}
 	if a.demoButtonHit(x, y) {
@@ -1009,7 +1009,7 @@ func (a *App) KeyDown(vk uint32, mods uint32) bool {
 	}
 	// Ctrl+M：打开选曲画面
 	if vk == 'M' && mods&win32.MK_CONTROL != 0 && a.prompt == nil && a.modal == nil {
-		a.openSelectScreen()
+		a.openSelectEntry()
 		return true
 	}
 	if a.prompt != nil {

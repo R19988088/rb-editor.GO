@@ -185,6 +185,11 @@ type App struct {
 	screenFade           float32
 	selectRootSaved      string
 	selectRecursiveSaved bool
+	// v3.67：独立游戏窗口模式（选曲/演奏/结算保持 768×1360 纵向比例），编辑谱面另起编辑器进程
+	standaloneGameWindow bool
+	spawnEditor          func(path string, diff int) error
+	spawnGame            func() error // 编辑器窗口点「选曲」：另起独立游戏窗口（v3.67）
+	quitFn               func()       // 独立游戏窗口在选曲根层按 Esc：退出整个游戏窗口（v3.67）
 }
 
 // New 创建界面实例并登记内嵌素材。

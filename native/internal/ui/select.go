@@ -5,8 +5,10 @@ import (
 	"math"
 	"math/rand"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -30,11 +32,11 @@ const (
 	selectLogicalW = 768.0
 	selectLogicalH = 1360.0
 
-	// v3.66：去掉上下空位——顶部 50px（标题上方空白）与底部 102px（提示语/底边空白）裁掉，
-	// 只保留 [selectTrimTop, selectTrimBottom] 的可视逻辑区（768×1208）等比居中；
-	// selectBoxFor 返回的虚拟框仍使用 0..1360 逻辑坐标，所有原版几何/命中坐标不变。
-	selectTrimTop    = 50.0
-	selectTrimBottom = 1258.0
+	// v3.67：游戏窗口本身锁定官方 768×1360 比例，选曲恢复整幅原版构图（不再裁掉上下空位）：
+	// 可视逻辑区即 [0, 1360]，顶部好友卡 y=57、网格 787/941/1095、末行底 1251 均落在窗口内，
+	// 顶部/底部余白由整窗蓝渐变背景补全（铺满窗口，无黑边）。
+	selectTrimTop    = 0.0
+	selectTrimBottom = 1360.0
 
 	selectCardW      = 326.0
 	selectCardH      = 156.0
@@ -70,7 +72,6 @@ var (
 	selectMainPanelRect = selectRect{8, 395, 752, 270}
 	selectCoverRect     = selectRect{44, 421, 218, 218}
 	selectCoverImgRect  = selectRect{47, 424, 212, 212}
-	selectCoverHintRect = selectRect{382, 553, 112, 28}
 	selectDecideRect    = selectRect{504, 557, 240, 90}
 
 	// 封面展开后的操作菜单（位于封面框内，不改变原版布局）
@@ -128,19 +129,23 @@ type selectSortDef struct {
 	label string
 }
 
+// 排序 8 项完全对齐原版（RB_悠久 screen_music.go sortModes）；
+// 4..7 的通关/评级/技能数据当前曲库无战绩来源，暂以零值稳定排序（按曲名兜底）。
 var selectSortModes = []selectSortDef{
 	{"sort_bt_title_level_clean", "等级顺"},
 	{"sort_bt_title_musicname_clean", "曲名顺"},
 	{"sort_bt_title_artistname_clean", "艺术家顺"},
-	{"sort_bt_title_genre_clean", "BPM顺"},
-	{"sort_bt_title_clear_clean", "等级逆"},
-	{"sort_bt_title_rank_clean", "曲名逆"},
-	{"sort_bt_title_skillpoint_clean", "艺术家逆"},
-	{"sort_bt_title_skillrate_clean", "BPM逆"},
+	{"sort_bt_title_genre_clean", "流派顺"},
+	{"sort_bt_title_clear_clean", "通关类型顺"},
+	{"sort_bt_title_rank_clean", "评级顺"},
+	{"sort_bt_title_skillpoint_clean", "技能点顺"},
+	{"sort_bt_title_skillrate_clean", "技能率顺"},
 }
 
-var selectFilterLabels = [5]string{"全部", "Basic", "Medium", "Hard", "Special"}
-var selectFilterTexKeys = [5]string{"00", "01", "02", "03", "04"}
+// 筛选（流派）6 个按钮，对齐原版 genreZhBig / genre_select_bt_00..05_clean；
+// 未知流派按原版 GenreIndex 归 0（J-POP & 动漫）。再点已选中的流派 = 取消筛选（全部）。
+var selectGenreLabels = [6]string{"J-POP & 动漫", "游戏", "综艺", "原创", "东方改编", "VOCALOID"}
+var selectGenreTexKeys = [6]string{"00", "01", "02", "03", "04", "05"}
 
 // 列表显示快照（空/非空提示）。
 var selectDiffLongNames = [4]string{"BASIC", "MEDIUM", "HARD", "SPECIAL"}
@@ -175,7 +180,7 @@ type selectState struct {
 	sel   int
 
 	sortMode int
-	filter   int // -1 全部，0..3 仅显示拥有该难度的曲目
+	filter   int // -1 全部，0..5 按流派筛选（对应 selectGenreLabels 下标）
 
 	scrollX, scrollFrom, scrollTo, scrollT float32
 
@@ -225,7 +230,7 @@ type selectState struct {
 	hoverStart   bool
 	hoverEdit    bool
 
-	// 原版弹层（排序 8 行 / 筛选 5 项）
+	// 原版弹层（排序 8 行 / 流派筛选 6 项）
 	sortOpen       bool
 	genreOpen      bool
 	hoverSortOpt   int
@@ -362,6 +367,12 @@ func (a *App) OpenSelectHome() {
 func (a *App) exitSelectScreen() {
 	s := a.selectUI
 	if s == nil || !s.active {
+		return
+	}
+	// v3.67：独立游戏窗口没有编辑器工程，选曲根层按 Esc 直接关闭整个窗口，避免落入挤在纵向窗口里的空编辑器。
+	if a.standaloneGameWindow && a.quitFn != nil {
+		a.selectLeaveAudio()
+		a.quitFn()
 		return
 	}
 	s.active = false
@@ -612,61 +623,74 @@ func selectLower(s string) string { return strings.ToLower(strings.TrimSpace(s))
 func (s *selectState) rebuildOrder(keepPath string) {
 	idx := make([]int, 0, len(s.songs))
 	for i := range s.songs {
-		if s.filter >= 0 && !s.songs[i].Has[s.filter] {
+		if s.filter >= 0 && s.songs[i].Genre != s.filter {
 			continue
 		}
 		idx = append(idx, i)
 	}
-	// 0..3 升序，4..7 对应急项逆序
-	rev := s.sortMode >= 4
-	baseMode := s.sortMode
-	if rev {
-		baseMode -= 4
-	}
-	key := func(i int) int {
-		so := &s.songs[i]
-		switch baseMode {
-		case 0:
-			return so.EffLevel()
-		case 3:
-			return so.Bpm
+	cmpInt := func(a, b int) int {
+		if a < b {
+			return -1
+		}
+		if a > b {
+			return 1
 		}
 		return 0
 	}
+	cmpStr := func(a, b string) int {
+		la, lb := selectLower(a), selectLower(b)
+		if la < lb {
+			return -1
+		}
+		if la > lb {
+			return 1
+		}
+		return 0
+	}
+	// 与原版 RB_悠久 screen_music.go applyFilterSort 一致：
+	// 0 等级顺(当前难度) / 1 曲名顺 / 2 艺术家顺 / 3 流派顺(同流派等级降序)
+	// 4 通关类型顺 / 5 评级顺 / 6 技能点顺 / 7 技能率顺（无战绩来源时各项为 0，按曲名+路径稳定兜底）。
 	cmp := func(i, j int) int {
 		si, sj := &s.songs[i], &s.songs[j]
-		switch baseMode {
-		case 0, 3: // 等级 / BPM
-			ki, kj := key(i), key(j)
-			if ki != kj {
-				if ki < kj {
-					return -1
-				}
-				return 1
+		switch s.sortMode {
+		case 0:
+			if r := cmpInt(si.EffLevel(), sj.EffLevel()); r != 0 {
+				return r
 			}
-		case 1: // 曲名
-			ti, tj := selectLower(si.Title), selectLower(sj.Title)
-			if ti != tj {
-				if ti < tj {
-					return -1
-				}
-				return 1
+		case 1:
+			if r := cmpStr(si.Title, sj.Title); r != 0 {
+				return r
 			}
-		case 2: // 艺术家
-			ai, aj := selectLower(si.Artist), selectLower(sj.Artist)
-			if ai != aj {
-				if ai < aj {
-					return -1
-				}
-				return 1
+		case 2:
+			if r := cmpStr(si.Artist, sj.Artist); r != 0 {
+				return r
+			}
+		case 3:
+			if r := cmpInt(si.Genre, sj.Genre); r != 0 {
+				return r
+			}
+			if r := cmpInt(sj.EffLevel(), si.EffLevel()); r != 0 {
+				return r
+			}
+		case 4:
+			if r := cmpInt(sj.Clear, si.Clear); r != 0 {
+				return r
+			}
+		case 5:
+			if r := cmpInt(sj.Rank, si.Rank); r != 0 {
+				return r
+			}
+		case 6:
+			if r := cmpInt(sj.SkillPoint, si.SkillPoint); r != 0 {
+				return r
+			}
+		case 7:
+			if r := cmpInt(sj.SkillRate, si.SkillRate); r != 0 {
+				return r
 			}
 		}
-		ti, tj := selectLower(si.Title), selectLower(sj.Title)
-		if ti != tj {
-			if ti < tj {
-				return -1
-			}
-			return 1
+		if r := cmpStr(si.Title, sj.Title); r != 0 {
+			return r
 		}
 		if si.Path < sj.Path {
 			return -1
@@ -677,11 +701,7 @@ func (s *selectState) rebuildOrder(keepPath string) {
 		return 0
 	}
 	sort.SliceStable(idx, func(x, y int) bool {
-		r := cmp(idx[x], idx[y])
-		if rev {
-			return r > 0
-		}
-		return r < 0
+		return cmp(idx[x], idx[y]) < 0
 	})
 	changed := len(idx) != len(s.order)
 	if !changed {
@@ -823,7 +843,7 @@ func (a *App) selectCycleFilter() {
 	if so := a.selectActiveSong(); so != nil {
 		keep = so.Path
 	}
-	if s.filter < 3 {
+	if s.filter < len(selectGenreLabels)-1 {
 		s.filter++
 	} else {
 		s.filter = -1
@@ -961,13 +981,98 @@ func (a *App) selectStartGame() {
 	a.enterDemo()
 }
 
-// selectEditChart 从选曲画面点「编辑谱面」：载入歌曲并切回编辑器。
+// EnableStandaloneGameWindow 由宿主在默认（无文件参数）启动时调用：当前进程作为独立游戏窗口，
+// 选曲「编辑谱面」改为另起同目录 RBEditor.exe 编辑器窗口，不再把当前窗口切回编辑器布局。
+func (a *App) EnableStandaloneGameWindow() {
+	a.standaloneGameWindow = true
+}
+
+// SetHostCallbacks 由宿主注入窗口级回调（测试保持 nil 走单窗口旧路径）：
+//   - spawnGame：编辑器窗口点「选曲」时另起一个无参数的独立游戏窗口进程；
+//   - quit：独立游戏窗口在选曲根层按 Esc 时投递关闭窗口消息（不落回编辑器画面）。
+func (a *App) SetHostCallbacks(spawnGame func() error, quit func()) {
+	a.spawnGame = spawnGame
+	a.quitFn = quit
+}
+
+// openSelectEntry 从编辑器（按钮 / Ctrl+M / 菜单「选曲」）打开选曲：
+// v3.67 起游戏页面必须在 768×1360 纵向游戏窗口里，所以优先另起独立游戏窗口，编辑器窗口原样保留；
+// 无宿主回调（单元测试）或拉起失败时退回当前窗口内打开。
+func (a *App) openSelectEntry() {
+	if a.spawnGame != nil && !a.standaloneGameWindow && !a.selectActiveWindow() {
+		if err := a.spawnGame(); err == nil {
+			a.showToast("已在新窗口打开选曲", false)
+			return
+		}
+	}
+	a.openSelectScreen()
+}
+
+func (a *App) selectActiveWindow() bool {
+	return a.selectUI != nil && a.selectUI.active
+}
+
+// OpenEditorTarget 供编辑器进程启动参数使用：打开 .rb/.rbproj/.ply，并尽量切换到指定难度（0..3，-1 默认）。
+func (a *App) OpenEditorTarget(path string, diff int) error {
+	if strings.EqualFold(filepath.Ext(path), ".ply") && diff >= 0 && diff < 4 {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if err := a.importPlyBytes(data, titleFromFile(path), diff); err != nil {
+			return err
+		}
+		a.project.lastDir = filepath.Dir(path)
+		a.project.lastRuby = path
+		return nil
+	}
+	if err := a.OpenPath(path); err != nil {
+		return err
+	}
+	if diff >= 0 && diff < 4 {
+		a.switchDifficulty(selectDiffs[diff])
+	}
+	return nil
+}
+
+// selectEditChart 从选曲画面点「编辑谱面」：
+//   - 独立游戏窗口模式（v3.67）：另起同目录 RBEditor.exe 独立编辑器窗口，游戏窗口留在选曲；
+//   - 经典单窗口模式（测试 / 旧入口）：载入歌曲并切回当前窗口的编辑器。
 func (a *App) selectEditChart() {
 	so := a.selectActiveSong()
 	if so == nil {
 		return
 	}
 	s := a.selectUI
+	if a.standaloneGameWindow {
+		path, diff := so.Path, so.curDiff
+		if so.Kind == "ply" {
+			if p := so.PlyPaths[diff]; p != "" {
+				path = p
+			} else {
+				for i := 0; i < 4; i++ {
+					if so.PlyPaths[i] != "" {
+						path, diff = so.PlyPaths[i], i
+						break
+					}
+				}
+			}
+		}
+		launch := a.spawnEditor
+		if launch == nil {
+			launch = spawnEditorProcess
+		}
+		if err := launch(path, diff); err != nil {
+			s.status = "无法启动编辑器：" + err.Error()
+			a.showToast("无法启动编辑器："+err.Error(), true)
+			a.selectSE("sys_common_cancel", 0.6)
+			return
+		}
+		s.coverOpen = false
+		a.selectSE("sys_decide_music", 0.68)
+		a.showToast("已在新窗口打开编辑器", false)
+		return
+	}
 	if err := a.openSelectSong(so, so.curDiff); err != nil {
 		if err.Error() != "已取消" {
 			s.status = "无法打开：" + err.Error()
@@ -983,6 +1088,33 @@ func (a *App) selectEditChart() {
 	a.selectLeaveAudio()
 	a.selectSE("sys_decide_music", 0.68)
 	a.startScreenFade()
+}
+
+// spawnEditorProcess 用同目录可执行文件另起一个编辑器进程，打开指定谱面与难度。
+func spawnEditorProcess(path string, diff int) error {
+	args := []string{path}
+	if diff >= 0 && diff < 4 {
+		args = append(args, "-diff", strconv.Itoa(diff))
+	}
+	return spawnSelfProcess(args...)
+}
+
+// SpawnGameWindowProcess 另起一个无参数的独立游戏窗口进程（编辑器「选曲」按钮用）。
+func SpawnGameWindowProcess() error {
+	return spawnSelfProcess()
+}
+
+func spawnSelfProcess(args ...string) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(exe, args...)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	_ = cmd.Process.Release()
+	return nil
 }
 
 // ── 坐标换算 / 命中测试 ────────────────────────────────────────────────────
@@ -1080,7 +1212,7 @@ func (s *selectState) sortOptionAt(lx, ly float32) int {
 }
 
 func (s *selectState) genreOptionAt(lx, ly float32) int {
-	for i := 0; i < len(selectFilterLabels); i++ {
+	for i := 0; i < len(selectGenreLabels); i++ {
 		if selectGenreBtnRect(i).contains(lx, ly) {
 			return i
 		}
@@ -1106,19 +1238,20 @@ func (a *App) selectApplySortMode(i int) {
 	a.selectRequestPreview()
 }
 
+// selectApplyFilter 应用原版流派筛选：点已选中的流派 = 取消筛选回到全部（-1）。
 func (a *App) selectApplyFilter(i int) {
 	s := a.selectUI
-	if s == nil || i < 0 || i >= len(selectFilterLabels) {
+	if s == nil || i < 0 || i >= len(selectGenreLabels) {
 		return
 	}
 	keep := ""
 	if so := a.selectActiveSong(); so != nil {
 		keep = so.Path
 	}
-	if i == 0 {
+	if s.filter == i {
 		s.filter = -1
 	} else {
-		s.filter = i - 1
+		s.filter = i
 	}
 	s.rebuildOrder(keep)
 	s.sortOpen = false
@@ -1233,7 +1366,7 @@ func (a *App) selectMouseDownWin(x, y float32) {
 
 	if so := a.selectActiveSong(); so != nil {
 		// 封面（点击展开/收起操作菜单）
-		if selectCoverRect.contains(lx, ly) || selectCoverHintRect.contains(lx, ly) {
+		if selectCoverRect.contains(lx, ly) {
 			a.selectToggleCover()
 			return
 		}
@@ -1349,7 +1482,7 @@ func (a *App) selectMouseMoveWin(x, y float32) {
 		s.hoverStart = selectCoverStartRect.contains(lx, ly)
 		s.hoverEdit = selectCoverEditRect.contains(lx, ly)
 	} else if a.selectActiveSong() != nil {
-		s.hoverCover = selectCoverRect.contains(lx, ly) || selectCoverHintRect.contains(lx, ly)
+		s.hoverCover = selectCoverRect.contains(lx, ly)
 		s.hoverDecide = selectDecideRect.contains(lx, ly)
 		s.hoverBadge = s.badgeAt(lx, ly)
 	}
@@ -1443,7 +1576,7 @@ func (a *App) selectKeyDown(vk uint32, mods uint32) bool {
 				if s.hoverFilterOpt > 0 {
 					s.hoverFilterOpt--
 				} else {
-					s.hoverFilterOpt = len(selectFilterLabels) - 1
+					s.hoverFilterOpt = len(selectGenreLabels) - 1
 				}
 			}
 		case 0x28: // ↓
@@ -1454,7 +1587,7 @@ func (a *App) selectKeyDown(vk uint32, mods uint32) bool {
 					s.hoverSortOpt = 0
 				}
 			} else {
-				if s.hoverFilterOpt < len(selectFilterLabels)-1 {
+				if s.hoverFilterOpt < len(selectGenreLabels)-1 {
 					s.hoverFilterOpt++
 				} else {
 					s.hoverFilterOpt = 0

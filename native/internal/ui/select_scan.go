@@ -34,7 +34,40 @@ type selectSong struct {
 	CoverTex string  // 懒加载后的渲染器贴图名
 	PlyPaths [4]string
 
+	// v3.67：流派 0..5（对齐原版 GenreNames，未知按原版归 0）；战绩字段供原版 8 种排序占位。
+	Genre      int
+	Clear      int
+	Rank       int
+	SkillPoint int
+	SkillRate  int
+
 	curDiff int // 当前选中难度 0..3
+}
+
+// selectGenreFromMeta 在 .rb / .rbproj info 没有流派字段时，按曲名/艺术家做保守归类：
+// 仅识别明显的东方改编 / VOCALOID 关键词，其余按原版未知兜底归 0（J-POP & 动漫）。
+func selectGenreFromMeta(title, artist string) int {
+	t := strings.ToLower(strings.TrimSpace(title + " " + artist))
+	if t == "" {
+		return 0
+	}
+	for _, kw := range []string{
+		"東方", "东方", "touhou", "幻想郷", "幻想乡", "博麗", "博丽", "霊夢", "灵梦", "魔理沙",
+		"チルノ", "琪露诺", "sound holic", "cool&create", "豚乙女", "幽閉", "幽闭", "iosys",
+		"上海アリス", "zun", "レミリア", "remilia", "フランドール", "flandre", "千年ノ理", "竹取飛翔", "竹取飞翔",
+	} {
+		if strings.Contains(t, kw) {
+			return 4 // 东方改编
+		}
+	}
+	for _, kw := range []string{
+		"ボカロ", "vocaloid", "初音ミク", "初音", "鏡音", "镜音", "巡音", "gumi", "メグッポイド", "重音テト", "v flower",
+	} {
+		if strings.Contains(t, kw) {
+			return 5 // VOCALOID
+		}
+	}
+	return 0
 }
 
 // EffLevel 返回用于排序/展示的等级：当前难度存在且等级已知时取该等级，否则取已知最高等级。
@@ -267,6 +300,7 @@ func scanSelectDir(root string, recursive bool, abort func() bool, emit func(sel
 			}
 			s.curDiff = pickInitialDiff(s.Has)
 			s.Bpm = selectBPMFromInfo(p.Info, fbBpm)
+			s.Genre = selectGenreFromMeta(s.Title, s.Artist)
 			if isPNG(p.Cover) {
 				s.Cover = append([]byte(nil), p.Cover...)
 			}
@@ -306,6 +340,7 @@ func scanSelectDir(root string, recursive bool, abort func() bool, emit func(sel
 			}
 			s.curDiff = pickInitialDiff(s.Has)
 			s.Bpm = selectBPMFromInfo(p.Meta.Info, fbBpm)
+			s.Genre = selectGenreFromMeta(s.Title, s.Artist)
 			if isPNG(p.Meta.Cover) {
 				s.Cover = append([]byte(nil), p.Meta.Cover...)
 			}
@@ -320,6 +355,7 @@ func scanSelectDir(root string, recursive bool, abort func() bool, emit func(sel
 			s := &selectSong{Path: path, Kind: "ply", Title: titleFromFile(path), Artist: "unknown artist", curDiff: 2}
 			s.Has[2] = true
 			s.PlyPaths[2] = path
+			s.Genre = selectGenreFromMeta(s.Title, s.Artist)
 			if c.Bpm > 0 {
 				s.Bpm = int(c.Bpm + 0.5)
 			}
@@ -347,6 +383,7 @@ func scanSelectDir(root string, recursive bool, abort func() bool, emit func(sel
 		scanned++
 		g := groups[key]
 		s := &selectSong{Kind: "ply", Title: g.base, Artist: "unknown artist", PlyPaths: g.paths}
+		s.Genre = selectGenreFromMeta(s.Title, s.Artist)
 		fbBpm := 0.0
 		for i := 0; i < 4; i++ {
 			if g.paths[i] == "" {
