@@ -316,6 +316,10 @@ func (a *App) drawDemoRfOfficialHud6(c *canvas, L demoLayout) {
 		return
 	}
 	h := demoRfHud6{ox: float64(v.boxL), oy: float64(v.boxT), s: float64(v.rfUnit())}
+	// v3.68：BigBang 命中时 HUD 全部子元素按官方 BUILTIN_X 曲线水平晃动（逻辑像素 × 比例）。
+	if dx, _ := a.demoHudSwingNow(); dx != 0 {
+		h.ox += float64(dx) * h.s
+	}
 	rs := demoRFStatsAt(d.hits, d.hitIdx, d.two, d.diff, demoRFBaseObjects(d))
 	// v3.50：HARD 难度使用官方 HARD/HP HUD（hard.rs）：HP 条 + JR 面板 + HP 数字 + 连击 + 判定行。
 	if L.hard {

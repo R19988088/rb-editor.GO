@@ -2,6 +2,7 @@ package ui
 
 import (
 	"math"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -330,6 +331,21 @@ func (a *App) drawNoteGlyph(c *canvas, v *noteView, n *chart.MNote, cx, cy float
 			half = 17
 		}
 		c.drawSelectionOutline(cx-half-3, cy-half-3, cx+half+3, cy+half+3)
+	}
+	// v3.68：编辑器悠久皮肤的上排绿球同样补上官方旋转光效 rf/line_top_eff
+	// （60 帧一圈、角度 = −(stage_tick % 60)×6°，与演奏 drawDemoRFRings6 同一口径）。
+	if a.editorRefSkin() && n.IsTop() && c.r.HasImage("rf/line_top_eff") {
+		frame := int64(math.Floor(v.now * 60.0 / 1000.0))
+		tick := (frame + 355) % 60
+		if tick < 0 {
+			tick += 60
+		}
+		d := sz * 74.0 / 72.0
+		c.r.SetAdditive(true)
+		c.pushRotate(cx, cy, -float32(tick)*6.0)
+		c.r.DrawImage("rf/line_top_eff", rect(-d/2, -d/2, d, d))
+		c.resetTransform()
+		c.r.SetAdditive(false)
 	}
 	c.r.DrawImage(asset, rect(cx-sz/2, cy-sz/2, sz, sz))
 	if n.IsSim() {
@@ -751,16 +767,13 @@ func (a *App) drawEditorBigBang(c *canvas, v *noteView, n *chart.MNote) {
 	})
 }
 
-// drawEditorSwitch 在编辑器画布绘制 RBFF v20 Switch：官方竖条机身（OFF 紫 / ON 黄）+ 圆钮头 +
-// 各检查点标记（金色小圆点，按 SwitchPath 时间落在竖条对应高度）。
+// drawEditorSwitch 在编辑器画布绘制 RBFF v20 Switch（v3.68 按悠久官方 switch.rs 对齐）：
+//   - 机身从头部（n.Time）向尾部按 SwitchPath 检查点分段，段 0 靠头部 = ON 黄，段 1 = OFF 紫，交替；
+//   - 检查点边界：偶数索引 OFF（swich_off_00 + swich_off_01 X 覆盖层 + swich_eff_off），奇数索引 ON（swich_on）；
+//   - 检查点数量为奇数时最后一点画尾帽（long_tail_bg_switch + long_tail_switch）；
+//   - 头部圆钮为 OFF（含 X 覆盖层）。
 func (a *App) drawEditorSwitch(c *canvas, v *noteView, n *chart.MNote) {
 	cx, headY := v.sxNote(n), v.syTime(n.Time)
-	dur := n.GetLongTime()
-	tailY := v.syTime(n.Time + dur)
-	if tailY > headY {
-		tailY = headY
-	}
-	bodyH := headY - tailY
 	if v.selected[n.ID] {
 		c.drawSelectionOutline(cx-18-3, headY-18-3, cx+18+3, headY+18+3)
 	}
@@ -768,42 +781,108 @@ func (a *App) drawEditorSwitch(c *canvas, v *noteView, n *chart.MNote) {
 	// v3.27 6 代 swich_long_body_* 94×314（uv 92×312，内部黄/紫光条 74 宽）：画布宽按 92/72 放大到
 	// 可视光条与 36px 圆钮同宽；新素材为黑底不透明 RGB → 加法混合去掉黑底。
 	const bodyW float32 = headSz * 92.0 / 72.0
-	if bodyH > 1 {
+	cps := make([]chart.SwitchPoint, len(n.SwitchPath))
+	copy(cps, n.SwitchPath)
+	sort.SliceStable(cps, func(i, j int) bool { return cps[i].Time < cps[j].Time })
+	type swPt struct{ y float32 }
+	pts := []swPt{{y: headY}}
+	for _, cp := range cps {
+		y := v.syTime(cp.Time)
+		if y > headY {
+			y = headY
+		}
+		pts = append(pts, swPt{y: y})
+	}
+	if len(pts) == 1 {
+		if dur := n.GetLongTime(); dur > 0 {
+			y := v.syTime(n.Time + dur)
+			if y > headY {
+				y = headY
+			}
+			pts = append(pts, swPt{y: y})
+		}
+	}
+	drawSeg := func(i int) {
+		if i+1 >= len(pts) {
+			return
+		}
+		y0, y1 := pts[i].y, pts[i+1].y
+		if y0 < y1 {
+			y0, y1 = y1, y0
+		}
+		h := y0 - y1
+		if h < 1 {
+			return
+		}
+		on := i%2 == 0
 		body := "rf/swich_long_body_off"
+		if on {
+			body = "rf/swich_long_body_on"
+		}
 		if c.r.HasImage(body) {
 			c.r.SetAdditive(true)
-			c.r.DrawImage(body, rect(cx-bodyW/2, tailY, bodyW, bodyH))
+			c.r.DrawImage(body, rect(cx-bodyW/2, y1, bodyW, h))
 			c.r.SetAdditive(false)
-		} else {
-			c.roundBox(cx-bodyW/2, tailY, bodyW, bodyH, bodyW*0.35, rgba(158, 107, 245, 0.9))
+			return
+		}
+		col := rgba(158, 107, 245, 0.9)
+		if on {
+			col = rgba(255, 205, 70, 0.92)
+		}
+		c.roundBox(cx-bodyW/2, y1, bodyW, h, bodyW*0.35, col)
+	}
+	for i := 0; i+1 < len(pts); i++ {
+		drawSeg(i)
+	}
+	drawMarker := func(y float32, on bool) {
+		sz := headSz
+		rc := rect(cx-sz/2, y-sz/2, sz, sz)
+		base := "rf/swich_off_00"
+		if on {
+			base = "rf/swich_on"
+		}
+		if c.r.HasImage(base) {
+			c.r.DrawImage(base, rc)
+			if !on {
+				if c.r.HasImage("rf/swich_eff_off") {
+					c.r.SetAdditive(true)
+					c.r.DrawImageOpacity("rf/swich_eff_off", rc, 0.95)
+					c.r.SetAdditive(false)
+				}
+				if c.r.HasImage("rf/swich_off_01") {
+					c.r.DrawImage("rf/swich_off_01", rc)
+				}
+			}
+			return
+		}
+		col := rgba(158, 107, 245, 0.92)
+		if on {
+			col = rgba(255, 214, 77, 0.95)
+		}
+		c.circle(cx, y, sz*0.44, col)
+		c.circle(cx, y, sz*0.30, rgba(255, 255, 255, 0.25))
+	}
+	drawTail := func(y float32) {
+		sz := headSz
+		rc := rect(cx-sz/2, y-sz/2, sz, sz)
+		if c.r.HasImage("rf/long_tail_bg_switch") {
+			c.r.DrawImage("rf/long_tail_bg_switch", rc)
+		}
+		if c.r.HasImage("rf/long_tail_switch") {
+			c.r.DrawImage("rf/long_tail_switch", rc)
 		}
 	}
-	// 检查点：从尾到头按时间排布，route 0..3 用不同色点标识
-	cpCols := [4]render.Color{
-		rgba(255, 219, 87, 0.95),
-		rgba(115, 217, 255, 0.95),
-		rgba(255, 133, 184, 0.95),
-		rgba(158, 255, 140, 0.95),
+	m := len(pts) - 1
+	limit := m
+	if m%2 == 1 {
+		drawTail(pts[m].y)
+		limit = m - 1
 	}
-	for _, cp := range n.SwitchPath {
-		py := v.syTime(cp.Time)
-		col := cpCols[0]
-		if cp.Route >= 0 && cp.Route < 4 {
-			col = cpCols[cp.Route]
-		}
-		c.circle(cx, py, 6, col)
-		c.circle(cx, py, 2.5, rgba(255, 255, 255, 0.9))
+	for k := 0; k < limit; k++ {
+		drawMarker(pts[k+1].y, k%2 == 1)
 	}
-	head := "rf/swich_off_00"
-	if c.r.HasImage(head) {
-		c.r.DrawImage(head, rect(cx-headSz/2, headY-headSz/2, headSz, headSz))
-		if c.r.HasImage("rf/swich_eff_off") {
-			c.r.DrawImage("rf/swich_eff_off", rect(cx-headSz/2, headY-headSz/2, headSz, headSz))
-		}
-	} else {
-		c.circle(cx, headY, headSz*0.46, rgba(158, 107, 245, 0.92))
-		c.circle(cx, headY, headSz*0.32, rgba(255, 255, 255, 0.25))
-	}
+	// 头部（OFF 圆钮 + X 覆盖层 + 紫环）
+	drawMarker(headY, false)
 }
 
 func (a *App) drawNotes(c *canvas, v *noteView) {

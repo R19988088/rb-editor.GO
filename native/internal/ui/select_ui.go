@@ -188,6 +188,10 @@ func (a *App) drawSelectScreen(c *canvas) {
 	if u <= 0 {
 		return
 	}
+	if s.vsOpen {
+		a.drawSelectVS(c, box, u)
+		return
+	}
 	// v3.66：背景渐变铺满整窗（不再留左右/上下黑边），选曲内容按裁掉上下空位后的可视区等比居中。
 	c.linearGrad(0, 0, c.w, c.h, true,
 		render.Stop{Pos: 0, Color: render.Hex(0x103f6d)},
@@ -563,6 +567,9 @@ func (p *selectPaint) drawMainPanel() {
 
 // ── 排序条 ────────────────────────────────────────────────────────────────
 
+// drawSortBar 画原版底栏：左排序按钮（sort_base + sort_bt_title_*）、筛选按钮（当前条件）、
+// 右侧按当前排序键切换的 jump_bt_* 跳转按钮组（等级 15 / 曲名 10 / 艺术家 10 / 流派 7 /
+// 通关 5 / 评级 8 / 技能率 10）。
 func (p *selectPaint) drawSortBar() {
 	s := p.s
 	p.blitGeo("r6/music/sort_base", 0, 665, 768, 52, 1)
@@ -576,14 +583,12 @@ func (p *selectPaint) drawSortBar() {
 	p.textShadowBox("排序", 6, 675.5, 92, 12, 8.5, selWhite, 1)
 	p.textShadowBox(p.shrinkText(def.label, 15, 86, 700), 6, 685, 92, 20, 15, selWhite, 1)
 
-	// 筛选按钮 76×32 @ (127,676)：原版 shibori_bt_genre_XX_clean（未筛选 00 + 全部；
-	// 选中流派 0..5 时用对应 00..05 底图，再点已选中的流派取消筛选）。
+	// 筛选按钮（原版底栏 shibori 条件按钮，未筛选用 genre_00_clean 底 + 「全部」）
 	shiboriKey := "00"
-	filterLabel := "全部"
-	if s.filter >= 0 && s.filter < len(selectGenreLabels) {
+	if s.filterActive == selectFilterKindGenre && s.filter >= 0 && s.filter < len(selectGenreTexKeys) {
 		shiboriKey = selectGenreTexKeys[s.filter]
-		filterLabel = selectGenreLabels[s.filter]
 	}
+	filterLabel := s.filterSummary()
 	if s.hoverFilter || s.genreOpen {
 		p.roundRect(123, 673, 84, 38, 6, rgba(255, 255, 255, 0.14))
 	}
@@ -591,18 +596,20 @@ func (p *selectPaint) drawSortBar() {
 	p.textShadowBox("筛选", 127, 676.5, 76, 12, 8.5, selWhite, 1)
 	p.textShadowBox(p.shrinkText(filterLabel, 14.5, 68, 700), 127, 686, 76, 20, 14.5, selGold, 1)
 
-	// 15 个等级跳转键
-	curLv := 0
+	// 右侧 jump_bt_*：随排序键切换素材与数量
+	defJ := selectJumpDefs[s.sortMode%len(selectJumpDefs)]
+	curGroup := -1
 	if so := s.activeSong(); so != nil {
-		curLv = so.EffLevel()
+		curGroup = selectJumpGroup(s.sortMode, so)
 	}
-	for i := 0; i < 15; i++ {
-		r := selectLevelJumpRect(i)
-		p.blitGeo(fmt.Sprintf("r6/music/jump_bt_level_%02d", i), r.X, r.Y, r.W, r.H, 1)
-		if curLv == i+1 {
+	for i := 0; i < defJ.count; i++ {
+		r := selectJumpRect(s.sortMode, i)
+		asset := fmt.Sprintf("r6/music/%s_%02d", defJ.prefix, i)
+		p.blitGeo(asset, r.X, r.Y, r.W, r.H, 1)
+		if curGroup == i {
 			p.roundBorder(r.X, r.Y, r.W, r.H, 7, 2, rgba(255, 210, 63, 0.34), rgba(255, 226, 120, 0.95))
 		}
-		if s.hoverLevel == i {
+		if s.hoverJump == i {
 			p.roundRect(r.X, r.Y, r.W, r.H, 6, rgba(255, 255, 255, 0.25))
 		}
 	}
@@ -660,8 +667,11 @@ func (p *selectPaint) drawSortPopup() {
 	}
 }
 
-// drawGenrePopup 复刻原版流派筛选弹层 genre_select_base_clean：6 个流派按钮（3 列 2 行），
-// 不设「全部」按钮——再点当前选中的流派即取消筛选；其余流派略压暗。v3.66 加入上滑淡入/淡出过渡。
+// drawGenrePopup 复刻原版 shibori_select_base（730×584 @ (20,86)）多条件筛选弹层：
+//
+//	顶部 3 个：全ての楽曲 / 全ての譜面 / マイリスト；通关类型 5 个；评级 7 个；
+//	等级 16 个（3 行 6 列）；版本 6 个；流派 7 个（含 06 ひなビタ♪）。
+//	按 dl_m_shibori_select.json 实测坐标排布，点条件即应用并关闭；同一条件再点取消。
 func (p *selectPaint) drawGenrePopup() {
 	s := p.s
 	if s.genreAnim <= 0 {
@@ -672,31 +682,49 @@ func (p *selectPaint) drawGenrePopup() {
 	p.alpha = oldA * e
 	p.oy = oldOy + 10*(1-e)
 	defer func() { p.alpha, p.oy = oldA, oldOy }()
-	// 原版上下黑幕（弹层外压暗）
-	p.fillRect(0, 0, selectLogicalW, selectGenrePopupRect.Y-4, rgba(0, 0, 0, 0.42))
-	p.fillRect(0, selectGenrePopupRect.Y+selectGenrePopupRect.H, selectLogicalW, selectLogicalH-(selectGenrePopupRect.Y+selectGenrePopupRect.H), rgba(0, 0, 0, 0.42))
-	p.blitGeo("r6/music/genre_select_base_clean", selectGenrePopupRect.X, selectGenrePopupRect.Y, selectGenrePopupRect.W, selectGenrePopupRect.H, 1)
-	p.textShadowBox("请触摸你喜欢的流派。", 30, 547, 708, 34, 21, selWhite, 1)
-	for i, label := range selectGenreLabels {
-		r := selectGenreBtnRect(i)
-		selected := s.filter == i
-		alpha := float32(1)
-		if s.filter >= 0 && !selected {
-			alpha = 0.55
-		}
+	// 弹层外全屏压暗
+	p.fillRect(0, 0, selectLogicalW, selectLogicalH, rgba(0, 0, 0, 0.46))
+	p.blitGeo("r6/music/shibori_select_base", selectShiboriPopupRect.X, selectShiboriPopupRect.Y, selectShiboriPopupRect.W, selectShiboriPopupRect.H, 1)
+
+	drawOpt := func(kind, idx int, r selectRect, asset string, dw, dh float32, selected bool) {
 		if selected {
-			p.roundBorder(r.X-3, r.Y-3, r.W+6, r.H+6, 14, 2, rgba(255, 210, 63, 0.25), rgba(255, 226, 120, 0.95))
+			p.roundBorder(r.X-3, r.Y-3, r.W+6, r.H+6, 10, 2, rgba(255, 210, 63, 0.24), rgba(255, 230, 120, 0.96))
 		}
-		if i == s.hoverFilterOpt && !selected {
-			p.roundRect(r.X-2, r.Y-2, r.W+4, r.H+4, 12, rgba(255, 255, 255, 0.22))
+		if s.hoverFilterKind == kind && s.hoverFilterIdx == idx && !selected {
+			p.roundRect(r.X-2, r.Y-2, r.W+4, r.H+4, 8, rgba(255, 255, 255, 0.22))
 		}
-		p.blitRaw("r6/music/genre_select_bt_sdw", r.X+3, r.Y+5, r.W-2, r.H-2, 0.85*alpha)
-		p.blitRaw("r6/music/genre_select_bt_"+selectGenreTexKeys[i]+"_clean", r.X, r.Y, r.W, r.H, alpha)
-		sz := float32(17)
-		if p.textW(label, sz, 700) > r.W-18 {
-			sz = 14
-		}
-		p.textBox(label, r.X, r.Y, r.W, r.H, sz, rgba(255, 255, 255, alpha), 700, 1, 1)
+		x := r.X + (r.W-dw)/2
+		y := r.Y + (r.H-dh)/2
+		p.blitRaw("r6/music/"+asset, x, y, dw, dh, 1)
+	}
+
+	// 顶部：全ての楽曲 / 全ての譜面 / マイリスト
+	noFilter := s.filter < 0 && s.filterLevel < 0 && s.filterClear < 0 && s.filterRank < 0 && s.filterVer < 0 && !s.mylistOnly
+	drawOpt(selectFilterKindMusic, 0, selectShiboriMusicRect(0), "shibori_bt_music_00", 92, 32, noFilter)
+	drawOpt(selectFilterKindMusic, 1, selectShiboriMusicRect(1), "shibori_bt_music_01", 92, 32, s.filterLevel < 0 && s.filterClear < 0 && s.filterRank < 0 && !noFilter)
+	drawOpt(selectFilterKindMyList, 0, selectShiboriMusicRect(2), "shibori_bt_mylist", 92, 32, s.mylistOnly)
+
+	// 通关类型 clear 00..04
+	for i := 0; i < 5; i++ {
+		drawOpt(selectFilterKindClear, i, selectShiboriClearRect(i), fmt.Sprintf("shibori_bt_clear_%02d", i), 92, 32, s.filterClear == i)
+	}
+	// 评级 rank 00..06
+	for i := 0; i < 7; i++ {
+		drawOpt(selectFilterKindRank, i, selectShiboriRankRect(i), fmt.Sprintf("shibori_bt_rank_%02d", i), 92, 32, s.filterRank == i)
+	}
+	// 等级 level 00..15（1..16）
+	for i := 0; i < 16; i++ {
+		drawOpt(selectFilterKindLevel, i, selectShiboriLevelRect(i), fmt.Sprintf("shibori_bt_level_%02d", i), 92, 32, s.filterLevel == i)
+	}
+	// 版本 ver 00..05
+	for i := 0; i < 6; i++ {
+		drawOpt(selectFilterKindVer, i, selectShiboriVerRect(i), fmt.Sprintf("shibori_bt_ver_%02d", i), 92, 32, s.filterVer == i)
+	}
+	// 流派 genre 00..06（6 个一行 + 07 第 7 个在下一行）
+	for i := 0; i < len(selectGenreLabels); i++ {
+		r := selectShiboriGenreRect(i)
+		// 流派素材 76×32，居中放进 92×32 命中框
+		drawOpt(selectFilterKindGenre, i, r, fmt.Sprintf("shibori_bt_genre_%02d", i), 76, 32, s.filter == i)
 	}
 }
 

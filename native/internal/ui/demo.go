@@ -2078,6 +2078,10 @@ func (a *App) enterDemo() {
 	d := a.buildDemo()
 	d.savedNow = a.State.Now
 	d.speed = demoDefaultSpeed
+	if a.pendingDemoSpeed >= demoSpeedMin && a.pendingDemoSpeed <= demoSpeedMax {
+		d.speed = demoClampSpeed(a.pendingDemoSpeed)
+	}
+	a.pendingDemoSpeed = 0
 	// v3.61：每次进入演示随机两位玩家的悠久角色卡头像（框体下方 YOU/RIVAL 头像窗）。
 	// v3.66：从选曲页进入时沿用顶部左右信息卡正在展示的玩家/对手资料，保持前后一致。
 	if sel := a.selectUI; sel != nil && sel.profileFresh {
@@ -2711,8 +2715,9 @@ func (a *App) demoAdvanceHits() {
 		}
 		d.hitOk++
 		d.lastHitAnim = d.animT
-		if ev.bigbang && d.isReflesia() {
-			// v3.26：BigBang 命中 → 官方独有画面震动（振動エフェクト）；v3.28：经典皮肤不显示大按钮及其特效。
+		if ev.bigbang && d.isReflesia() && ev.side == demoLocalSide(d) {
+			// v3.26：BigBang 命中 → 官方独有振動エフェクト；v3.68 按官方 swing.rs 只在本地侧
+			// （1P）BigBang 命中时触发 HUD 水平晃动，2P 对手命中不晃自己的 HUD。
 			d.shakeT = d.animT
 		}
 		// 自动判定（P1）/ CPU 对手（P2）：先按本次判定充能 JR 槽，再结算 JustReflec 发射。
@@ -3440,11 +3445,10 @@ func (a *App) drawDemo(c *canvas) {
 		c.r.FillRect(rect(0, 0, c.w, c.h), render.Hex(0x000000))
 	}
 
-	// 1.5 v3.26：BigBang 命中震动（振動エフェクト）——只移动游戏场景（场地/侧轨/判定线/
-	// 命中特效/游戏内 HUD）；v3.33 用户验收：不晃动音符本体（音符头、长按/Switch 条、链线等
-	// 仍钉在判定点与飞行轨迹上），编辑器外框、顶栏、进度条与右侧面板同样保持固定，点击区不变。
-	sdx, sdy := a.demoBigBangShakeOffsetNow(c)
-	c.setOriginOffset(sdx, sdy)
+	// 1.5 v3.68：BigBang 命中「振動エフェクト」按悠久官方 swing.rs 改为仅 HUD 子元素水平晃动
+	// （普通/HARD 共用 BUILTIN_X，HARD 对向血条线单独 BUILTIN_BAR_X，32 帧 60fps）。
+	// 场地、侧轨、判定线、音符本体、街机框体与编辑器面板都保持固定，不再做整屏 x+y 正弦平移。
+	// 具体位移在 drawDemoOfficialHud 内施加。
 
 	// 2. 场地（.so：全场只有一块 Viewport）——单人：一块正向场；双人：红蓝共用同一块全屏场地，
 	//    2P 蓝方把整块场地按 (1−x, 1−y) 旋转 180° 叠画在同一 box 上（底只铺一次）。
@@ -3465,14 +3469,12 @@ func (a *App) drawDemo(c *canvas) {
 	// 2.4 判定线（.so 元素 5，a63a4–a64d8）：红 y=1 / 蓝 y=0，glowStrength 按拍脉冲。
 	a.drawDemoJudgmentLines(c, L)
 
-	// 3. 音符（不参与震屏：先复位偏移，画完再恢复，让后续命中特效/官方 HUD 继续随场景抖动）
+	// 3. 音符（不参与震屏：v3.68 起震屏只作用于 HUD 子元素，场景与音符始终固定）
 	a.drawDemoObjects(c, L)
-	c.setOriginOffset(sdx, sdy)
 	// 3.5 命中特效 / 官方游戏内 HUD（.so FUN_0016d668 CLEAR GAUGE）
 	a.drawDemoJRFx(c, L)
 	a.drawDemoFx(c, L)
 	a.drawDemoOfficialHud(c, L)
-	c.setOriginOffset(0, 0)
 
 	// 3.6 v3.53：悠久（6 代）开局 READY 字样（"ARE YOU / READY?" 金字 + 压暗，官方 ready.rs 110 帧动画）
 	// ——压在音符/特效/HUD 之上、街机框体之下（对齐官方 frame.rs：scene → ready → frame）。

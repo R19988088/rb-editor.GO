@@ -41,9 +41,9 @@ func TestSelectDifficultyVsGenreFilter(t *testing.T) {
 	if s.filter != -1 || len(s.order) != 3 {
 		t.Fatalf("再点同一流派应取消筛选: filter=%d order=%v", s.filter, s.order)
 	}
-	// 6 个流派按钮集中在弹层，不存在“筛选难度”的 Basic/Medium/Hard。
-	if len(selectGenreLabels) != 6 || selectGenreLabels[0] != "J-POP & 动漫" || selectGenreLabels[5] != "VOCALOID" {
-		t.Fatalf("流派标签应为原版 6 流派: %v", selectGenreLabels)
+	// 7 个流派按钮集中在 shibori 弹层，不存在“筛选难度”的 Basic/Medium/Hard。
+	if len(selectGenreLabels) != 7 || selectGenreLabels[0] != "J-POP & 动漫" || selectGenreLabels[5] != "VOCALOID" || selectGenreLabels[6] != "ひなビタ♪" {
+		t.Fatalf("流派标签应为原版 7 流派: %v", selectGenreLabels)
 	}
 	if len(selectSortModes) != 8 || selectSortModes[3].label != "流派顺" || selectSortModes[4].label != "通关类型顺" {
 		t.Fatalf("排序项应为原版 8 项: %+v", selectSortModes)

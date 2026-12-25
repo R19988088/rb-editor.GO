@@ -34,7 +34,12 @@ func (a *App) drawDemoRfHardHud6(c *canvas, h demoRfHud6, L demoLayout, rs demoR
 	}
 
 	// ── versus HP 条 ──
-	h.sprite(c, "rf/reflesia_life_gauge_line", hudX, 615, 1)
+	// v3.68：HARD 对向血条线是官方独立子元素，使用 BUILTIN_BAR_X 曲线（与 HUD 普通曲线差量叠加）。
+	hLine := h
+	if dx, dxBar := a.demoHudSwingNow(); dxBar != dx {
+		hLine.ox += float64(dxBar-dx) * h.s
+	}
+	hLine.sprite(c, "rf/reflesia_life_gauge_line", hudX, 615, 1)
 	fillLife := func(life demoRFLife, cx float64, rival bool, asset string) {
 		if !c.r.HasImage(asset) {
 			return

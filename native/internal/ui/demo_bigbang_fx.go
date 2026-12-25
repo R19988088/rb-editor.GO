@@ -1,67 +1,88 @@
 package ui
 
-import "math"
+import (
+	"math"
 
-// v3.26：RBFF v20 BigBang（大音符）命中独有视觉特效——画面震动（振動エフェクト）。
-//
-// 官方口径（REFLEC BEAT 悠久のリフレシア，BigBang Object）：
-//   - 「叩くと大きいショット音と共に画面が揺れるエフェクトが起きる」
-//   - 「叩くと爆発音とともに画面が揺れてめっちゃ見づらくなる」
-//   - 「ド派手なサウンドとビジュアルエフェクト」
-//   - 振动特效可在自定义设置里 ON/OFF（部分街机录制视频会主动关闭/后期去掉画面抖动）
-//
-// 二进制核对（v3.26）：旧 IPA ValangaReflesia / APK official_skin 只有 8 张 BigBang/Switch
-// 音符贴图，v1.2.0 libandroid_platform.so 的场景里 BigBang 命中与普通音符共用
-// hitExplosion(13) + backWallBurst(19)，没有专属 shader 分支；IPA 旧引擎 libvalanga 也没有
-// BigBang 命中 hook。v3.27 用户提供 6 代官方 note 素材包（6代note参考用.7z）后补齐了官方
-// 命中贴图：ef_jc_bigbang_{00..02}（大）/ ef_jc_bigbang_s_{00..02}（小）3 帧胶囊描边闪光、
-// ef_jc_bigbang_or 橙色径向爆闪（见 demo_rf.go drawDemoBigBangHitFx），与震屏叠加播放。
-//
-// 实现方式：命中瞬间起在 demoBigBangShakeLife 秒内给「游戏场景」叠加一个快速衰减的平移，
-// 范围包括场地、判定线、命中特效与游戏内 HUD；v3.33 起音符本体（drawDemoObjects）不参与抖动，
-// 编辑器外框、顶栏、进度条、暂停面板、右侧按钮面板也不移动（不改变布局、点击区域与任何逻辑坐标）。
-const (
-	demoBigBangShakeLife  = 0.56  // 震屏时长（秒；animT 为真实时间，不随演示倍速缩放）
-	demoBigBangShakeHzX   = 27.0  // 横向抖动频率（约每 2 帧反向一次，60fps 下呈密集抖动）
-	demoBigBangShakeHzY   = 33.0  // 纵向抖动频率（与横向不同频，避免规则圆周晃）
-	demoBigBangShakeScale = 0.022 // 峰值幅度 = min(窗口宽, 窗口高) × 0.022（800px 高约 18px）
-	demoBigBangShakeDecay = 1.6   // 包络指数：amp·(1−u)^1.6，起手最猛、后半快速收敛
+	"rbeditor/internal/chart"
 )
 
-// demoBigBangShakeOffset 返回 BigBang 命中后 age 秒时的画面平移（CSS 像素）。
-// age < 0 或 age ≥ 震动时长时返回 (0,0)；起点为 0，随后迅速到达峰值并衰减。
-func demoBigBangShakeOffset(age float64, amp float32) (dx, dy float32) {
-	if amp <= 0 || age < 0 || age >= demoBigBangShakeLife {
-		return 0, 0
-	}
-	u := age / demoBigBangShakeLife
-	env := math.Pow(1-u, demoBigBangShakeDecay)
-	dx = float32(float64(amp) * env * math.Sin(2*math.Pi*demoBigBangShakeHzX*age))
-	dy = float32(float64(amp) * 0.78 * env * math.Sin(2*math.Pi*demoBigBangShakeHzY*age))
-	return dx, dy
+// v3.68：RBFF v20 BigBang（大音符）命中「振動エフェクト」按悠久官方 animation/swing.rs 重做。
+//
+// 官方核对（RecollectBeat crates/rbrender/src/animation/swing.rs）：
+//   - 命中后并不是整个场景做正弦平移，而是 HUD 的 10 个子元素（分数/连击/血条/达成率等）
+//     沿水平方向播放一条 60fps、32 步的预烘焙曲线 BUILTIN_X；
+//   - HARD 布局的 reflesia_life_gauge_line 使用单独一条 BUILTIN_BAR_X（与 BUILTIN_X 仅
+//     中后段差 0.35~0.95px，末尾 381.75 vs 381.55）；
+//   - 只在本地玩家命中 BigBang 时触发；tick<0 或 tick>=32 回到 rest=384（即偏移 0）。
+//
+// 因此本文件不再提供整屏/场地平移，只提供 HUD 水平位移曲线；场地、判定线、音符与街机框体
+// 保持固定，HUD 整体随曲线左右晃动（最远 −40px @ tick4，最大 +36px @ tick11，约 0.53 秒）。
+const demoHudSwingFrames = 32
+
+// BUILTIN_X：36 个采样，有效切片从 index 4 开始（tick 0..31）。
+var demoHudSwingX = [36]float32{
+	384, 384, 384, 384, 384,
+	373.65, 363.35, 353.05, 344.0, 354.85,
+	365.7, 376.55, 387.4, 398.25, 409.1,
+	420.0, 411.65, 402.95, 394.2, 385.45,
+	376.7, 368.0, 372.5, 377.6, 382.7,
+	387.8, 392.9, 398.0, 393.45, 388.85,
+	384.2, 379.6, 375.0, 376.7, 379.1,
+	381.55,
 }
 
-// demoBigBangShakeAmp 是当前窗口尺寸下的震屏峰值幅度（CSS 像素）。
-func demoBigBangShakeAmp(c *canvas) float32 {
-	if c == nil {
-		return 0
-	}
-	m := c.w
-	if c.h < m {
-		m = c.h
-	}
-	if m <= 0 {
-		return 0
-	}
-	return m * demoBigBangShakeScale
+// BUILTIN_BAR_X：HARD 对向血条 reflesia_life_gauge_line 专用 36 帧曲线。
+var demoHudSwingBarX = [36]float32{
+	384, 384, 384, 384, 384,
+	374.0, 364.0, 354.0, 344.0, 354.85,
+	365.7, 376.55, 387.4, 398.25, 409.1,
+	420.0, 411.3, 402.65, 394.0, 385.3,
+	376.65, 368.0, 373.0, 378.0, 383.0,
+	388.0, 393.0, 398.0, 393.35, 388.75,
+	384.2, 379.6, 375.0, 377.25, 379.5,
+	381.75,
 }
 
-// demoBigBangShakeOffsetNow 返回当前演示状态在 animT 时刻的震屏偏移。
-// 暂停 / 完成 / 未触发时恒为 (0,0)，保证暂停遮罩和结算卡片稳定。
-func (a *App) demoBigBangShakeOffsetNow(c *canvas) (float32, float32) {
-	d := a.demo
+// demoHudSwingOffset 返回 BigBang 命中后第 tick 帧的 HUD 水平偏移（逻辑像素，0 为静止）。
+// bar=true 时使用 HARD 血条专用曲线；tick<0 或 >=32 返回 0。
+func demoHudSwingOffset(tick int, bar bool) float32 {
+	if tick < 0 || tick >= demoHudSwingFrames {
+		return 0
+	}
+	xs := &demoHudSwingX
+	if bar {
+		xs = &demoHudSwingBarX
+	}
+	return xs[4+tick] - 384.0
+}
+
+// demoHudSwingTick 根据演示状态计算当前 BigBang 晃动帧号（60fps，真实 animT 计时，不随倍速缩放）。
+// 未触发 / 暂停 / 结束 / 超出 32 帧时返回 -1（静止）。
+func demoHudSwingTick(d *demoState) int {
 	if d == nil || d.phase != demoPlaying || d.shakeT < 0 {
-		return 0, 0
+		return -1
 	}
-	return demoBigBangShakeOffset(d.animT-d.shakeT, demoBigBangShakeAmp(c))
+	age := d.animT - d.shakeT
+	if age < 0 {
+		return -1
+	}
+	tick := int(math.Floor(age*60.0 + 1e-9))
+	if tick < 0 || tick >= demoHudSwingFrames {
+		return -1
+	}
+	return tick
+}
+
+// demoHudSwingNow 返回当前帧 HUD 普通元素与 HARD 血条各自的水平偏移（逻辑像素）。
+func (a *App) demoHudSwingNow() (dx, dxBar float32) {
+	tick := demoHudSwingTick(a.demo)
+	return demoHudSwingOffset(tick, false), demoHudSwingOffset(tick, true)
+}
+
+// demoLocalSide 返回本地玩家侧（单人默认红侧；谱面只有蓝侧时取蓝侧）。
+func demoLocalSide(d *demoState) chart.Side {
+	if d != nil && !d.hasRed && d.hasBlue {
+		return chart.SideBlue
+	}
+	return chart.SideRed
 }

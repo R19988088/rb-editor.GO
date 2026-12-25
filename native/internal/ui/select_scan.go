@@ -34,22 +34,29 @@ type selectSong struct {
 	CoverTex string  // 懒加载后的渲染器贴图名
 	PlyPaths [4]string
 
-	// v3.67：流派 0..5（对齐原版 GenreNames，未知按原版归 0）；战绩字段供原版 8 种排序占位。
+	// v3.67：流派 0..6（对齐原版 7 个 GenreNames，未知按原版归 0）；战绩字段供原版 8 种排序与 shibori 筛选占位。
 	Genre      int
 	Clear      int
 	Rank       int
 	SkillPoint int
 	SkillRate  int
+	Version    int // 0 视为当前 6 代（リフレシア=5）
+	Favorite   bool
 
 	curDiff int // 当前选中难度 0..3
 }
 
 // selectGenreFromMeta 在 .rb / .rbproj info 没有流派字段时，按曲名/艺术家做保守归类：
-// 仅识别明显的东方改编 / VOCALOID 关键词，其余按原版未知兜底归 0（J-POP & 动漫）。
+// 识别明显的东方改编 / VOCALOID / ひなビタ♪ 关键词，其余按原版未知兜底归 0（J-POP & 动漫）。
 func selectGenreFromMeta(title, artist string) int {
 	t := strings.ToLower(strings.TrimSpace(title + " " + artist))
 	if t == "" {
 		return 0
+	}
+	for _, kw := range []string{"ひなビタ", "hinabita", "日向美", "びっと", "bitter sweet"} {
+		if strings.Contains(t, kw) {
+			return 6 // ひなビタ♪
+		}
 	}
 	for _, kw := range []string{
 		"東方", "东方", "touhou", "幻想郷", "幻想乡", "博麗", "博丽", "霊夢", "灵梦", "魔理沙",
@@ -84,6 +91,14 @@ func (s *selectSong) EffLevel() int {
 		}
 	}
 	return best
+}
+
+// EffVer 返回谱面所属版本索引（0..5，默认当前 6 代 リフレシア=5）。
+func (s *selectSong) EffVer() int {
+	if s.Version < 0 || s.Version > 5 || s.Version == 0 {
+		return 5
+	}
+	return s.Version
 }
 
 // LevelText 返回某难度等级文字（"12" / "?" / ""）。

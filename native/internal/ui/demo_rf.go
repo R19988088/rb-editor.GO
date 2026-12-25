@@ -210,151 +210,231 @@ func (a *App) drawDemoBigBangFallback(c *canvas, L demoLayout, o *demoObj, sx, s
 	})
 }
 
-func (a *App) drawDemoSwitchHead(c *canvas, L demoLayout, o *demoObj, sx, sy, alpha float32, on bool) bool {
+// v3.68：Switch 圆钮按悠久官方 switch.rs 的 marker 绘制：
+//   - ON：swich_on 底图；OFF：swich_off_00 底图 + swich_off_01 X 覆盖层；
+//   - tick >= 0（命中点亮后）：叠加 10 步脉冲高亮 swich_eff_on/off，以及 40 步旋转的 swich_eff 高光；
+//   - tick < 0（飞行中/边界静态标记）：只画底图与 OFF 的 X 覆盖层，不做脉冲。
+func (a *App) drawDemoSwitchMarker(c *canvas, L demoLayout, o *demoObj, sx, sy, alpha float32, on bool, tick int) bool {
 	if c == nil || c.r == nil || o == nil {
 		return false
 	}
 	v := L.view(o.side)
 	sz := v.rfUnit() * float32(demoSwitchHeadUX)
 	asset := demoSwitchHeadAsset(on)
+	deg := demoRotateDeg(v)
+	if !c.r.HasImage(asset) {
+		col := rgba(209, 173, 71, 0.9*alpha)
+		if on {
+			col = rgba(255, 214, 77, 0.95*alpha)
+		}
+		c.circle(sx, sy, sz*0.46, col)
+		c.circle(sx, sy, sz*0.34, rgba(255, 255, 255, 0.28*alpha))
+		return false
+	}
+	rc := rect(-sz/2, -sz/2, sz, sz)
 	// 外圈柔光（加法）
-	r, g, b := float32(255), float32(204), float32(64)
+	r, g, b := float32(178), float32(108), float32(255)
 	if on {
 		r, g, b = 255, 235, 115
 	}
-	if c.r.HasImage(asset) {
-		c.r.SetAdditive(true)
-		c.r.FillEllipseRadialGradient(sx, sy, sz*1.15, sz*1.15, sx, sy, sz*1.15,
-			render.Stop{Pos: 0, Color: rgba(r, g, b, 0.36*alpha)},
-			render.Stop{Pos: 0.6, Color: rgba(r, g, b, 0.12*alpha)},
-			render.Stop{Pos: 1, Color: rgba(r, g, b, 0)})
-		c.r.SetAdditive(false)
-		c.pushRotate(sx, sy, demoRotateDeg(v))
-		rc := rect(-sz/2, -sz/2, sz, sz)
-		if alpha < 1 {
-			c.r.DrawImageOpacity(asset, rc, alpha)
-		} else {
-			c.r.DrawImage(asset, rc)
-		}
-		c.resetTransform()
-		// v3.30：官方高亮环 swich_eff_on（ON 黄环）/ swich_eff_off（OFF 紫环）叠在圆钮之上。
-		eff := "rf/swich_eff_off"
+	c.r.SetAdditive(true)
+	c.r.FillEllipseRadialGradient(sx, sy, sz*1.15, sz*1.15, sx, sy, sz*1.15,
+		render.Stop{Pos: 0, Color: rgba(r, g, b, 0.30*alpha)},
+		render.Stop{Pos: 0.6, Color: rgba(r, g, b, 0.10*alpha)},
+		render.Stop{Pos: 1, Color: rgba(r, g, b, 0)})
+	c.r.SetAdditive(false)
+	c.pushRotate(sx, sy, deg)
+	if alpha < 1 {
+		c.r.DrawImageOpacity(asset, rc, alpha)
+	} else {
+		c.r.DrawImage(asset, rc)
+	}
+	c.resetTransform()
+	if tick >= 0 {
+		pulse, rot := demoSwitchHeadPulse(tick)
+		hl := "rf/swich_eff_off"
 		if on {
-			eff = "rf/swich_eff_on"
+			hl = "rf/swich_eff_on"
 		}
-		if c.r.HasImage(eff) {
+		if c.r.HasImage(hl) && pulse > 0 {
 			c.r.SetAdditive(true)
-			c.pushRotate(sx, sy, demoRotateDeg(v))
-			c.r.DrawImageOpacity(eff, rc, 0.90*alpha)
+			c.pushRotate(sx, sy, deg)
+			c.r.DrawImageOpacity(hl, rc, alpha*pulse)
 			c.resetTransform()
 			c.r.SetAdditive(false)
 		}
-		return true
+		if c.r.HasImage("rf/swich_eff") {
+			// 官方 angle = body_angle - rotation（40 帧一圈）
+			c.r.SetAdditive(true)
+			c.pushRotate(sx, sy, deg-rot*180/math.Pi)
+			c.r.DrawImageOpacity("rf/swich_eff", rc, alpha)
+			c.resetTransform()
+			c.r.SetAdditive(false)
+		}
 	}
-	// 兜底：黄色圆钮
-	col := rgba(209, 173, 71, 0.9*alpha)
-	if on {
-		col = rgba(255, 214, 77, 0.95*alpha)
+	if !on && c.r.HasImage("rf/swich_off_01") {
+		// OFF 的 X 覆盖层（飞行中、边界标记与按住前的 OFF 头都带）
+		c.pushRotate(sx, sy, deg)
+		c.r.DrawImageOpacity("rf/swich_off_01", rc, alpha)
+		c.resetTransform()
 	}
-	c.circle(sx, sy, sz*0.46, col)
-	c.circle(sx, sy, sz*0.34, rgba(255, 255, 255, 0.28*alpha))
-	return false
+	return true
 }
 
-// drawDemoSwitchBody 画 Switch 的黄色竖条主体：头在判定线之前时从头拖到尾（on=false），
-// 命中后保持阶段固定在判定线与尾之间（on=true），到尾后消失。
+// demoSwitchHeadPulse 对应官方 switch_head_pulse(tick)：10 步脉冲 alpha 与 40 步旋转角（弧度）。
+func demoSwitchHeadPulse(tick int) (alpha, rotRad float32) {
+	if tick < 0 {
+		return 0, 0
+	}
+	phase := tick
+	dist := phase%10 - 5
+	if dist < 0 {
+		dist = -dist
+	}
+	alpha = float32(int(256.0*(0.1+0.06*float64(dist)))) / 255.0
+	rotRad = float32(phase%40) * math.Pi / 40.0
+	return alpha, rotRad
+}
+
+func (a *App) drawDemoSwitchHead(c *canvas, L demoLayout, o *demoObj, sx, sy, alpha float32, on bool) bool {
+	return a.drawDemoSwitchMarker(c, L, o, sx, sy, alpha, on, -1)
+}
+
+// demoSwitchSegPoint 是 Switch 链上某一点在当前帧的屏幕位置。
+type demoSwitchSegPoint struct {
+	x, y   float32
+	gy     float64
+	passed bool
+}
+
+// demoSwitchCheckpointPoint 按悠久 scene_render.rs / switch_geometry 的等价口径计算检查点位置：
+// 检查点 k 的判定时刻为 Tk，当前帧 t 时它的轨迹进度等于头部在 t-(Tk-hitT) 时的进度；
+// 一旦 Tk 已到达判定线就钉在判定线 (hx,1)，之后随头部一起被吞掉（passed）。
+func demoSwitchCheckpointPoint(v demoCourtView, o *demoObj, t, tk float64) demoSwitchSegPoint {
+	if t >= o.hitT && tk <= t {
+		sx, sy := v.pt(o.hx, 1.0)
+		return demoSwitchSegPoint{x: sx, y: sy, gy: 1.0, passed: true}
+	}
+	gx, gy := o.head.posAt(t - (tk - o.hitT))
+	sx, sy := v.pt(gx, gy)
+	return demoSwitchSegPoint{x: sx, y: sy, gy: gy}
+}
+
+// drawDemoSwitchSeg 画一段从 p0（靠判定线/头部）到 p1（靠尾）的光带。
+// 悠久官方 switch.rs 以 312px 为机身基准长度按段拉长；画布宽 92px（含两侧黑底留白，加法发光）。
+func (a *App) drawDemoSwitchSeg(c *canvas, bw float32, asset string, on bool, p0, p1 demoSwitchSegPoint) {
+	if c == nil || c.r == nil {
+		return
+	}
+	dx, dy := p1.x-p0.x, p1.y-p0.y
+	length := float32(math.Hypot(float64(dx), float64(dy)))
+	if length < 1.5 {
+		return
+	}
+	mx, my := (p0.x+p1.x)/2, (p0.y+p1.y)/2
+	// 贴图竖直朝上为 0°；若该段在屏幕上不是纯竖直（折返/2P 翻转）则按段方向旋转对齐。
+	ang := float32(math.Atan2(float64(dx), float64(-dy)) * 180 / math.Pi)
+	if !c.r.HasImage(asset) {
+		col := rgba(168, 96, 240, 0.92)
+		if on {
+			col = rgba(255, 205, 70, 0.92)
+		}
+		c.pushRotate(mx, my, ang)
+		c.roundBox(-bw/2, -length/2, bw, length, bw*0.2, col)
+		c.resetTransform()
+		return
+	}
+	c.r.SetAdditive(true)
+	c.pushRotate(mx, my, ang)
+	c.r.DrawImage(asset, rect(-bw/2, -length/2, bw, length))
+	c.resetTransform()
+	c.r.SetAdditive(false)
+}
+
+// drawDemoSwitchTail 画悠久官方尾帽（奇数边界时最后一段的 ON 半圆）：long_tail_bg_switch + long_tail_switch。
+func (a *App) drawDemoSwitchTail(c *canvas, L demoLayout, o *demoObj, sx, sy float32) {
+	if c == nil || c.r == nil || o == nil {
+		return
+	}
+	v := L.view(o.side)
+	sz := v.rfUnit() * float32(demoSwitchHeadUX)
+	deg := demoRotateDeg(v)
+	rc := rect(-sz/2, -sz/2, sz, sz)
+	if c.r.HasImage("rf/long_tail_bg_switch") {
+		c.pushRotate(sx, sy, deg)
+		c.r.DrawImage("rf/long_tail_bg_switch", rc)
+		c.resetTransform()
+	}
+	if c.r.HasImage("rf/long_tail_switch") {
+		c.pushRotate(sx, sy, deg)
+		c.r.DrawImage("rf/long_tail_switch", rc)
+		c.resetTransform()
+	}
+}
+
+// drawDemoSwitchBody 画 Switch 的多段黄/紫交替机身与检查点标记（v3.68 按官方 switch.rs 重做）：
+//   - 段 i 从头部/判定线近端向外数：偶数 = ON 黄（swich_long_body_on），奇数 = OFF 紫（swich_long_body_off）；
+//   - 中间边界：偶数索引 = OFF（off_00 + X 覆盖层 + eff_off），奇数 = ON；
+//   - 检查点数量 m 为奇数时，最后一个点是尾帽（long_tail_bg_switch/long_tail_switch）；偶数时全部是边界标记；
+//   - 各段端点由 SwitchPath 每个检查点的时间按轨迹反推（demoSwitchCheckpointPoint），不是固定中点。
 func (a *App) drawDemoSwitchBody(c *canvas, L demoLayout, o *demoObj, t float64) {
 	if c == nil || c.r == nil || o == nil || t < o.head.start || t > o.endT {
 		return
 	}
 	v := L.view(o.side)
-	headX, headY := o.head.posAt(t)
+	// 头部（命中前沿轨迹飞行，命中后钉在判定线）
+	var head demoSwitchSegPoint
 	if t >= o.hitT {
-		headX, headY = o.hx, 1.0
+		head.x, head.y = v.pt(o.hx, 1.0)
+		head.gy = 1.0
+	} else {
+		gx, gy := o.head.posAt(t)
+		head.x, head.y = v.pt(gx, gy)
+		head.gy = gy
 	}
-	dur := o.endT - o.hitT
-	tailX, tailY := o.head.posAt(t - dur)
-	_ = tailX
-	hx, hy := v.pt(headX, headY)
-	tx, ty := v.pt(headX, tailY)
-	_ = tx
-	if hy < ty {
-		hy, ty = ty, hy
+	pts := make([]demoSwitchSegPoint, 0, len(o.nodes))
+	pts = append(pts, head)
+	for k := 1; k < len(o.nodes); k++ {
+		pts = append(pts, demoSwitchCheckpointPoint(v, o, t, o.nodes[k].t))
 	}
-	bodyH := hy - ty
-	if bodyH < 2 {
+	if len(pts) < 2 {
 		return
 	}
-	// 6 代官方 uvrect 184/2=92：画布 94×314（含 1px 外边 + 两侧黑底留白），内部黄/紫光条 74 宽。
 	bw := v.rfUnit() * float32(demoSwitchBodyFrameUX)
-	cx, cy := hx, (hy+ty)/2
-	sz := v.rfUnit() * float32(demoSwitchHeadUX)
-	deg := demoRotateDeg(v)
-	asset := demoSwitchBodyAsset(false)
-	onAsset := demoSwitchBodyAsset(true)
-	// 命中后（悠久长按，官方截图 5）：尾端是金色 ON 圆钮；上半段紫带（OFF）到中段开关钮，
-	// 中段开关钮（紫底 X swich_off_01 + swich_eff_off 金环），下半段黄带（ON）到判定点 ON 圆钮。
-	// 命中前：整段紫带 OFF，头部为 OFF 圆钮，尾端挂 ON 圆钮。
-	if t < o.hitT {
-		c.r.SetAdditive(true)
-		if c.r.HasImage(asset) {
-			c.pushRotate(cx, cy, deg)
-			c.r.DrawImage(asset, rect(-bw/2, -bodyH/2, bw, bodyH))
-			c.resetTransform()
+	for i := 0; i+1 < len(pts); i++ {
+		on := i%2 == 0
+		a.drawDemoSwitchSeg(c, bw, demoSwitchBodyAsset(on), on, pts[i], pts[i+1])
+	}
+	m := len(pts) - 1
+	limit := m
+	if m%2 == 1 {
+		// 最后一点是尾帽（对应当前还没被完全吞掉的结束点）
+		if !pts[m].passed {
+			a.drawDemoSwitchTail(c, L, o, pts[m].x, pts[m].y)
 		}
-		c.r.SetAdditive(false)
-		// 尾端 ON 圆钮（截图 5 顶部金 ON）
-		a.drawDemoSwitchHead(c, L, o, hx, ty, 1, true)
-		return
+		limit = m - 1
 	}
-	// 命中保持：两段异色光带 + 中段开关钮 + 尾端 ON 圆钮
-	midY := (hy + ty) / 2
-	upH := midY - ty // 上半段：紫 OFF
-	dnH := hy - midY // 下半段：黄 ON
-	c.r.SetAdditive(true)
-	if c.r.HasImage(asset) && upH > 1 {
-		c.pushRotate(cx, ty+upH/2, deg)
-		c.r.DrawImage(asset, rect(-bw/2, -upH/2, bw, upH))
-		c.resetTransform()
-	}
-	if c.r.HasImage(onAsset) && dnH > 1 {
-		c.pushRotate(cx, midY+dnH/2, deg)
-		c.r.DrawImage(onAsset, rect(-bw/2, -dnH/2, bw, dnH))
-		c.resetTransform()
-	}
-	c.r.SetAdditive(false)
-	// 尾端 ON 圆钮
-	a.drawDemoSwitchHead(c, L, o, hx, ty, 1, true)
-	// 中段 Switch 开关钮（OFF/X 圆钮 + 紫色高亮环）
-	midBtn := "rf/swich_off_01"
-	if c.r.HasImage(midBtn) {
-		c.pushRotate(cx, midY, deg)
-		c.r.DrawImage(midBtn, rect(-sz/2, -sz/2, sz, sz))
-		if c.r.HasImage("rf/swich_eff_off") {
-			c.r.SetAdditive(true)
-			c.r.DrawImageOpacity("rf/swich_eff_off", rect(-sz/2, -sz/2, sz, sz), 0.90)
-			c.r.SetAdditive(false)
+	for k := 0; k < limit; k++ {
+		p := pts[k+1]
+		if p.passed {
+			continue
 		}
-		c.resetTransform()
+		a.drawDemoSwitchMarker(c, L, o, p.x, p.y, 1, k%2 == 1, -1)
 	}
 }
 
-// drawDemoSwitchHold 画命中后贴在判定线上的 ON 圆钮（带脉冲）。
+// drawDemoSwitchHold 画命中后贴在判定线上的 ON 圆钮：按官方 light_age 帧号驱动
+// 10 步脉冲高亮（swich_eff_on）与 40 步旋转高光（swich_eff），外加官方按住特效。
 func (a *App) drawDemoSwitchHold(c *canvas, L demoLayout, o *demoObj, t float64) {
 	if c == nil || o == nil {
 		return
 	}
 	v := L.view(o.side)
 	sx, sy := v.pt(o.hx, 1.0)
-	sz := v.rfUnit() * float32(demoSwitchHeadUX)
-	pulse := float32(1 + 0.06*math.Sin(t*0.02))
 	a.drawDemoRFSwitchHoldFx(c, L, o, t)
-	a.drawDemoSwitchHead(c, L, o, sx, sy, 1, true)
-	// 命中脉冲环
-	ringR := sz * 0.56 * pulse
-	c.r.SetAdditive(true)
-	c.r.FillEllipseRadialGradient(sx, sy, ringR*1.4, ringR*1.4, sx, sy, ringR*1.4,
-		render.Stop{Pos: 0, Color: rgba(255, 235, 128, 0.16)},
-		render.Stop{Pos: 1, Color: rgba(255, 230, 102, 0)})
-	c.r.SetAdditive(false)
+	tick := int(math.Floor((t - o.hitT) * 60.0 / 1000.0))
+	if tick < 0 {
+		tick = 0
+	}
+	a.drawDemoSwitchMarker(c, L, o, sx, sy, 1, true, tick)
 }

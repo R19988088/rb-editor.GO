@@ -87,20 +87,59 @@ var (
 
 	selectPositionRect = selectRect{7, 761, 754, 26}
 
-	// 原版排序弹层 sort_select_base @(100,665,122,412)：8 行 sort_bt_title_*_clean，步进 50。
-	selectSortPopupRect = selectRect{100, 665, 122, 412}
-	// 原版筛选（流派）弹层 genre_select_base_clean @(20,540,728,280)：3 列 2 行，步进 (226,96)。
-	selectGenrePopupRect = selectRect{20, 540, 728, 280}
+	// 原版排序弹层 sort_select_base 124×414（本地 base (3,0)，8 行 sort_bt_title_*_clean 步进 50）：
+	// 从底栏排序按钮上方展开，底边正好贴住 sort_base 顶边 y=665。
+	selectSortPopupRect = selectRect{3, 251, 124, 414}
+	// 原版筛选弹层 shibori_select_base 730×584（dl_m_shibori_select.json 实测 @ (20,86)）。
+	selectGenrePopupRect   = selectRect{20, 86, 730, 584}
+	selectShiboriPopupRect = selectGenrePopupRect
 )
 
+// v3.68：排序弹层 8 行（每行 50 步进，与 dl_m_sort_select_base.json 本地 (15,7+50i) 对应）。
 func selectSortRowRect(i int) selectRect {
-	return selectRect{115, 672 + 50*float32(i), 100, 48}
+	return selectRect{18, 258 + 50*float32(i), 100, 48}
 }
 
-func selectGenreBtnRect(i int) selectRect {
-	col, row := i%3, i/3
-	return selectRect{66 + 226*float32(col), 619 + 96*float32(row), 184, 60}
+// v3.68：原版 shibori_select 弹层各条件按钮坐标（来自 dl_m_shibori_select.json 实测）：
+//   - 曲目/谱面/我的收藏：y=131，3 个 92×32 @ x=60/170/281；
+//   - 通关类型（clear 00..04）：y=181，x=61+110i；
+//   - 评级（rank 00..06）：y=261，x=60+94i；
+//   - 等级（level 00..15）：3 行 6 列，y=311+50*row，x=60+110*col；
+//   - 版本（ver 00..05）：y=461，x=60+110i；
+//   - 流派（genre 00..06）：前 6 个 y=511 一行 6 列，第 7 个（ひなビタ♪）y=591 x=60。
+func selectShiboriMusicRect(i int) selectRect {
+	x := float32(60)
+	switch i {
+	case 1:
+		x = 170
+	case 2:
+		x = 281
+	}
+	return selectRect{x, 131, 92, 32}
 }
+
+func selectShiboriClearRect(i int) selectRect {
+	return selectRect{61 + 110*float32(i), 181, 92, 32}
+}
+
+func selectShiboriRankRect(i int) selectRect {
+	return selectRect{60 + 94*float32(i), 261, 92, 32}
+}
+
+func selectShiboriLevelRect(i int) selectRect {
+	return selectRect{60 + 110*float32(i%6), 311 + 50*float32(i/6), 92, 32}
+}
+
+func selectShiboriVerRect(i int) selectRect {
+	return selectRect{60 + 110*float32(i), 461, 92, 32}
+}
+
+func selectShiboriGenreRect(i int) selectRect {
+	return selectRect{60 + 110*float32(i%6), 511 + 80*float32(i/6), 92, 32}
+}
+
+// selectGenreBtnRect 保留旧名（v3.68 起指向 shibori 弹层里的流派按钮，7 个流派 00..06）。
+func selectGenreBtnRect(i int) selectRect { return selectShiboriGenreRect(i) }
 
 func selectBadgeRect(i int) selectRect {
 	return selectRect{274 + 54*float32(i), 581, 52, 56}
@@ -142,10 +181,56 @@ var selectSortModes = []selectSortDef{
 	{"sort_bt_title_skillrate_clean", "技能率顺"},
 }
 
-// 筛选（流派）6 个按钮，对齐原版 genreZhBig / genre_select_bt_00..05_clean；
-// 未知流派按原版 GenreIndex 归 0（J-POP & 动漫）。再点已选中的流派 = 取消筛选（全部）。
-var selectGenreLabels = [6]string{"J-POP & 动漫", "游戏", "综艺", "原创", "东方改编", "VOCALOID"}
-var selectGenreTexKeys = [6]string{"00", "01", "02", "03", "04", "05"}
+// 筛选（流派）7 个按钮，对齐原版 shibori_bt_genre_00..06 / genre_select_bt_00..06_clean：
+// 06 = ひなビタ♪。未知流派按原版 GenreIndex 归 0（J-POP & 动漫）。再点已选中的流派 = 取消筛选。
+var selectGenreLabels = [7]string{"J-POP & 动漫", "游戏", "综艺", "原创", "东方改编", "VOCALOID", "ひなビタ♪"}
+var selectGenreTexKeys = [7]string{"00", "01", "02", "03", "04", "05", "06"}
+
+// v3.68：原版 shibori_select 筛选条件种类。
+const (
+	selectFilterKindNone = iota
+	selectFilterKindGenre
+	selectFilterKindLevel
+	selectFilterKindClear
+	selectFilterKindRank
+	selectFilterKindVer
+	selectFilterKindMusic
+	selectFilterKindMyList
+)
+
+// v3.68：底栏排序键对应右侧跳转按钮组（原版 jump_bt_* 素材）。
+type selectJumpDef struct {
+	prefix string
+	count  int
+	w, h   float32
+	step   float32
+}
+
+var selectJumpDefs = [8]selectJumpDef{
+	{"jump_bt_level", 15, 30, 30, 35},
+	{"jump_bt_name", 10, 50, 32, 54},
+	{"jump_bt_name", 10, 50, 32, 54},
+	{"jump_bt_genre", 7, 74, 32, 77},
+	{"jump_bt_clear", 5, 104, 32, 108},
+	{"jump_bt_rank", 8, 64, 32, 67.4},
+	{"jump_bt_skillrate", 10, 50, 32, 54},
+	{"jump_bt_skillrate", 10, 50, 32, 54},
+}
+
+func selectJumpRect(sortMode, i int) selectRect {
+	if sortMode < 0 || sortMode >= len(selectJumpDefs) {
+		sortMode = 0
+	}
+	d := selectJumpDefs[sortMode]
+	if sortMode == 0 {
+		return selectLevelJumpRect(i)
+	}
+	y := float32(676)
+	if d.h < 32 {
+		return selectRect{selectJumpX0 + d.step*float32(i), selectJumpY, d.w, d.h}
+	}
+	return selectRect{selectJumpX0 + d.step*float32(i), y, d.w, d.h}
+}
 
 // 列表显示快照（空/非空提示）。
 var selectDiffLongNames = [4]string{"BASIC", "MEDIUM", "HARD", "SPECIAL"}
@@ -179,14 +264,30 @@ type selectState struct {
 	order []int
 	sel   int
 
-	sortMode int
-	filter   int // -1 全部，0..5 按流派筛选（对应 selectGenreLabels 下标）
+	sortMode     int
+	filter       int // 流派筛选：-1 全部，0..6 对应 selectGenreLabels（7 项）
+	filterLevel  int // v3.68：等级筛选 -1 全部，0..15 对应等级 1..16
+	filterClear  int // 通关类型筛选 -1 全部，0..4
+	filterRank   int // 评级筛选 -1 全部，0..6
+	filterVer    int // 版本筛选 -1 全部，0..5
+	filterActive int // 底栏筛选按钮当前展示的条件种类（selectFilterKind*）
+	mylistOnly   bool
+	favorites    map[string]bool
 
 	scrollX, scrollFrom, scrollTo, scrollT float32
 
 	coverOpen bool
 	coverAnim float32
 	starting  bool // 「开始游戏」后等待音频解码应用完成，期间保持选曲画面并屏蔽输入
+
+	// v3.68：悠久 GMVS 准备画面（点「游玩此乐曲」后进入，按「プレーを始める」才真正载入演奏）。
+	vsOpen       bool
+	vsAnim       float32 // 入场动画 0→1
+	vsT          float32 // 秒，驱动开始按钮 gmvs_eff_bt_00..59 脉冲
+	vsHover      int     // 悬停控件：-1 无，0 开始，1 收藏开关，2 减速，3 加速，4..6 颜色
+	vsJustCol    bool    // JUST COLLECTION 开关
+	vsSpeedTenth float32 // ハイスピード 倍速 ×10（10..30，步进 1）
+	vsColor      int     // カラーセレクト 0..2（0 粉、1 RANDOM、2 蓝）
 
 	// v3.66：UI 过渡动画（按帧步进，60fps 定时器下约 0.1–0.3s）
 	enterT    float32 // 进入选曲：整页向上滑入 0→1
@@ -230,11 +331,14 @@ type selectState struct {
 	hoverStart   bool
 	hoverEdit    bool
 
-	// 原版弹层（排序 8 行 / 流派筛选 6 项）
-	sortOpen       bool
-	genreOpen      bool
-	hoverSortOpt   int
-	hoverFilterOpt int
+	// 原版弹层（排序 8 行 / shibori 筛选条件）
+	sortOpen        bool
+	genreOpen       bool
+	hoverSortOpt    int
+	hoverFilterOpt  int
+	hoverFilterKind int
+	hoverFilterIdx  int
+	hoverJump       int
 
 	// 顶部目录卡随机角色头像（characard_s_000..085）
 	avatar int
@@ -262,23 +366,32 @@ type selectState struct {
 func (a *App) ensureSelectState() *selectState {
 	if a.selectUI == nil {
 		a.selectUI = &selectState{
-			filter:         -1,
-			recursive:      true,
-			sortMode:       0,
-			scanCh:         make(chan selectScanMsg, 256),
-			hoverTab:       -1,
-			hoverBadge:     -1,
-			hoverLevel:     -1,
-			hoverCard:      -1,
-			hoverSortOpt:   -1,
-			hoverFilterOpt: -1,
-			avatar:         rand.Intn(demoRFAvatarCount),
-			pressCard:      -1,
-			youAvatar:      -1,
-			rivalAvatar:    -1,
-			mainAnim:       1,
-			selAnim:        1,
-			gridAnim:       1,
+			filter:          -1,
+			filterLevel:     -1,
+			filterClear:     -1,
+			filterRank:      -1,
+			filterVer:       -1,
+			filterActive:    selectFilterKindNone,
+			favorites:       map[string]bool{},
+			recursive:       true,
+			sortMode:        0,
+			scanCh:          make(chan selectScanMsg, 256),
+			hoverTab:        -1,
+			hoverBadge:      -1,
+			hoverLevel:      -1,
+			hoverJump:       -1,
+			hoverCard:       -1,
+			hoverSortOpt:    -1,
+			hoverFilterOpt:  -1,
+			hoverFilterKind: selectFilterKindNone,
+			hoverFilterIdx:  -1,
+			avatar:          rand.Intn(demoRFAvatarCount),
+			pressCard:       -1,
+			youAvatar:       -1,
+			rivalAvatar:     -1,
+			mainAnim:        1,
+			selAnim:         1,
+			gridAnim:        1,
 		}
 	}
 	s := a.selectUI
@@ -323,6 +436,9 @@ func (a *App) openSelectScreen() {
 	s.genreOpen = false
 	s.hoverSortOpt = -1
 	s.hoverFilterOpt = -1
+	s.hoverFilterKind = selectFilterKindNone
+	s.hoverFilterIdx = -1
+	s.hoverJump = -1
 	s.hoverYouCard = false
 	s.hoverRivalCard = false
 	s.avatar = rand.Intn(demoRFAvatarCount)
@@ -494,6 +610,12 @@ func (a *App) selectTick() bool {
 		}
 		return true
 	}
+	// v3.68：GMVS 准备画面持续推进（60fps 脉冲光 + 入场动画）。
+	if s.vsOpen {
+		s.vsT += 1.0 / 60.0
+		selectAdvanceAnim(&s.vsAnim, 1, 1.0/12.0)
+		dirty = true
+	}
 	for {
 		select {
 		case m := <-s.scanCh:
@@ -623,7 +745,24 @@ func selectLower(s string) string { return strings.ToLower(strings.TrimSpace(s))
 func (s *selectState) rebuildOrder(keepPath string) {
 	idx := make([]int, 0, len(s.songs))
 	for i := range s.songs {
-		if s.filter >= 0 && s.songs[i].Genre != s.filter {
+		so := &s.songs[i]
+		// v3.68：原版 shibori 多条件筛选（流派/等级/通关/评级/版本/收藏）同时生效。
+		if s.filter >= 0 && so.Genre != s.filter {
+			continue
+		}
+		if s.filterLevel >= 0 && so.EffLevel() != s.filterLevel+1 {
+			continue
+		}
+		if s.filterClear >= 0 && so.Clear != s.filterClear {
+			continue
+		}
+		if s.filterRank >= 0 && so.Rank != s.filterRank {
+			continue
+		}
+		if s.filterVer >= 0 && so.EffVer() != s.filterVer {
+			continue
+		}
+		if s.mylistOnly && !s.favorites[so.Path] && !so.Favorite {
 			continue
 		}
 		idx = append(idx, i)
@@ -853,13 +992,20 @@ func (a *App) selectCycleFilter() {
 	a.selectRequestPreview()
 }
 
-func (a *App) selectJumpLevel(lv int) bool {
+// selectJumpBy 对应原版底栏 jump_bt_*：按当前排序键跳到首个同组曲目（等级/曲名/艺术家/流派/通关/评级/技能）。
+func (a *App) selectJumpBy(sortMode, idx int) bool {
 	s := a.selectUI
-	if s == nil {
+	if s == nil || idx < 0 {
 		return false
 	}
-	for slot, idx := range s.order {
-		if s.songs[idx].EffLevel() == lv {
+	if sortMode < 0 || sortMode >= len(selectJumpDefs) || idx >= selectJumpDefs[sortMode].count {
+		return false
+	}
+	for slot, si := range s.order {
+		if si < 0 || si >= len(s.songs) {
+			continue
+		}
+		if selectJumpGroup(sortMode, &s.songs[si]) == idx {
 			s.sel = slot
 			s.coverOpen = false
 			s.mainAnim = 0
@@ -873,6 +1019,10 @@ func (a *App) selectJumpLevel(lv int) bool {
 	}
 	a.selectSE("sys_common_cancel", 0.55)
 	return false
+}
+
+func (a *App) selectJumpLevel(lv int) bool {
+	return a.selectJumpBy(0, lv-1)
 }
 
 // selectToggleCover 点击封面：有歌曲时展开/收起操作菜单（开始游戏 / 编辑谱面）；无歌曲时去选目录。
@@ -963,8 +1113,13 @@ func (a *App) selectStartGame() {
 	s.coverOpen = false
 	s.sortOpen = false
 	s.genreOpen = false
+	s.vsOpen = false
+	s.vsHover = vsHoverNone
 	a.editorSkin = demoSkinReflesia
 	a.pendingDemoStart = false
+	if s.vsSpeedTenth >= float32(demoSpeedMin*10) && s.vsSpeedTenth <= float32(demoSpeedMax*10) {
+		a.pendingDemoSpeed = float64(s.vsSpeedTenth) / 10
+	}
 	s.returnToSelect = true // 退出演示 / 结算「次へ」后回到选曲画面
 	a.selectStopPreviewAudio()
 	if len(a.project.audioBytes) > 0 {
@@ -1200,20 +1355,339 @@ func selectLevelAt(lx, ly float32) int {
 	return -1
 }
 
-// ── 原版弹层（排序 / 筛选） ────────────────────────────────────────────────
-
-func (s *selectState) sortOptionAt(lx, ly float32) int {
-	for i := 0; i < len(selectSortModes); i++ {
-		if selectSortRowRect(i).contains(lx, ly) {
+// selectJumpAt 返回当前排序键下点击到的跳转按钮序号（按当前 sortMode 的 jump_bt_* 组）。
+func selectJumpAt(sortMode int, lx, ly float32) int {
+	if sortMode < 0 || sortMode >= len(selectJumpDefs) {
+		sortMode = 0
+	}
+	n := selectJumpDefs[sortMode].count
+	for i := 0; i < n; i++ {
+		if selectJumpRect(sortMode, i).contains(lx, ly) {
 			return i
 		}
 	}
 	return -1
 }
 
-func (s *selectState) genreOptionAt(lx, ly float32) int {
+// selectJumpGroup 返回曲目在指定排序键下的跳转分组编号（对应 jump_bt_*_XX）。
+func selectJumpGroup(sortMode int, so *selectSong) int {
+	if so == nil {
+		return -1
+	}
+	switch sortMode {
+	case 0:
+		lv := so.EffLevel()
+		if lv < 1 {
+			return -1
+		}
+		return lv - 1
+	case 1:
+		return selectNameJumpGroup(so.Title)
+	case 2:
+		return selectNameJumpGroup(so.Artist)
+	case 3:
+		if so.Genre < 0 || so.Genre > 6 {
+			return -1
+		}
+		return so.Genre
+	case 4:
+		if so.Clear < 0 {
+			return -1
+		}
+		if so.Clear > 4 {
+			return 4
+		}
+		return so.Clear
+	case 5:
+		r := so.Rank
+		if r == 7 {
+			return 7
+		}
+		if r < 0 || r > 6 {
+			return 7
+		}
+		return r
+	case 6:
+		return selectSkillJumpGroup(so.SkillPoint)
+	case 7:
+		return selectSkillJumpGroup(so.SkillRate)
+	}
+	return -1
+}
+
+// selectNameJumpGroup 对应原版 jump_bt_name_00..09（あ行…わ行）：
+// 日文平假名/片假名按行归组；ASCII 字母按 A–Z 十段近似归组；其他归 0。
+func selectNameJumpGroup(text string) int {
+	rs := []rune(strings.TrimSpace(text))
+	if len(rs) == 0 {
+		return 0
+	}
+	r := rs[0]
+	// 平假名/片假名归一化到 あ(0x3042) 起的偏移。
+	if r >= 0x30A1 && r <= 0x30F6 {
+		r -= 0x60
+	}
+	if r >= 0x3041 && r <= 0x3096 {
+		switch {
+		case r >= 0x3042 && r <= 0x304A: // あ行
+			return 0
+		case r >= 0x304B && r <= 0x3053: // か行
+			return 1
+		case r >= 0x3055 && r <= 0x305D: // さ行
+			return 2
+		case r >= 0x305F && r <= 0x3068: // た行
+			return 3
+		case r >= 0x306A && r <= 0x306E: // な行
+			return 4
+		case r >= 0x306F && r <= 0x307D: // は行
+			return 5
+		case r >= 0x307E && r <= 0x3082: // ま行
+			return 6
+		case r >= 0x3083 && r <= 0x3088: // や行
+			return 7
+		case r >= 0x3089 && r <= 0x308D: // ら行
+			return 8
+		case r >= 0x308F && r <= 0x3093: // わ行
+			return 9
+		}
+	}
+	if r >= 'A' && r <= 'Z' {
+		g := int(r-'A') / 3
+		if g > 9 {
+			g = 9
+		}
+		return g
+	}
+	if r >= 'a' && r <= 'z' {
+		g := int(r-'a') / 3
+		if g > 9 {
+			g = 9
+		}
+		return g
+	}
+	return 0
+}
+
+// selectSkillJumpGroup 对应原版 jump_bt_skillrate_00..09（1桁台…10桁台）。
+func selectSkillJumpGroup(v int) int {
+	if v < 0 {
+		v = 0
+	}
+	digits := len(strconv.Itoa(v))
+	if digits < 1 {
+		digits = 1
+	}
+	if digits > 10 {
+		digits = 10
+	}
+	return digits - 1
+}
+
+// filterSummary 返回底栏筛选按钮显示的当前条件文字（无筛选时「全部」）。
+func (s *selectState) filterSummary() string {
+	switch s.filterActive {
+	case selectFilterKindGenre:
+		if s.filter >= 0 && s.filter < len(selectGenreLabels) {
+			return selectGenreLabels[s.filter]
+		}
+	case selectFilterKindLevel:
+		if s.filterLevel >= 0 {
+			return "等级 " + strconv.Itoa(s.filterLevel+1)
+		}
+	case selectFilterKindClear:
+		if s.filterClear >= 0 && s.filterClear < len(selectClearLabels) {
+			return selectClearLabels[s.filterClear]
+		}
+	case selectFilterKindRank:
+		if s.filterRank >= 0 && s.filterRank < len(selectRankLabels) {
+			return selectRankLabels[s.filterRank]
+		}
+	case selectFilterKindVer:
+		if s.filterVer >= 0 && s.filterVer < len(selectVerLabels) {
+			return selectVerLabels[s.filterVer]
+		}
+	case selectFilterKindMyList:
+		if s.mylistOnly {
+			return "我的收藏"
+		}
+	}
+	if s.filter >= 0 && s.filter < len(selectGenreLabels) {
+		return selectGenreLabels[s.filter]
+	}
+	return "全部"
+}
+
+var (
+	selectClearLabels = [5]string{"FULL COMBO", "ALL JUST", "CLEAR", "FAILED", "NO PLAY"}
+	selectRankLabels  = [7]string{"S", "AAA+", "AAA", "AA", "A", "B", "C"}
+	selectVerLabels   = [6]string{"初代", "Limelight", "Colette", "Groovin'", "VOLZZA", "リフレシア"}
+)
+
+// selectShiboriHit 返回原版 shibori_select 弹层中命中的条件按钮。
+func selectShiboriHit(lx, ly float32) (kind, idx int, ok bool) {
+	for i := 0; i < 3; i++ {
+		if selectShiboriMusicRect(i).contains(lx, ly) {
+			if i == 2 {
+				return selectFilterKindMyList, 0, true
+			}
+			return selectFilterKindMusic, i, true
+		}
+	}
+	for i := 0; i < 5; i++ {
+		if selectShiboriClearRect(i).contains(lx, ly) {
+			return selectFilterKindClear, i, true
+		}
+	}
+	for i := 0; i < 7; i++ {
+		if selectShiboriRankRect(i).contains(lx, ly) {
+			return selectFilterKindRank, i, true
+		}
+	}
+	for i := 0; i < 16; i++ {
+		if selectShiboriLevelRect(i).contains(lx, ly) {
+			return selectFilterKindLevel, i, true
+		}
+	}
+	for i := 0; i < 6; i++ {
+		if selectShiboriVerRect(i).contains(lx, ly) {
+			return selectFilterKindVer, i, true
+		}
+	}
 	for i := 0; i < len(selectGenreLabels); i++ {
-		if selectGenreBtnRect(i).contains(lx, ly) {
+		if selectShiboriGenreRect(i).contains(lx, ly) {
+			return selectFilterKindGenre, i, true
+		}
+	}
+	return selectFilterKindNone, -1, false
+}
+
+// selectFuncPtr 是排序/筛选弹层键盘确认用的目标指针。
+func (s *selectState) genreOptionAt(lx, ly float32) int {
+	kind, idx, ok := selectShiboriHit(lx, ly)
+	if ok && kind == selectFilterKindGenre {
+		return idx
+	}
+	return -1
+}
+
+// selectApplyShibori 应用原版 shibori_select 条件：同类同项再点一次取消；点「全ての楽曲」清空全部条件；
+// 「全ての譜面」清空等级/通关/评级等谱面条件；「我的收藏」切换收藏筛选。
+func (a *App) selectApplyShibori(kind, idx int) {
+	s := a.selectUI
+	if s == nil {
+		return
+	}
+	keep := ""
+	if so := a.selectActiveSong(); so != nil {
+		keep = so.Path
+	}
+	switch kind {
+	case selectFilterKindMusic:
+		if idx == 0 { // しぼり込み 全ての楽曲：清空全部筛选
+			s.filter, s.filterLevel, s.filterClear, s.filterRank, s.filterVer = -1, -1, -1, -1, -1
+			s.mylistOnly = false
+			s.filterActive = selectFilterKindNone
+		} else { // しぼり込み 全ての譜面：清空等级/通关/评级
+			s.filterLevel, s.filterClear, s.filterRank = -1, -1, -1
+			if s.filterActive == selectFilterKindLevel || s.filterActive == selectFilterKindClear || s.filterActive == selectFilterKindRank {
+				s.filterActive = selectFilterKindNone
+			}
+		}
+	case selectFilterKindMyList:
+		s.mylistOnly = !s.mylistOnly
+		if s.mylistOnly {
+			s.filterActive = selectFilterKindMyList
+		} else if s.filterActive == selectFilterKindMyList {
+			s.filterActive = selectFilterKindNone
+		}
+	case selectFilterKindGenre:
+		if idx < 0 || idx >= len(selectGenreLabels) {
+			return
+		}
+		if s.filter == idx {
+			s.filter = -1
+			if s.filterActive == selectFilterKindGenre {
+				s.filterActive = selectFilterKindNone
+			}
+		} else {
+			s.filter = idx
+			s.filterActive = selectFilterKindGenre
+		}
+	case selectFilterKindLevel:
+		if idx < 0 || idx >= 16 {
+			return
+		}
+		if s.filterLevel == idx {
+			s.filterLevel = -1
+			if s.filterActive == selectFilterKindLevel {
+				s.filterActive = selectFilterKindNone
+			}
+		} else {
+			s.filterLevel = idx
+			s.filterActive = selectFilterKindLevel
+		}
+	case selectFilterKindClear:
+		if idx < 0 || idx >= len(selectClearLabels) {
+			return
+		}
+		if s.filterClear == idx {
+			s.filterClear = -1
+			if s.filterActive == selectFilterKindClear {
+				s.filterActive = selectFilterKindNone
+			}
+		} else {
+			s.filterClear = idx
+			s.filterActive = selectFilterKindClear
+		}
+	case selectFilterKindRank:
+		if idx < 0 || idx >= len(selectRankLabels) {
+			return
+		}
+		if s.filterRank == idx {
+			s.filterRank = -1
+			if s.filterActive == selectFilterKindRank {
+				s.filterActive = selectFilterKindNone
+			}
+		} else {
+			s.filterRank = idx
+			s.filterActive = selectFilterKindRank
+		}
+	case selectFilterKindVer:
+		if idx < 0 || idx >= len(selectVerLabels) {
+			return
+		}
+		if s.filterVer == idx {
+			s.filterVer = -1
+			if s.filterActive == selectFilterKindVer {
+				s.filterActive = selectFilterKindNone
+			}
+		} else {
+			s.filterVer = idx
+			s.filterActive = selectFilterKindVer
+		}
+	default:
+		return
+	}
+	s.rebuildOrder(keep)
+	s.sortOpen = false
+	s.genreOpen = false
+	s.hoverFilterOpt = -1
+	s.hoverFilterKind = selectFilterKindNone
+	s.hoverFilterIdx = -1
+	a.selectSE("sys_sort_decide", 0.65)
+	a.selectRequestPreview()
+}
+
+// selectApplyFilter 保留旧接口：流派筛选（v3.68 起为 7 流派）。
+func (a *App) selectApplyFilter(i int) {
+	a.selectApplyShibori(selectFilterKindGenre, i)
+}
+
+// ── 原版弹层（排序 / 筛选） ────────────────────────────────────────────────
+
+func (s *selectState) sortOptionAt(lx, ly float32) int {
+	for i := 0; i < len(selectSortModes); i++ {
+		if selectSortRowRect(i).contains(lx, ly) {
 			return i
 		}
 	}
@@ -1238,29 +1712,6 @@ func (a *App) selectApplySortMode(i int) {
 	a.selectRequestPreview()
 }
 
-// selectApplyFilter 应用原版流派筛选：点已选中的流派 = 取消筛选回到全部（-1）。
-func (a *App) selectApplyFilter(i int) {
-	s := a.selectUI
-	if s == nil || i < 0 || i >= len(selectGenreLabels) {
-		return
-	}
-	keep := ""
-	if so := a.selectActiveSong(); so != nil {
-		keep = so.Path
-	}
-	if s.filter == i {
-		s.filter = -1
-	} else {
-		s.filter = i
-	}
-	s.rebuildOrder(keep)
-	s.sortOpen = false
-	s.genreOpen = false
-	s.hoverFilterOpt = -1
-	a.selectSE("sys_sort_decide", 0.65)
-	a.selectRequestPreview()
-}
-
 func (a *App) selectClosePopups(sound bool) {
 	s := a.selectUI
 	if s == nil {
@@ -1271,6 +1722,8 @@ func (a *App) selectClosePopups(sound bool) {
 	s.genreOpen = false
 	s.hoverSortOpt = -1
 	s.hoverFilterOpt = -1
+	s.hoverFilterKind = selectFilterKindNone
+	s.hoverFilterIdx = -1
 	if wasOpen && sound {
 		a.selectSE("sys_window_close", 0.42)
 	}
@@ -1287,6 +1740,10 @@ func (a *App) selectMouseDownWin(x, y float32) {
 	if !ok {
 		return
 	}
+	if s.vsOpen {
+		a.selectVSMouseDown(lx, ly)
+		return
+	}
 	// 排序弹层打开时：点选项应用，点弹层外/再次点排序按钮收起。
 	if s.sortOpen {
 		if i := s.sortOptionAt(lx, ly); i >= 0 {
@@ -1299,13 +1756,13 @@ func (a *App) selectMouseDownWin(x, y float32) {
 		a.selectClosePopups(true)
 		return
 	}
-	// 筛选弹层打开时：点选项应用，点弹层外/再次点筛选按钮收起。
+	// 筛选弹层（shibori_select_base）打开时：点条件按钮应用，点弹层外/再次点筛选按钮收起。
 	if s.genreOpen {
-		if i := s.genreOptionAt(lx, ly); i >= 0 {
-			a.selectApplyFilter(i)
+		if kind, idx, ok := selectShiboriHit(lx, ly); ok {
+			a.selectApplyShibori(kind, idx)
 			return
 		}
-		if selectGenrePopupRect.contains(lx, ly) {
+		if selectShiboriPopupRect.contains(lx, ly) {
 			return
 		}
 		a.selectClosePopups(true)
@@ -1315,7 +1772,7 @@ func (a *App) selectMouseDownWin(x, y float32) {
 	if s.coverOpen {
 		if s.coverAnim >= 0.5 && selectCoverStartRect.contains(lx, ly) {
 			s.coverOpen = false
-			a.selectStartGame()
+			a.selectOpenVS()
 			return
 		}
 		if s.coverAnim >= 0.5 && selectCoverEditRect.contains(lx, ly) {
@@ -1375,9 +1832,9 @@ func (a *App) selectMouseDownWin(x, y float32) {
 			a.selectSelectDiff(d)
 			return
 		}
-		// 「游玩此乐曲」→ 直接开始游戏
+		// 「游玩此乐曲」→ 打开悠久 GMVS 准备画面（再按「プレーを始める」才载入演奏）
 		if selectDecideRect.contains(lx, ly) {
-			a.selectStartGame()
+			a.selectOpenVS()
 			return
 		}
 	}
@@ -1396,11 +1853,14 @@ func (a *App) selectMouseDownWin(x, y float32) {
 		s.genreOpen = true
 		s.genreAnim = 0.18
 		s.hoverFilterOpt = -1
+		s.hoverFilterKind = selectFilterKindNone
+		s.hoverFilterIdx = -1
 		a.selectSE("sys_window_open", 0.42)
 		return
 	}
-	if lv := selectLevelAt(lx, ly); lv >= 0 {
-		a.selectJumpLevel(lv + 1)
+	// 底栏右侧 jump_bt_*：按当前排序键是一组不同的跳转按钮。
+	if idx := selectJumpAt(s.sortMode, lx, ly); idx >= 0 {
+		a.selectJumpBy(s.sortMode, idx)
 		return
 	}
 	// 底部位置条：点击跳转到对应曲目列
@@ -1436,6 +1896,10 @@ func (a *App) selectMouseMoveWin(x, y float32) {
 	if !ok {
 		lx, ly = -1, -1
 	}
+	if s.vsOpen {
+		s.vsHover = selectVSHoverAt(lx, ly)
+		return
+	}
 	if s.sortOpen {
 		s.hoverYouCard, s.hoverRivalCard = false, false
 		s.hoverSortOpt = s.sortOptionAt(lx, ly)
@@ -1443,7 +1907,16 @@ func (a *App) selectMouseMoveWin(x, y float32) {
 	}
 	if s.genreOpen {
 		s.hoverYouCard, s.hoverRivalCard = false, false
-		s.hoverFilterOpt = s.genreOptionAt(lx, ly)
+		if kind, idx, ok := selectShiboriHit(lx, ly); ok {
+			s.hoverFilterKind, s.hoverFilterIdx = kind, idx
+			if kind == selectFilterKindGenre {
+				s.hoverFilterOpt = idx
+			} else {
+				s.hoverFilterOpt = -1
+			}
+		} else {
+			s.hoverFilterKind, s.hoverFilterIdx, s.hoverFilterOpt = selectFilterKindNone, -1, -1
+		}
 		return
 	}
 	if s.dragging {
@@ -1488,7 +1961,8 @@ func (a *App) selectMouseMoveWin(x, y float32) {
 	}
 	s.hoverSort = selectSortRect.contains(lx, ly)
 	s.hoverFilter = selectFilterRect.contains(lx, ly)
-	s.hoverLevel = selectLevelAt(lx, ly)
+	s.hoverLevel = selectJumpAt(s.sortMode, lx, ly)
+	s.hoverJump = s.hoverLevel
 	s.hoverYouCard = !s.coverOpen && selectProfileLeftRect.contains(lx, ly)
 	s.hoverRivalCard = !s.coverOpen && selectProfileRightRect.contains(lx, ly)
 	s.hoverCard = -1
@@ -1555,6 +2029,9 @@ func (a *App) selectKeyDown(vk uint32, mods uint32) bool {
 	if s.starting {
 		return true
 	}
+	if s.vsOpen {
+		return a.selectVSKeyDown(vk)
+	}
 	if s.sortOpen || s.genreOpen {
 		switch vk {
 		case win32.VK_ESCAPE:
@@ -1562,8 +2039,12 @@ func (a *App) selectKeyDown(vk uint32, mods uint32) bool {
 		case vkReturn:
 			if s.sortOpen && s.hoverSortOpt >= 0 {
 				a.selectApplySortMode(s.hoverSortOpt)
-			} else if s.genreOpen && s.hoverFilterOpt >= 0 {
-				a.selectApplyFilter(s.hoverFilterOpt)
+			} else if s.genreOpen {
+				if s.hoverFilterKind != selectFilterKindNone {
+					a.selectApplyShibori(s.hoverFilterKind, s.hoverFilterIdx)
+				} else if s.hoverFilterOpt >= 0 {
+					a.selectApplyFilter(s.hoverFilterOpt)
+				}
 			}
 		case 0x26: // ↑
 			if s.sortOpen {
@@ -1603,7 +2084,7 @@ func (a *App) selectKeyDown(vk uint32, mods uint32) bool {
 			a.selectSE("sys_common_cancel", 0.55)
 		case vkReturn:
 			s.coverOpen = false
-			a.selectStartGame()
+			a.selectOpenVS()
 		case 'E':
 			s.coverOpen = false
 			a.selectEditChart()
@@ -1614,7 +2095,7 @@ func (a *App) selectKeyDown(vk uint32, mods uint32) bool {
 	case win32.VK_ESCAPE:
 		a.exitSelectScreen()
 	case vkReturn:
-		a.selectStartGame()
+		a.selectOpenVS()
 	case 'E':
 		a.selectEditChart()
 	case ' ':

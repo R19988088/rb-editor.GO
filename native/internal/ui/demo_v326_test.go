@@ -7,8 +7,8 @@ import (
 	"rbeditor/internal/chart"
 )
 
-// TestDemoV326BigBangShakeTrigger 校验只有 BigBang 命中会触发震屏，
-// 偏移按 animT 衰减，暂停/结束后归零，普通音符不会误触发。
+// TestDemoV326BigBangShakeTrigger 校验官方 swing.rs 口径：只有本地侧 BigBang 命中触发 HUD 晃动，
+// 普通音符与 2P 对手（蓝侧）BigBang 不触发；暂停/结束后归零。
 func TestDemoV326BigBangShakeTrigger(t *testing.T) {
 	a := newFixTestApp(t)
 	notes := []chart.MNote{
@@ -31,15 +31,15 @@ func TestDemoV326BigBangShakeTrigger(t *testing.T) {
 		t.Fatalf("普通音符不应标记 bigbang")
 	}
 
-	// 手工推进：先命中普通音符，再命中 BigBang，再命中普通音符。
 	c := newCanvas(a, a.r)
 	a.demo = &demoState{
-		active: true, phase: demoPlaying,
+		active: true, phase: demoPlaying, hasRed: true, hasBlue: true,
 		animT: 0, now: 0, hitIdx: 0,
 		hits: []demoHitEv{
 			{t: 100, x: 0.5, y: 0.9, side: chart.SideRed, noteIdx: -1},
 			{t: 200, x: 0.3, y: 1, side: chart.SideRed, gold: true, noteIdx: -1, bigbang: true},
-			{t: 300, x: 0.6, y: 0.9, side: chart.SideBlue, noteIdx: -1},
+			{t: 300, x: 0.6, y: 1, side: chart.SideBlue, gold: true, noteIdx: -1, bigbang: true},
+			{t: 400, x: 0.6, y: 0.9, side: chart.SideRed, noteIdx: -1},
 		},
 		shakeT: -10, lastHitAnim: -10,
 	}
@@ -49,88 +49,114 @@ func TestDemoV326BigBangShakeTrigger(t *testing.T) {
 	d.now, d.animT = 100, 0.50
 	a.demoAdvanceHits()
 	if d.shakeT >= 0 {
-		t.Fatalf("普通音符不应触发震屏: shakeT=%v", d.shakeT)
+		t.Fatalf("普通音符不应触发晃动: shakeT=%v", d.shakeT)
 	}
-	if dx, dy := a.demoBigBangShakeOffsetNow(c); dx != 0 || dy != 0 {
-		t.Fatalf("未触发时偏移应为 0: %v,%v", dx, dy)
+	if dx, dxBar := a.demoHudSwingNow(); dx != 0 || dxBar != 0 {
+		t.Fatalf("未触发时偏移应为 0: %v,%v", dx, dxBar)
 	}
 
-	// BigBang 命中：shakeT 记录当前 animT。
+	// 本地（红侧）BigBang 命中：shakeT 记录当前 animT。
 	d.now, d.animT = 200, 1.00
 	a.demoAdvanceHits()
 	if d.shakeT != 1.00 {
-		t.Fatalf("BigBang 命中应触发震屏: shakeT=%v", d.shakeT)
+		t.Fatalf("本地 BigBang 命中应触发 HUD 晃动: shakeT=%v", d.shakeT)
 	}
-	amp := demoBigBangShakeAmp(c)
-	if amp <= 0 {
-		t.Fatalf("震屏幅度应 > 0")
+	// tick 0 为静止（rest=384），tick 1 起开始位移。
+	if dx, _ := a.demoHudSwingNow(); dx != 0 {
+		t.Fatalf("tick0 应为 0: %v", dx)
 	}
-	// 命中后一帧（16ms）偏移应明显非零。
-	d.animT = 1.016
-	dx, dy := a.demoBigBangShakeOffsetNow(c)
-	if dx == 0 && dy == 0 {
-		t.Fatalf("命中后 16ms 应有明显偏移（age=%v amp=%v）", d.animT-d.shakeT, amp)
+	d.animT = 1.00 + 1.0/60.0 + 1e-6
+	dx, dxBar := a.demoHudSwingNow()
+	if math.Abs(float64(dx)+10.35) > 1e-3 || math.Abs(float64(dxBar)+10.0) > 1e-3 {
+		t.Fatalf("tick1 偏移=(%v,%v) want (-10.35,-10)", dx, dxBar)
 	}
-	if math.Hypot(float64(dx), float64(dy)) > float64(amp)*1.2 {
-		t.Fatalf("偏移超出峰值约束: dx=%v dy=%v amp=%v", dx, dy, amp)
+	// tick4 = -40px（峰值），tick11 = +36px，tick17 = -16px。
+	d.animT = 1.00 + 4.0/60.0
+	if dx, _ := a.demoHudSwingNow(); math.Abs(float64(dx)+40) > 1e-3 {
+		t.Fatalf("tick4 偏移=%v want -40", dx)
 	}
-	// 暂停：偏移为 0；恢复后同一时刻继续震。
+	d.animT = 1.00 + 11.0/60.0
+	if dx, _ := a.demoHudSwingNow(); math.Abs(float64(dx)-36) > 1e-3 {
+		t.Fatalf("tick11 偏移=%v want +36", dx)
+	}
+	d.animT = 1.00 + 17.0/60.0
+	if dx, _ := a.demoHudSwingNow(); math.Abs(float64(dx)+16) > 1e-3 {
+		t.Fatalf("tick17 偏移=%v want -16", dx)
+	}
+	// 暂停：偏移为 0；恢复后同一时刻继续晃。
 	d.phase = demoPaused
-	if dx, dy := a.demoBigBangShakeOffsetNow(c); dx != 0 || dy != 0 {
-		t.Fatalf("暂停时不应震屏: %v,%v", dx, dy)
+	if dx, dxBar := a.demoHudSwingNow(); dx != 0 || dxBar != 0 {
+		t.Fatalf("暂停时不应晃动: %v,%v", dx, dxBar)
 	}
 	d.phase = demoPlaying
-	// 衰减至时长外归零。
-	d.animT = 1.00 + demoBigBangShakeLife + 0.001
-	if dx, dy := a.demoBigBangShakeOffsetNow(c); dx != 0 || dy != 0 {
-		t.Fatalf("震屏结束后应归零: %v,%v", dx, dy)
+	// tick >= 32（0.533s 后）归零。
+	d.animT = 1.00 + 32.0/60.0 + 1e-6
+	if dx, dxBar := a.demoHudSwingNow(); dx != 0 || dxBar != 0 {
+		t.Fatalf("32 帧后应归零: %v,%v", dx, dxBar)
 	}
 
-	// 后续普通音符命中：shakeT 不更新。
+	// 2P 蓝侧（对手）BigBang：不重置本地触发时刻。
 	d.now, d.animT = 300, 2.00
 	a.demoAdvanceHits()
 	if d.shakeT != 1.00 {
-		t.Fatalf("普通音符不应重置震屏: shakeT=%v", d.shakeT)
+		t.Fatalf("对手侧 BigBang 不应触发本地 HUD 晃动: shakeT=%v", d.shakeT)
 	}
+	// 之后普通音符命中也不更新。
+	d.now, d.animT = 400, 3.00
+	a.demoAdvanceHits()
+	if d.shakeT != 1.00 {
+		t.Fatalf("普通音符不应重置晃动: shakeT=%v", d.shakeT)
+	}
+	_ = c
 }
 
-// TestDemoV326ShakeOffsetCurve 校验震屏偏移曲线的边界、幅度上限与衰减。
+// TestDemoV326ShakeOffsetCurve 校验官方 BUILTIN_X / BUILTIN_BAR_X 两条 32 步曲线的关键帧与边界。
 func TestDemoV326ShakeOffsetCurve(t *testing.T) {
-	const amp float32 = 20
-	if dx, dy := demoBigBangShakeOffset(0, amp); dx != 0 || dy != 0 {
-		t.Fatalf("age=0 应从 0 起步: %v,%v", dx, dy)
+	if dx := demoHudSwingOffset(-1, false); dx != 0 {
+		t.Fatalf("tick<0 应为 0: %v", dx)
 	}
-	if dx, dy := demoBigBangShakeOffset(-0.01, amp); dx != 0 || dy != 0 {
-		t.Fatalf("age<0 应为 0: %v,%v", dx, dy)
+	if dx := demoHudSwingOffset(32, false); dx != 0 {
+		t.Fatalf("tick=32 应为 0: %v", dx)
 	}
-	if dx, dy := demoBigBangShakeOffset(demoBigBangShakeLife, amp); dx != 0 || dy != 0 {
-		t.Fatalf("age=life 应为 0: %v,%v", dx, dy)
+	if dx := demoHudSwingOffset(0, false); dx != 0 {
+		t.Fatalf("tick0 应为 rest 0: %v", dx)
 	}
-	if dx, dy := demoBigBangShakeOffset(0.016, 0); dx != 0 || dy != 0 {
-		t.Fatalf("amp=0 应为 0: %v,%v", dx, dy)
+	cases := []struct {
+		tick int
+		body float32
+		bar  float32
+	}{
+		{1, -10.35, -10.0},
+		{4, -40.0, -40.0},
+		{11, 36.0, 36.0},
+		{17, -16.0, -16.0},
+		{31, -2.45, -2.25},
 	}
-	peak := float64(0)
-	for age := 0.0; age < demoBigBangShakeLife; age += 0.004 {
-		dx, dy := demoBigBangShakeOffset(age, amp)
-		if math.Abs(float64(dx)) > float64(amp)+1e-3 || math.Abs(float64(dy)) > float64(amp)*0.79+1e-3 {
-			t.Fatalf("age=%v 偏移超出峰值: dx=%v dy=%v", age, dx, dy)
+	for _, tc := range cases {
+		if got := demoHudSwingOffset(tc.tick, false); math.Abs(float64(got-tc.body)) > 1e-3 {
+			t.Fatalf("tick=%d body=%v want %v", tc.tick, got, tc.body)
 		}
-		if m := math.Hypot(float64(dx), float64(dy)); m > peak {
-			peak = m
+		if got := demoHudSwingOffset(tc.tick, true); math.Abs(float64(got-tc.bar)) > 1e-3 {
+			t.Fatalf("tick=%d bar=%v want %v", tc.tick, got, tc.bar)
 		}
 	}
-	if peak < float64(amp)*0.5 {
-		t.Fatalf("震屏峰值太小，未形成可见抖动: peak=%v amp=%v", peak, amp)
+	// 两条曲线应在中段存在官方差量（tick12 起 0.35/0.3/...px，末尾 0.2px），不是同一条。
+	if a, b := demoHudSwingOffset(12, false), demoHudSwingOffset(12, true); a-b < 0.3 {
+		t.Fatalf("tick12 两条曲线应有差量: body=%v bar=%v", a, b)
 	}
-	// 起手阶段幅度应大于尾段（衰减）。
-	dx0, dy0 := demoBigBangShakeOffset(0.016, amp)
-	dx1, dy1 := demoBigBangShakeOffset(demoBigBangShakeLife*0.85, amp)
-	if math.Hypot(float64(dx0), float64(dy0)) <= math.Hypot(float64(dx1), float64(dy1)) {
-		t.Fatalf("震屏应随时间衰减: early=(%v,%v) late=(%v,%v)", dx0, dy0, dx1, dy1)
+	// 幅度约束：最大水平偏移 40px，且只沿水平轴（y 恒为 0，无整屏正弦抖动）。
+	maxAbs := float32(0)
+	for tick := 0; tick < demoHudSwingFrames; tick++ {
+		if v := float32(math.Abs(float64(demoHudSwingOffset(tick, false)))); v > maxAbs {
+			maxAbs = v
+		}
+	}
+	if maxAbs != 40 {
+		t.Fatalf("峰值幅度=%v want 40", maxAbs)
 	}
 }
 
-// TestDemoV326ShakeReset 校验重播 / 拖动进度条会清除震屏状态。
+// TestDemoV326ShakeReset 校验重播 / 拖动进度条会清除晃动状态。
 func TestDemoV326ShakeReset(t *testing.T) {
 	a := newFixTestApp(t)
 	a.State.Notes = []chart.MNote{
@@ -143,15 +169,14 @@ func TestDemoV326ShakeReset(t *testing.T) {
 	d.shakeT = 0.25
 	a.restartDemo()
 	if d.shakeT >= 0 {
-		t.Fatalf("restartDemo 后应清除震屏: %v", d.shakeT)
+		t.Fatalf("restartDemo 后应清除晃动: %v", d.shakeT)
 	}
 	d.shakeT = 0.25
 	a.demoSeek(500)
 	if d.shakeT >= 0 {
-		t.Fatalf("demoSeek 后应清除震屏: %v", d.shakeT)
+		t.Fatalf("demoSeek 后应清除晃动: %v", d.shakeT)
 	}
-	// 重新构建演示（切换难度走同一 buildDemo）：新状态不带旧震屏。
 	if nd := a.buildDemo(); nd.shakeT >= 0 {
-		t.Fatalf("重新构建演示后应清除震屏: %v", nd.shakeT)
+		t.Fatalf("重新构建演示后应清除晃动: %v", nd.shakeT)
 	}
 }

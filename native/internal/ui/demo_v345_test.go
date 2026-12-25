@@ -11,7 +11,8 @@ import (
 
 // TestDemoV345RFUiComplete 校验 v3.45 入库的 6 代余下官方 UI 素材（rfui/）数量、可解码性与代表尺寸：
 // gmframe_00..05 ×76、gmvs 256、gmdemo 3、extra_reflesia 7、gmbg 背景/曲绘 4，共 726 张；
-// v3.47 又从在线版补入 gmvs 缺失 7 张，合计 733 张（gmvs 263 张）。
+// v3.47 又从在线版补入 gmvs 缺失 7 张；v3.68 补入 40 张官方 stamp_icon_00..39（gmvs_stamp_icon_*），
+// 合计 773 张（gmvs 303 张）。
 func TestDemoV345RFUiComplete(t *testing.T) {
 	counts := map[string]int{}
 	dims := map[string][2]int{}
@@ -52,10 +53,10 @@ func TestDemoV345RFUiComplete(t *testing.T) {
 		dims[n] = [2]int{cfg.Width, cfg.Height}
 		total++
 	}
-	if total != 733 {
-		t.Fatalf("rfui 内嵌 PNG 应为 733 张，实际 %d", total)
+	if total != 773 {
+		t.Fatalf("rfui 内嵌 PNG 应为 773 张，实际 %d", total)
 	}
-	if counts["gmframe"] != 456 || counts["gmvs"] != 263 || counts["gmdemo"] != 3 || counts["extra"] != 7 || counts["gmbg"] != 4 {
+	if counts["gmframe"] != 456 || counts["gmvs"] != 303 || counts["gmdemo"] != 3 || counts["extra"] != 7 || counts["gmbg"] != 4 {
 		t.Fatalf("rfui 分类计数异常: %+v", counts)
 	}
 	for n, want := range wantDims {
