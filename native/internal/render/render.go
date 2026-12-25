@@ -35,6 +35,12 @@ var iidDWriteFactory = syscall.GUID{
 	Data4: [8]byte{0xa2, 0xe8, 0x1a, 0xdc, 0x7d, 0x93, 0xdb, 0x48},
 }
 
+// IID_IDWriteFactory5 = {958DB99A-BE2A-4F09-AF7D-65189803D1D3}（v3.72：内存字体加载器 / 私有字体集合）
+var iidIDWriteFactory5 = syscall.GUID{
+	Data1: 0x958db99a, Data2: 0xbe2a, Data3: 0x4f09,
+	Data4: [8]byte{0xaf, 0x7d, 0x65, 0x18, 0x98, 0x03, 0xd1, 0xd3},
+}
+
 // COM vtable 方法序号（从 Windows SDK 10.0.26100 的 d2d1.h / dwrite.h 逐行核对）。
 const (
 	// ID2D1RenderTarget（含 IUnknown 0-2 与 ID2D1Resource::GetFactory 3）
@@ -91,9 +97,21 @@ const (
 	sinkAddBezier = 11
 
 	// IDWriteFactory
-	dwCreateTextFormat = 15
-	dwCreateTypography = 16
-	dwCreateTextLayout = 18
+	dwCreateTextFormat                = 15
+	dwCreateTypography                = 16
+	dwCreateTextLayout                = 18
+	dwRegisterFontFileLoader          = 13
+	dwUnregisterFontFileLoader        = 14
+	dwCreateFontCollectionFromFontSet = 37 // IDWriteFactory3
+	dwCreateFontSetBuilder5           = 43 // IDWriteFactory5（返回 IDWriteFontSetBuilder1）
+	dwCreateInMemoryFontFileLoader    = 44
+
+	// IDWriteInMemoryFontFileLoader（继承 IDWriteFontFileLoader）
+	imLoaderCreateFileRef = 4
+
+	// IDWriteFontSetBuilder / IDWriteFontSetBuilder1
+	fsbCreateFontSet = 6
+	fsb1AddFontFile  = 7
 
 	// IDWriteTextFormat
 	tfSetTextAlignment      = 3
@@ -102,8 +120,10 @@ const (
 	tfSetLineSpacing        = 10
 
 	// IDWriteTextLayout
-	tlSetTypography = 40
-	tlGetMetrics    = 60
+	tlSetFontCollection = 30
+	tlSetFontFamilyName = 31
+	tlSetTypography     = 40
+	tlGetMetrics        = 60
 
 	// IDWriteTypography
 	typoAddFontFeature = 3
@@ -293,6 +313,12 @@ type Renderer struct {
 	bitmaps     map[string]uintptr
 	images      map[string]*imageData
 
+	// v3.72：DirectWrite5 私有字体（内嵌 TTF）集合；dwrite5 表示工厂支持 Factory5 接口。
+	dwrite5         bool
+	fontLoader      uintptr
+	fontFiles       []uintptr
+	fontCollections map[string]uintptr
+
 	active bool
 }
 
@@ -331,17 +357,30 @@ func New(hwnd uintptr) (*Renderer, error) {
 	r.factory = f
 
 	var dw uintptr
-	iid = iidDWriteFactory
+	iid = iidIDWriteFactory5
 	hr, _, _ = procDWriteCreateFactory.Call(
 		0, // DWRITE_FACTORY_TYPE_SHARED
 		uintptr(unsafe.Pointer(&iid)),
 		uintptr(unsafe.Pointer(&dw)),
 	)
 	if win32.ComFailed(hr) || dw == 0 {
-		win32.ComRelease(&r.factory)
-		return nil, fmt.Errorf("DWriteCreateFactory 失败: 0x%08X", uint32(hr))
+		// 旧系统没有 IDWriteFactory5 时回落基础工厂（界面退回系统字体，不影响其他功能）。
+		iid = iidDWriteFactory
+		hr, _, _ = procDWriteCreateFactory.Call(
+			0, // DWRITE_FACTORY_TYPE_SHARED
+			uintptr(unsafe.Pointer(&iid)),
+			uintptr(unsafe.Pointer(&dw)),
+		)
+		if win32.ComFailed(hr) || dw == 0 {
+			win32.ComRelease(&r.factory)
+			return nil, fmt.Errorf("DWriteCreateFactory 失败: 0x%08X", uint32(hr))
+		}
+		r.dwrite = dw
+		return r, nil
 	}
 	r.dwrite = dw
+	r.dwrite5 = true
+	r.loadEmbeddedFonts()
 	return r, nil
 }
 
@@ -357,6 +396,7 @@ func (r *Renderer) Close() {
 		win32.ComRelease(&f)
 	}
 	r.formats = nil
+	r.releaseFonts()
 	win32.ComRelease(&r.dwrite)
 	win32.ComRelease(&r.factory)
 }

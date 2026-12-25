@@ -20,7 +20,6 @@ func TestSelectGeometry(t *testing.T) {
 		name string
 		r    selectRect
 	}{
-		{"directoryCard", selectDirectoryCardRect},
 		{"folderBtn", selectFolderBtnRect},
 		{"refresh", selectRefreshRect},
 		{"tab0", selectTab0Rect},
@@ -38,10 +37,13 @@ func TestSelectGeometry(t *testing.T) {
 	for _, x := range rects {
 		selectTestInBounds(t, x.name, x.r)
 	}
-	// 目录卡包含文件夹按钮；主面板包含封面、封面图、决定按钮与 4 个难度徽章。
-	if !selectDirectoryCardRect.contains(selectFolderBtnRect.X+1, selectFolderBtnRect.Y+1) ||
-		selectFolderBtnRect.X+selectFolderBtnRect.W > selectDirectoryCardRect.X+selectDirectoryCardRect.W {
-		t.Fatalf("选择目录按钮超出目录卡")
+	// v3.72：顶部三卡已移除；控制按钮落在底栏木纹的不透明区内，且彼此不重叠。
+	prevRight := float32(-1)
+	for _, b := range []selectRect{selectFolderBtnRect, selectRefreshRect, selectTab0Rect} {
+		if b.Y < 1265 || b.Y+b.H > selectLogicalH || b.X <= prevRight {
+			t.Fatalf("底栏按钮布局异常: %+v prevRight=%.1f", b, prevRight)
+		}
+		prevRight = b.X + b.W
 	}
 	coverBox := selectRect{44 + 8, 421 + 26, 218, 218} // 原版封面框位置（与 selectCoverRect 同域）
 	_ = coverBox
@@ -74,33 +76,39 @@ func TestSelectGeometry(t *testing.T) {
 			t.Fatalf("等级键 %d 重叠", i)
 		}
 	}
-	// 原版列优先横向滚动：每列 3 张（slot/3=列，slot%3=行）、列距 328、行距 154；
+	// v3.72：列优先纵向 5 行（slot/5=列，slot%5=行），行距 154，列距 328；
 	// 前两列完整可见，第三列部分可见（可横向滚动露出）。
-	for _, slot := range []int{0, 1, 2, 3, 4, 5, 6, 7, 8} {
+	for _, slot := range []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14} {
 		r := selectCardSlotRect(slot, 0)
-		if r.Y < 0 || r.Y+r.H > selectLogicalH {
+		if r.Y < selectGridY || r.Y+r.H > selectLogicalH {
 			t.Fatalf("slot %d 纵向越界: %+v", slot, r)
 		}
-		if slot/3 < 2 && r.X+r.W > selectLogicalW+0.01 {
+		if slot/selectGridRows < 2 && r.X+r.W > selectLogicalW+0.01 {
 			t.Fatalf("slot %d 前两列应完整可见: %+v", slot, r)
 		}
 	}
-	if r := selectCardSlotRect(6, 0); r.X != 4+2*selectCardStride || r.X+r.W <= selectLogicalW {
+	if r := selectCardSlotRect(10, 0); r.X != 4+2*selectCardStride || r.X+r.W <= selectLogicalW {
 		t.Fatalf("第三列应部分可见: %+v", r)
 	}
-	if got := selectCardSlotRect(3, 0); got.X != 4+selectCardStride || got.Y != 787 {
+	if got := selectCardSlotRect(5, 0); got.X != 4+selectCardStride || got.Y != selectGridY {
 		t.Fatalf("第二列位置错误: %+v", got)
 	}
-	if got := selectCardSlotRect(1, 100); got.X != 4-100 || got.Y != 787+selectRowStride {
+	if got := selectCardSlotRect(1, 100); got.X != 4-100 || got.Y != selectGridY+selectRowStride {
 		t.Fatalf("第二行/scroll 偏移错误: %+v", got)
+	}
+	if got := selectCardSlotRect(4, 0); got.Y+got.H != 1257 {
+		t.Fatalf("第 5 行底边应贴底栏上沿 1257: %+v", got)
 	}
 	// 命中判定边界。
 	if !selectCoverRect.contains(selectCoverRect.X, selectCoverRect.Y) ||
 		selectCoverRect.contains(selectCoverRect.X+selectCoverRect.W, selectCoverRect.Y) {
 		t.Fatalf("selectRect.contains 边界语义错误")
 	}
-	if selectLevelAt(222+10, 676+10) != 0 || selectLevelAt(222+35*4+10, 686) != 4 || selectLevelAt(222+35*14+10, 686) != 14 {
-		t.Fatalf("等级键命中错误: %d %d %d", selectLevelAt(232, 686), selectLevelAt(372, 686), selectLevelAt(722, 686))
+	for _, i := range []int{0, 4, 14} {
+		r := selectLevelJumpRect(i)
+		if selectLevelAt(r.X+10, r.Y+10) != i {
+			t.Fatalf("等级键 %d 命中错误", i)
+		}
 	}
 	if selectLevelAt(10, 10) != -1 {
 		t.Fatalf("空白处不应命中等级键")

@@ -6,8 +6,15 @@ import (
 	"io/fs"
 )
 
-//go:embed parts/*.png topslot.png cover.png colette/*.png gm/*.png rf/*.png rfui/*.png chara/*.png r6/result/*.png r6/music/*.png r6/bg/*.png r6/menu/*.png r6/anim/*.json r6/se/*.ogg r6/bgm/*.ogg howto/*.png se/*.m4a se/shots/*.m4a voice/*.m4a
+//go:embed parts/*.png topslot.png cover.png colette/*.png gm/*.png rf/*.png rfui/*.png chara/*.png r6/result/*.png r6/music/*.png r6/bg/*.png r6/menu/*.png r6/anim/*.json r6/se/*.ogg r6/bgm/*.ogg howto/*.png se/*.m4a se/shots/*.m4a voice/*.m4a fonts/*.ttf
 var files embed.FS
+
+// fonts/：v3.72 起把悠久 UI 使用的两款动态字体原样内嵌（非贴图，运行时交给 DirectWrite 私有字体集合）：
+//   - WenYuanSerifSC-Bold.ttf（文渊宋体 Bold，15,238,244 B）：标题 / 曲名 / 难度 / 面板正文等宋体风格文字；
+//   - JiangChengYuanTi-500W.ttf（江城圆体 500W，14,913,144 B）：底栏按钮 / 提示语 / 状态等圆体风格文字。
+// 两款字体均来自 E:\000 app\RB_悠久\素材 原文件；assets/rfui 同时补入 gmvs_main_base_clean /
+// gmvs_color_base_clean / gmvs_stamp_base_clean 与原版 grade_icon 红球，供 GMVS 去字底板 + 动态文字对齐。
+func ReadFont(name string) ([]byte, error) { return fs.ReadFile(files, "fonts/"+name) }
 
 // se/shots/（v3.35）：从 ReflecBeatNext v1.2.3 APK 的 assets/bundled_skins/rbplus_shots.rbskin
 // （skin.json shotSets，33 套 × JUST/GREAT/GOOD/RIVAL = 132 个 m4a，1,968,404 B）原样解出：

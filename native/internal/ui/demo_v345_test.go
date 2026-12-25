@@ -53,10 +53,10 @@ func TestDemoV345RFUiComplete(t *testing.T) {
 		dims[n] = [2]int{cfg.Width, cfg.Height}
 		total++
 	}
-	if total != 773 {
-		t.Fatalf("rfui 内嵌 PNG 应为 773 张，实际 %d", total)
+	if total != 778 {
+		t.Fatalf("rfui 内嵌 PNG 应为 778 张，实际 %d", total)
 	}
-	if counts["gmframe"] != 456 || counts["gmvs"] != 303 || counts["gmdemo"] != 3 || counts["extra"] != 7 || counts["gmbg"] != 4 {
+	if counts["gmframe"] != 456 || counts["gmvs"] != 308 || counts["gmdemo"] != 3 || counts["extra"] != 7 || counts["gmbg"] != 4 {
 		t.Fatalf("rfui 分类计数异常: %+v", counts)
 	}
 	for n, want := range wantDims {

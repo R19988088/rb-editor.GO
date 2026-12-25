@@ -17,6 +17,9 @@ import (
 const (
 	fontUI   = "Inter"
 	fontMono = "Cascadia Mono"
+	// v3.72：悠久 UI 的两款内嵌动态字体（render/fonts.go 私有 DirectWrite 字体集合，绝不烘焙成贴图）。
+	fontSerif = render.FontWenYuan    // 文渊宋体（标题 / 曲名 / 难度 / 面板正文）
+	fontRound = render.FontJiangCheng // 江城圆体（底栏按钮 / 提示 / 状态）
 )
 
 // 主题色（对应 styles.css :root 与各组件字面色）。

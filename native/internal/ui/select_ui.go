@@ -27,6 +27,16 @@ type selectPaint struct {
 	alpha float32
 	ox    float32
 	oy    float32
+
+	// v3.72：当前绘制文本使用的字体族（空 = 文渊宋体；底栏/提示等切到 fontRound 江城圆体）。
+	font string
+}
+
+func (p *selectPaint) curFont() string {
+	if p.font != "" {
+		return p.font
+	}
+	return fontSerif
 }
 
 func (p *selectPaint) effAlpha(a float32) float32 {
@@ -119,6 +129,7 @@ func (p *selectPaint) textBox(s string, x, y, w, h, size float32, col render.Col
 	}
 	l, t := p.px(x, y)
 	st := p.c.textStyle(size*p.u, weight, col)
+	st.Family = p.curFont()
 	st.Align = align
 	st.VAlign = valign
 	p.c.text(s, rect(l, t, w*p.u, h*p.u), st)
@@ -126,6 +137,7 @@ func (p *selectPaint) textBox(s string, x, y, w, h, size float32, col render.Col
 
 func (p *selectPaint) textW(s string, size float32, weight int) float32 {
 	st := p.c.textStyle(size*p.u, weight, selWhite)
+	st.Family = p.curFont()
 	return p.c.measure(s, st) / p.u
 }
 
@@ -135,6 +147,116 @@ func (p *selectPaint) textShadowBox(s string, x, y, w, h, size float32, col rend
 	}
 	p.textBox(s, x+1.2, y+1.6, w, h, size, rgba(0, 0, 0, col.A*0.68), 700, align, 1)
 	p.textBox(s, x, y, w, h, size, col, 700, align, 1)
+}
+
+// textOutlinedBox 用 8 向细描边 + 阴影绘制自定义字体文字（原版木纹顶栏/彩色底的标题字）。
+func (p *selectPaint) textOutlinedBox(s string, x, y, w, h, size float32, col, outline render.Color, weight, align int) {
+	if s == "" {
+		return
+	}
+	p.textBox(s, x+1.4, y+2.0, w, h, size, rgba(0, 0, 0, 0.45*col.A), weight, align, 1)
+	offs := [8][2]float32{{-1.6, 0}, {1.6, 0}, {0, -1.6}, {0, 1.6}, {-1.2, -1.2}, {1.2, -1.2}, {-1.2, 1.2}, {1.2, 1.2}}
+	for _, o := range offs {
+		p.textBox(s, x+o[0], y+o[1], w, h, size, outline, weight, align, 1)
+	}
+	p.textBox(s, x, y, w, h, size, col, weight, align, 1)
+}
+
+// ── v3.72 原版公共菜单框：顶栏（MUSIC SELECT / ROUND 1ST / TIME）与底栏（按钮 + 提示） ──
+
+func (p *selectPaint) drawTopBar() {
+	p.font = fontSerif
+	// menu_up_base 770×158 @(-1,0)：木纹横幅 + 米色铭牌 + 右上紫色圆盘（树莓色星屑球）。
+	p.blitRaw("r6/menu/menu_up_base", -1, 0, 770, 158, 1)
+	if p.c.r.HasImage("r6/menu/timer_base_eff") {
+		p.blitRaw("r6/menu/timer_base_eff", vsTimerBaseX-6, vsTimerBaseY-6, 118, 118, 1)
+	}
+	p.blitRaw("r6/menu/timer_base", vsTimerBaseX, vsTimerBaseY, 106, 106, 1)
+	if p.c.r.HasImage("rfui/gmvs_time_eff_00") {
+		p.c.r.SetAdditive(true)
+		p.blitRaw("rfui/gmvs_time_eff_00", vsTimerBaseX+5, vsTimerBaseY+5, 96, 96, 0.8)
+		p.c.r.SetAdditive(false)
+	}
+	// 选曲页与原版一致固定显示 TIME 40（倒计时逻辑只在 GMVS 15 秒限时中使用）。
+	p.blitRaw("r6/menu/timer_as_04", vsTimerDigit0X, vsTimerDigitY, 44, 58, 1)
+	p.blitRaw("r6/menu/timer_as_00", vsTimerDigit1X, vsTimerDigitY, 44, 58, 1)
+	p.textOutlinedBox("TIME", vsTimerBaseX, 5, 106, 20, 14, selWhite, render.Hex(0x3a1660), 700, 1)
+
+	// 左侧木纹上的原版标题 MUSIC SELECT（文渊宋体加粗 + 深棕描边/奶油填充）。
+	p.textOutlinedBox("MUSIC SELECT", 30, 8, 390, 62, 39, render.Hex(0xfff2cf), render.Hex(0x3a1e0c), 700, 0)
+	// 中间米色铭牌显示 ROUND 1ST（深紫字）。
+	p.textBox("ROUND", 438, 14, 75, 22, 16, render.Hex(0x5b2b5e), 700, 0, 1)
+	p.textOutlinedBox("1ST", 506, 4, 140, 50, 36, render.Hex(0x5b2b5e), render.Hex(0xfff2cf), 700, 0)
+}
+
+// drawBottomBar 绘制原版 menu_under_base 底栏：上方提示语，木纹内三枚圆体按钮 + 右侧曲库摘要。
+func (p *selectPaint) drawBottomBar() {
+	s := p.s
+	oldFont := p.font
+	p.font = fontRound
+	defer func() { p.font = oldFont }()
+
+	p.blitRaw("r6/menu/menu_under_base", -1, 1230, 770, 130, 1)
+	// 提示语（放在底栏木纹下方留白带，不遮挡 5 行网格的最后一行；沿用原版居中细提示语风格）
+	hint := p.shrinkText(p.infoText(), 13.5, 712, 600)
+	p.textBox(hint, 28+1.2, 1327+1.6, 712, 20, 13.5, rgba(0, 0, 0, 0.76), 600, 0, 1)
+	p.textBox(hint, 28, 1327, 712, 20, 13.5, render.Hex(0xfff4dc), 600, 0, 1)
+
+	// 三枚胶囊按钮：选择歌曲目录 / 刷新曲库 / 子目录开关（均动态文字，不用烘焙日语按钮贴图）。
+	p.bottomButton(selectFolderBtnRect, "选择歌曲目录", render.Hex(0xd87828), render.Hex(0xf2b45c), p.s.hoverFolder, false)
+	p.bottomButton(selectRefreshRect, "刷新曲库", render.Hex(0x2f8a5a), render.Hex(0x66c58c), p.s.hoverRefresh, false)
+	subLabel := "子目录：开"
+	if !s.recursive {
+		subLabel = "仅当前目录"
+	}
+	p.bottomButton(selectTab0Rect, subLabel, render.Hex(0x7b4ab5), render.Hex(0xb88ae0), p.s.hoverTab >= 0, s.recursive)
+
+	// 右侧曲库摘要（两行圆体字）
+	line1 := "本地曲库"
+	if s.root == "" {
+		line1 = "尚未选择歌曲目录"
+	} else if s.scanning && s.total > 0 {
+		line1 = fmt.Sprintf("扫描中 %d / %d", s.scanned, s.total)
+	} else if s.scanning {
+		line1 = "正在扫描歌曲目录…"
+	} else {
+		line1 = fmt.Sprintf("本地曲库 · 共 %d 首", len(s.songs))
+	}
+	p.textBox(line1, 440, 1272, 312, 24, 15.5, selWhite, 700, 0, 1)
+	p.textBox(line1+".", 440+1.2, 1272+1.6, 312, 24, 15.5, rgba(0, 0, 0, 0.55), 700, 0, 1) // 阴影在下方会盖字，改为先影后字由下面补正
+	// 上一行顺序反了：重绘一次主字覆盖阴影偏移，保证白字在最上层。
+	p.textBox(line1, 440, 1272, 312, 24, 15.5, selWhite, 700, 0, 1)
+	line2 := "支持 .rb / .rbproj / .ply"
+	if s.root != "" {
+		base := filepath.Base(s.root)
+		if s.failed > 0 && !s.scanning {
+			line2 = fmt.Sprintf("目录：%s · 已跳过 %d 个无法解析文件", base, s.failed)
+		} else {
+			line2 = "目录：" + base
+		}
+	}
+	p.textBox(p.shrinkText(line2, 11, 310, 500), 440+1, 1298+1, 312, 18, 11, rgba(0, 0, 0, 0.7), 500, 0, 1)
+	p.textBox(p.shrinkText(line2, 11, 310, 500), 440, 1298, 312, 18, 11, render.Hex(0xffe9bc), 500, 0, 1)
+}
+
+// bottomButton 绘制底栏圆角渐变胶囊按钮（hover 白光边；active 加金色选中边）。
+func (p *selectPaint) bottomButton(r selectRect, label string, body, hi render.Color, hover, active bool) {
+	x, y, w, h := r.X, r.Y, r.W, r.H
+	rad := h / 2
+	p.roundRect(x+1, y+3, w, h, rad, rgba(0, 0, 0, 0.42))
+	p.roundRect(x-2, y-2, w+4, h+4, rad+2, rgba(255, 240, 196, 0.95))
+	p.roundRect(x-1, y-1, w+2, h+2, rad+1, render.Hex(0x5b3417))
+	// 竖向渐变：上亮下暗（用 3 层圆角叠出）
+	p.roundRect(x, y, w, h, rad, body)
+	p.roundRect(x+2, y+2, w-4, h*0.52, rad-2, hi)
+	p.roundRect(x+4, y+3, w-8, h*0.24, rad-4, rgba(255, 255, 255, 0.26))
+	if active {
+		p.roundBorder(x-3, y-3, w+6, h+6, rad+3, 2, rgba(0, 0, 0, 0), rgba(255, 232, 145, 0.95))
+	}
+	if hover {
+		p.roundBorder(x-2, y-2, w+4, h+4, rad+2, 2, rgba(0, 0, 0, 0), rgba(255, 255, 255, 0.85))
+	}
+	p.textShadowBox(p.shrinkText(label, 15, w-18, 700), x, y, w, h, 15, selWhite, 1)
 }
 
 func (p *selectPaint) shrinkText(s string, size, maxW float32, weight int) string {
@@ -203,21 +325,21 @@ func (a *App) drawSelectScreen(c *canvas) {
 	// 入场过渡：整页从下方 12px（逻辑）滑到原位（缓出），叠加 App 层全屏淡入。
 	enter := selectEaseOutCubic(s.enterT)
 	p.oy = (1 - enter) * 12
-
 	c.r.PushClip(vis)
-	// 顶部高光带（原版 768×6 浅青半透明；跟随裁切后的可视上边）
-	p.fillRect(0, selectTrimTop, selectLogicalW, 5.5, rgba(95, 212, 255, 0.53))
+	// v3.72：背景改用原版 r6/bg/bg_00（蓝天草坡山湖景，GMVS 同款）；缺失时退回深蓝渐变。
+	if !p.blitRaw("r6/bg/bg_00", 0, 0, selectLogicalW, selectLogicalH, 1) {
+		p.fillRect(0, 0, selectLogicalW, selectLogicalH, render.Hex(0x0a2a4d))
+	}
 
-	p.drawDirectoryCard()
-	p.drawProfileCard(selectProfileLeftRect, "friend_card_waku_01", "玩家", s.youName, s.youShop, s.youAvatar, s.youLevel, s.youSkill, s.youRank, s.hoverYouCard)
-	p.drawProfileCard(selectProfileRightRect, "friend_card_waku_02", "对手", s.rivalName, s.rivalShop, s.rivalAvatar, s.rivalLevel, s.rivalSkill, s.rivalRank, s.hoverRivalCard)
-	p.drawStatusStrip()
-	p.drawTabs()
+	// v3.72：去掉顶部三张信息卡（目录/玩家/对手），内容整体上移并补回原版顶底木纹框；
+	// 曲目网格扩到 3 列 × 5 行。
 	p.drawMainPanel()
 	p.drawSortBar()
 	p.drawInfoBar()
 	p.drawPositionBar()
 	p.drawCardGrid()
+	p.drawTopBar()
+	p.drawBottomBar()
 	p.drawSortPopup()
 	p.drawGenrePopup()
 	p.drawGenrePicker()
@@ -460,7 +582,7 @@ func (p *selectPaint) drawCoverImage(so *selectSong, x, y, w, h float32) {
 }
 
 func (p *selectPaint) drawMainPanel() {
-	ox, oy := float32(8), float32(395)
+	ox, oy := float32(8), selectMainY
 	so := p.s.activeSong()
 	// v3.66：切换曲目/难度时主面板动态内容淡入 + 轻微上移（约 0.15s）；底板与四角装饰不参与动画。
 	me := selectEaseOutCubic(p.s.mainAnim)
@@ -475,14 +597,14 @@ func (p *selectPaint) drawMainPanel() {
 		p.blitGeo("r6/music/main_kazari_ball_b", ox+14, oy+12, 16, 16, 1)
 		p.blitGeo("r6/music/main_kazari_ball_b", ox+724, oy+243, 16, 16, 1)
 		animOn()
-		p.blitGeo("r6/music/main_mj_base_b", ox+36, oy+26, 218, 218, 1)
-		p.drawCoverImage(nil, 47, 424, 212, 212)
-		p.textBox("尚未选择歌曲目录", 277, 438, 214, 26, 16, selInk, 700, 0, 1)
-		p.textBox("支持 .rb / .rbproj / .ply", 277, 474, 214, 20, 12, selInkSoft, 400, 0, 1)
-		p.textBox("点击左上角「歌曲目录」卡", 277, 500, 214, 20, 12, selInkSoft, 400, 0, 1)
-		p.textBox("选择歌曲所在文件夹后即可选曲", 277, 522, 214, 20, 12, selInkSoft, 400, 0, 1)
-		p.blitRaw("r6/music/main_decide_bt_base", 504, 557, 240, 90, 0.4)
-		p.textBox("游玩此乐曲", 504+29, 557+25, 182, 40, 22, rgba(255, 255, 255, 0.7), 700, 1, 1)
+		p.blitGeo("r6/music/main_mj_base_b", selectCoverRect.X, selectCoverRect.Y, 218, 218, 1)
+		p.drawCoverImage(nil, selectCoverImgRect.X, selectCoverImgRect.Y, 212, 212)
+		p.textBox("尚未选择歌曲目录", 277, oy+43, 214, 26, 16, selInk, 700, 0, 1)
+		p.textBox("支持 .rb / .rbproj / .ply", 277, oy+79, 214, 20, 12, selInkSoft, 400, 0, 1)
+		p.textBox("点击左下角「选择歌曲目录」", 277, oy+105, 214, 20, 12, selInkSoft, 400, 0, 1)
+		p.textBox("选择歌曲所在文件夹后即可选曲", 277, oy+127, 214, 20, 12, selInkSoft, 400, 0, 1)
+		p.blitRaw("r6/music/main_decide_bt_base", selectDecideRect.X, selectDecideRect.Y, 240, 90, 0.4)
+		p.textBox("游玩此乐曲", selectDecideRect.X+29, selectDecideRect.Y+25, 182, 40, 22, rgba(255, 255, 255, 0.7), 700, 1, 1)
 		animOff()
 		return
 	}
@@ -495,11 +617,11 @@ func (p *selectPaint) drawMainPanel() {
 
 	// 封面 212×212 @ (47,424)，外框 218×218 @ (44,421)：先画原版金属外框，再把曲绘盖在框内，
 	// 否则底板会把曲绘整个盖成缺省 mj_none（v3.67 修复）。
-	p.blitGeo("r6/music/main_mj_base_b", ox+36, oy+26, 218, 218, 1)
-	p.drawCoverImage(so, 47, 424, 212, 212)
+	p.blitGeo("r6/music/main_mj_base_b", selectCoverRect.X, selectCoverRect.Y, 218, 218, 1)
+	p.drawCoverImage(so, selectCoverImgRect.X, selectCoverImgRect.Y, 212, 212)
 	if p.s.hoverCover && !p.s.coverOpen {
-		p.roundRect(47, 424, 212, 212, 4, rgba(255, 255, 255, 0.10))
-		p.roundBorder(44, 421, 218, 218, 8, 2, rgba(0, 0, 0, 0), rgba(255, 226, 140, 0.85))
+		p.roundRect(selectCoverImgRect.X, selectCoverImgRect.Y, 212, 212, 4, rgba(255, 255, 255, 0.10))
+		p.roundBorder(selectCoverRect.X, selectCoverRect.Y, 218, 218, 8, 2, rgba(0, 0, 0, 0), rgba(255, 226, 140, 0.85))
 	}
 
 	// 曲名 / 艺术家
@@ -527,7 +649,7 @@ func (p *selectPaint) drawMainPanel() {
 	for i := 0; i < 4; i++ {
 		key := selectDiffKeys[i]
 		r := selectBadgeRect(i)
-		bx, by := r.X, float32(581)
+		bx, by := r.X, r.Y
 		if !so.Has[i] {
 			p.blitGeo("r6/music/main_dif_base_"+key, bx, by, 52, 52, 0.34)
 			continue
@@ -562,8 +684,8 @@ func (p *selectPaint) drawMainPanel() {
 	if p.s.hoverDecide {
 		p.roundRect(dr.X+10, dr.Y+10, dr.W-20, dr.H-20, 24, rgba(255, 255, 255, 0.10))
 	}
-	p.textBox("游玩此乐曲", dr.X+29+1, dr.Y+25+2, 182, 40, 23, rgba(60, 8, 90, 0.75), 700, 1, 1)
-	p.textBox("游玩此乐曲", dr.X+29, dr.Y+25, 182, 40, 23, render.Hex(0x3d0c5c), 700, 1, 1)
+	// 官方按钮字为白字 + 深紫描边（与 GMVS「开始游玩」一致），不是深紫字。
+	p.textOutlinedBox("游玩此乐曲", dr.X+29, dr.Y+24, 182, 42, 24, render.Hex(0xfff4ff), render.Hex(0x3d0c5c), 700, 1)
 }
 
 // ── 排序条 ────────────────────────────────────────────────────────────────
@@ -573,16 +695,17 @@ func (p *selectPaint) drawMainPanel() {
 // 通关 5 / 评级 8 / 技能率 10）。
 func (p *selectPaint) drawSortBar() {
 	s := p.s
-	p.blitGeo("r6/music/sort_base", 0, 665, 768, 52, 1)
+	sy := selectSortY
+	p.blitGeo("r6/music/sort_base", 0, sy, 768, 52, 1)
 
-	// 排序按钮 92×32 @ (6,675)
+	// 排序按钮 92×32 @ (6,675)（整体随排序条上移到 selectSortY+10）
 	def := selectSortModes[s.sortMode%len(selectSortModes)]
 	if s.hoverSort || s.sortOpen {
-		p.roundRect(4, 673, 96, 36, 6, rgba(255, 255, 255, 0.14))
+		p.roundRect(4, sy+8, 96, 36, 6, rgba(255, 255, 255, 0.14))
 	}
-	p.blitRaw("r6/music/"+def.tex, 6, 675, 92, 32, 1)
-	p.textShadowBox("排序", 6, 675.5, 92, 12, 8.5, selWhite, 1)
-	p.textShadowBox(p.shrinkText(def.label, 15, 86, 700), 6, 685, 92, 20, 15, selWhite, 1)
+	p.blitRaw("r6/music/"+def.tex, 6, sy+10, 92, 32, 1)
+	p.textShadowBox("排序", 6, sy+10.5, 92, 12, 8.5, selWhite, 1)
+	p.textShadowBox(p.shrinkText(def.label, 15, 86, 700), 6, sy+20, 92, 20, 15, selWhite, 1)
 
 	// 筛选按钮（原版底栏 shibori 条件按钮，未筛选用 genre_00_clean 底 + 「全部」）
 	shiboriKey := "00"
@@ -591,11 +714,11 @@ func (p *selectPaint) drawSortBar() {
 	}
 	filterLabel := s.filterSummary()
 	if s.hoverFilter || s.genreOpen {
-		p.roundRect(123, 673, 84, 38, 6, rgba(255, 255, 255, 0.14))
+		p.roundRect(123, sy+8, 84, 38, 6, rgba(255, 255, 255, 0.14))
 	}
-	p.blitRaw("r6/music/shibori_bt_genre_"+shiboriKey+"_clean", 127, 676, 76, 32, 1)
-	p.textShadowBox("筛选", 127, 676.5, 76, 12, 8.5, selWhite, 1)
-	p.textShadowBox(p.shrinkText(filterLabel, 14.5, 68, 700), 127, 686, 76, 20, 14.5, selGold, 1)
+	p.blitRaw("r6/music/shibori_bt_genre_"+shiboriKey+"_clean", 127, sy+11, 76, 32, 1)
+	p.textShadowBox("筛选", 127, sy+11.5, 76, 12, 8.5, selWhite, 1)
+	p.textShadowBox(p.shrinkText(filterLabel, 14.5, 68, 700), 127, sy+21, 76, 20, 14.5, selGold, 1)
 
 	// 右侧 jump_bt_*：随排序键切换素材与数量
 	defJ := selectJumpDefs[s.sortMode%len(selectJumpDefs)]
@@ -789,12 +912,12 @@ func (p *selectPaint) infoText() string {
 	}
 	if len(s.songs) == 0 {
 		if s.root == "" {
-			return "请点击上方「歌曲目录」卡选择歌曲所在文件夹，支持 .rb / .rbproj / .ply。"
+			return "请点击左下角「选择歌曲目录」选择歌曲所在文件夹，支持 .rb / .rbproj / .ply。"
 		}
 		if s.scanning {
 			return "正在扫描歌曲目录，请稍候…"
 		}
-		return "该目录下没有可用谱面，可点击「选择歌曲目录…」重新选择。"
+		return "该目录下没有可用谱面，可点击左下角「选择歌曲目录」重新选择。"
 	}
 	if s.coverOpen {
 		return "请选择「开始游戏」进入演奏，或选择「编辑谱面」在编辑器中打开。"
@@ -804,14 +927,18 @@ func (p *selectPaint) infoText() string {
 
 func (p *selectPaint) drawInfoBar() {
 	s := p.s
-	p.blitGeo("r6/music/info_base", 15, 716, 738, 48, 1)
+	oldFont := p.font
+	p.font = fontRound
+	defer func() { p.font = oldFont }()
+	iy := selectInfoY
+	p.blitGeo("r6/music/info_base", 15, iy, 738, 48, 1)
 	// v3.69：常驻流派快速切换条（参考图 ジャンル別 标签行）——点击直接筛选/取消流派。
 	if selectGenreBarVisible(s) {
 		if s.hoverGenreLabel || s.filter >= 0 {
 			p.roundRect(selectGenreLabelRect.X, selectGenreLabelRect.Y, selectGenreLabelRect.W, selectGenreLabelRect.H, 7, rgba(255, 214, 110, 0.16))
 		}
-		p.textShadowBox("流派", 18, 718, 62, 24, 15, selGold, 1)
-		p.textShadowBox("点击切换", 18, 738, 62, 16, 8.5, rgba(255, 240, 200, 0.92), 1)
+		p.textShadowBox("流派", 18, iy+2, 62, 24, 15, selGold, 1)
+		p.textShadowBox("点击切换", 18, iy+22, 62, 16, 8.5, rgba(255, 240, 200, 0.92), 1)
 		for i := 0; i < len(selectGenreLabels); i++ {
 			r := selectGenreTabRect(i)
 			if s.filter == i {
@@ -830,12 +957,13 @@ func (p *selectPaint) drawInfoBar() {
 		return
 	}
 	txt := p.shrinkText(p.infoText(), 15, 690, 700)
-	p.textShadowBox(txt, 22, 724, 724, 32, 15, selWhite, 1)
+	p.textShadowBox(txt, 22, iy+8, 724, 32, 15, selWhite, 1)
 }
 
 func (p *selectPaint) drawPositionBar() {
 	s := p.s
-	p.blitGeo("r6/music/position_base", 7, 761, 754, 26, 1)
+	py := selectPosY
+	p.blitGeo("r6/music/position_base", 7, py, 754, 26, 1)
 	frac := float32(0)
 	if ms := s.maxScroll(); ms > 0 {
 		frac = s.scrollX / ms
@@ -847,7 +975,7 @@ func (p *selectPaint) drawPositionBar() {
 		}
 	}
 	x := 22 + frac*(768-34-22)
-	p.blitGeo("r6/music/position_point", x, 763, 20, 22, 1)
+	p.blitGeo("r6/music/position_point", x, py+2, 20, 22, 1)
 }
 
 // ── 卡片网格 ──────────────────────────────────────────────────────────────
@@ -856,9 +984,9 @@ func (p *selectPaint) drawCardGrid() {
 	s := p.s
 	if len(s.order) == 0 {
 		if s.scanning {
-			p.textShadowBox("正在扫描歌曲目录…", 40, 900, 688, 30, 18, selWhite, 1)
+			p.textShadowBox("正在扫描歌曲目录…", 40, selectGridY+300, 688, 30, 18, selWhite, 1)
 		} else if s.root != "" {
-			p.textShadowBox("没有符合条件的曲目", 40, 900, 688, 30, 18, rgba(255, 255, 255, 0.75), 1)
+			p.textShadowBox("没有符合条件的曲目", 40, selectGridY+300, 688, 30, 18, rgba(255, 255, 255, 0.75), 1)
 		}
 		return
 	}
@@ -956,14 +1084,14 @@ func (p *selectPaint) drawCoverMenu() {
 	t := s.coverAnimEase()
 
 	// 封面内暗幕 + 金色描边（叠在封面上，不移位任何原版元素）
-	p.roundRect(47, 424, 212, 212, 6, render.Color{R: 0.07, G: 0.03, B: 0.14, A: 0.88 * alpha})
-	p.roundBorder(44, 421, 218, 218, 9, 2.2, rgba(0, 0, 0, 0), rgba(255, 222, 130, 0.92*alpha))
+	p.roundRect(selectCoverImgRect.X, selectCoverImgRect.Y, 212, 212, 6, render.Color{R: 0.07, G: 0.03, B: 0.14, A: 0.88 * alpha})
+	p.roundBorder(selectCoverRect.X, selectCoverRect.Y, 218, 218, 9, 2.2, rgba(0, 0, 0, 0), rgba(255, 222, 130, 0.92*alpha))
 
 	title := p.shrinkText(so.Title, 11, 184, 600)
-	p.textShadowBox(title, 61, 428, 184, 20, 11, render.Color{R: 1, G: 1, B: 1, A: alpha}, 1)
+	p.textShadowBox(title, 61, selectCoverImgRect.Y+4, 184, 20, 11, render.Color{R: 1, G: 1, B: 1, A: alpha}, 1)
 
-	// 中心 (153, 528) 缩放展开
-	const cx, cy = float32(153), float32(528)
+	// 中心 (153, 219) 缩放展开
+	cx, cy := float32(153), selectCoverImgRect.Y+104
 	sc := 0.86 + 0.14*t
 	withA := func(col render.Color) render.Color {
 		col.A *= alpha
@@ -989,7 +1117,7 @@ func (p *selectPaint) drawCoverMenu() {
 	p.roundBorder(er.X, er.Y, er.W, er.H, 24, 2, rgba(0, 0, 0, 0), withA(rgba(255, 224, 150, 0.85)))
 	p.textShadowBox("编辑谱面", er.X, er.Y, er.W, er.H, 19, withA(selWhite), 1)
 
-	p.textBox("点击封面收起", 59, 603, 188, 18, 9.5, rgba(255, 255, 255, 0.72*alpha), 400, 1, 1)
+	p.textBox("点击封面收起", 59, selectCoverImgRect.Y+179, 188, 18, 9.5, rgba(255, 255, 255, 0.72*alpha), 400, 1, 1)
 }
 
 // ── 编辑器右下角「选曲」悬浮按钮（位于「游戏演示」按钮正上方，同尺寸） ──────

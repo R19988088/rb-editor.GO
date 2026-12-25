@@ -44,14 +44,14 @@ func TestSelectTrimLayout(t *testing.T) {
 	if last.Y+last.H > selectLogicalH {
 		t.Fatalf("末行卡片超出画布: %.1f > %.1f", last.Y+last.H, selectLogicalH)
 	}
-	if selectProfileLeftRect.X+selectProfileLeftRect.W >= selectDirectoryCardRect.X {
-		t.Fatalf("左信息卡与目录卡重叠")
+	// v3.72：顶部三张信息卡已移除，改为 5 行网格 + 原版底栏按钮；底栏按钮必须完整落在木纹不透明区内且不超出画布。
+	for _, b := range []selectRect{selectFolderBtnRect, selectRefreshRect, selectTab0Rect} {
+		if b.X < 0 || b.X+b.W > selectLogicalW || b.Y < 1265 || b.Y+b.H > selectLogicalH {
+			t.Fatalf("底栏按钮超出木纹底栏或画布: %+v", b)
+		}
 	}
-	if selectProfileRightRect.X <= selectDirectoryCardRect.X+selectDirectoryCardRect.W {
-		t.Fatalf("右信息卡与目录卡重叠")
-	}
-	if selectProfileRightRect.X+selectProfileRightRect.W > selectLogicalW {
-		t.Fatalf("右信息卡超出画布")
+	if selectTab0Rect.X+selectTab0Rect.W >= selectLogicalW {
+		t.Fatalf("底栏按钮压到右侧曲库摘要区")
 	}
 }
 
@@ -62,7 +62,7 @@ func absF(v float32) float32 {
 	return v
 }
 
-// v3.66：顶部左右两张信息卡从 player.txt 读取资料并正常绘制/悬停。
+// v3.66/v3.72：选曲已移除顶部三卡，player.txt 资料仍在进入 GMVS 时使用。
 func TestSelectProfileCards(t *testing.T) {
 	dir := t.TempDir()
 	cfg := filepath.Join(dir, "player.txt")
@@ -88,21 +88,11 @@ func TestSelectProfileCards(t *testing.T) {
 	if !s.profileFresh {
 		t.Fatalf("进入选曲后资料应标记为新鲜（选曲→演示沿用）")
 	}
-	// 悬停命中左右信息卡
-	c := newCanvas(a, a.r)
-	box, u := selectBoxFor(c)
-	mx := box.L + (selectProfileLeftRect.X+selectProfileLeftRect.W/2)*u
-	my := box.T + (selectProfileLeftRect.Y+selectProfileLeftRect.H/2)*u
-	a.selectMouseMoveWin(mx, my)
-	if !s.hoverYouCard || s.hoverRivalCard {
-		t.Fatalf("左卡悬停失败: you=%v rival=%v", s.hoverYouCard, s.hoverRivalCard)
+	// v3.72：选曲顶部三卡已移除，悬停旧卡区域不应再命中左右卡；资料保留给 GMVS 使用。
+	a.Render() // 画一帧无 panic
+	if s.hoverYouCard || s.hoverRivalCard {
+		t.Fatalf("已移除的信息卡不应再被悬停: you=%v rival=%v", s.hoverYouCard, s.hoverRivalCard)
 	}
-	rx := box.L + (selectProfileRightRect.X+selectProfileRightRect.W/2)*u
-	a.selectMouseMoveWin(rx, my)
-	if s.hoverYouCard || !s.hoverRivalCard {
-		t.Fatalf("右卡悬停失败: you=%v rival=%v", s.hoverYouCard, s.hoverRivalCard)
-	}
-	a.Render() // 画一帧（含两卡）无 panic
 	if got := selectSkillText(3286); got != "3,286" {
 		t.Fatalf("TOTAL SKILL 格式错误: %q", got)
 	}

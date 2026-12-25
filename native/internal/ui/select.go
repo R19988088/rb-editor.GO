@@ -16,25 +16,26 @@ import (
 	"rbeditor/internal/win32"
 )
 
-// v3.64：悠久（6 代）皮肤选曲画面（MUSIC SELECT）。
+// v3.72：顶部三张信息卡（歌曲目录 / 玩家 / 对手）整体移除，原位置交给原版 menu_up_base 顶栏
+//（木纹 + 米色铭牌 + 右上计时球，不透明高度 86，计时球伸到 y≈150）。
+// 下面的主面板 / 排序条 / 信息条 / 位置条整体上移，曲目网格由 3 行扩到 5 行，底部补回
+// menu_under_base 木纹底栏（选择歌曲目录 / 刷新 / 子目录切换 + 提示语）。
 //
-// 与原版 / RB_悠久 相同的 768×1360 逻辑布局：
-//   - 顶部好友卡位 → 改为「歌曲目录」卡片：显示当前目录 / 已扫描数量 / 「选择歌曲目录…」按钮；
-//   - 好友切换条 → 「本地曲库」状态 + 歌曲数量 + 刷新；
-//   - 两个页签 → 「全部曲目（含子目录）」/「仅当前目录」；
-//   - 中间主面板（曲绘/曲名/艺术家/BPM/难度徽章/游玩此乐曲按钮）保持原版位置；
-//     点击封面在原位展开操作菜单：「开始游戏」/「编辑谱面」，不移动、不挤压任何原版元素；
-//   - 排序条（排序/筛选/1..15 级跳转）、信息条、位置条、三行卡片网格全部沿用原版坐标。
+//	 y=0..86      menu_up_base（MUSIC SELECT / ROUND 1ST / TIME 40）
+//	 y=86..356    主面板 752×270
+//	 y=356..408   排序条 768×52
+//	 y=409..457   信息条 / 常驻流派条 738×48
+//	 y=457..483   位置条 754×26
+//	 y=485..1257  曲目网格 3 列 × 5 行（步进 154）
+//	 y=1230..1360 menu_under_base 底栏
 //
-// 用户手动选择歌曲目录后自动扫描其中 .rb / .rbproj / .ply（后台进行，边扫边显示）。
+// 与原版 / RB_悠久 相同的 768×1360 逻辑布局。
+// 用户手动选择歌曲目录（底栏左一按钮）后自动扫描其中 .rb / .rbproj / .ply（后台进行，边扫边显示）。
 
 const (
 	selectLogicalW = 768.0
 	selectLogicalH = 1360.0
 
-	// v3.67：游戏窗口本身锁定官方 768×1360 比例，选曲恢复整幅原版构图（不再裁掉上下空位）：
-	// 可视逻辑区即 [0, 1360]，顶部好友卡 y=57、网格 787/941/1095、末行底 1251 均落在窗口内，
-	// 顶部/底部余白由整窗蓝渐变背景补全（铺满窗口，无黑边）。
 	selectTrimTop    = 0.0
 	selectTrimBottom = 1360.0
 
@@ -42,7 +43,18 @@ const (
 	selectCardH      = 156.0
 	selectCardStride = 328.0
 	selectRowStride  = 154.0
-	selectGridCols   = 3
+	// v3.72：每列 5 行（原 3 行），列优先 snake 排布；selectGridCols 名称保留为历史别名 = 每列行数。
+	selectGridRows = 5
+	selectGridCols = selectGridRows
+
+	// 纵向基准（v3.72 去掉顶部卡片后的新布局）
+	selectTopBarH   = float32(86)  // menu_up_base 木纹栏不透明下沿
+	selectMainY     = float32(86)  // 主面板顶
+	selectSortY     = float32(356) // 排序条顶
+	selectInfoY     = float32(409) // info_base 顶（48 高）
+	selectGenreTabY = float32(413) // 常驻流派标签顶（info_base + 4）
+	selectPosY      = float32(457) // position_base 顶（26 高）
+	selectGridY     = float32(485) // 网格首行顶（5 行末行底 1257，底栏不透明起始 1265）
 )
 
 type selectRect struct{ X, Y, W, H float32 }
@@ -54,42 +66,41 @@ func (r selectRect) contains(x, y float32) bool {
 // ── 原版布局几何（逻辑 768×1360 坐标） ───────────────────────────────────────
 
 var (
-	// 歌曲目录卡（原好友卡位 190×310 @ (289,57)）
-	selectDirectoryCardRect = selectRect{289, 57, 190, 310}
-	selectFolderBtnRect     = selectRect{305, 298, 158, 50}
+	// v3.72：顶部三张信息卡与好友切换条/页签全部移除，控制移到原版底栏（menu_under_base）。
+	// 底栏按钮热区（逻辑坐标；绘制在木纹底栏 y=1272..1318 内）：
+	selectFolderBtnRect = selectRect{26, 1272, 156, 46}  // 选择歌曲目录（原目录卡按钮位）
+	selectRefreshRect   = selectRect{190, 1272, 104, 46} // 刷新曲库
+	selectTab0Rect      = selectRect{302, 1272, 128, 46} // 子目录递归开关（全部曲目 / 仅当前目录）
+	selectTab1Rect      = selectTab0Rect
 
-	// v3.66：原版 4 人匹配的左右好友卡位 → 补全为「玩家」「对手」两张信息卡（同尺寸 190×310，对称于中心卡）。
-	selectProfileLeftRect  = selectRect{70, 57, 190, 310}
-	selectProfileRightRect = selectRect{508, 57, 190, 310}
+	// v3.72：顶部三卡已移除；以下空矩形只让旧的未调用绘制函数保持可编译，命中检测不再引用。
+	selectDirectoryCardRect = selectRect{}
+	selectProfileLeftRect   = selectRect{}
+	selectProfileRightRect  = selectRect{}
+	selectSkillBarRect      = selectRect{}
 
-	// 原版好友卡底部 TOTAL SKILL 条（friend_card_as_bg 154×34 @ 卡内 (18,257)）
-	selectSkillBarRect = selectRect{18, 257, 154, 34}
-
-	selectRefreshRect = selectRect{676, 358, 84, 42}
-	selectTab0Rect    = selectRect{25, 361, 140, 36}
-	selectTab1Rect    = selectRect{196, 361, 140, 36}
-
-	selectMainPanelRect = selectRect{8, 395, 752, 270}
-	selectCoverRect     = selectRect{44, 421, 218, 218}
-	selectCoverImgRect  = selectRect{47, 424, 212, 212}
-	selectDecideRect    = selectRect{504, 557, 240, 90}
+	selectMainPanelRect = selectRect{8, selectMainY, 752, 270}
+	selectCoverRect     = selectRect{44, selectMainY + 26, 218, 218}
+	selectCoverImgRect  = selectRect{47, selectMainY + 29, 212, 212}
+	selectDecideRect    = selectRect{504, selectMainY + 162, 240, 90}
 
 	// 封面展开后的操作菜单（位于封面框内，不改变原版布局）
-	selectCoverStartRect = selectRect{59, 456, 188, 64}
-	selectCoverEditRect  = selectRect{59, 536, 188, 64}
+	selectCoverStartRect = selectRect{59, selectMainY + 61, 188, 64}
+	selectCoverEditRect  = selectRect{59, selectMainY + 141, 188, 64}
 
-	selectSortRect   = selectRect{4, 671, 100, 40}
-	selectFilterRect = selectRect{118, 672, 94, 40}
+	// 排序条（原 y=665 → 上移 309）
+	selectSortRect   = selectRect{4, selectSortY + 6, 100, 40}
+	selectFilterRect = selectRect{118, selectSortY + 7, 94, 40}
 	selectJumpX0     = float32(222)
 	selectJumpStep   = float32(35)
-	selectJumpY      = float32(676)
+	selectJumpY      = selectSortY + 11
 	selectJumpSize   = float32(30)
 
-	selectPositionRect = selectRect{7, 761, 754, 26}
+	selectPositionRect = selectRect{7, selectPosY, 754, 26}
 
 	// 原版排序弹层 sort_select_base 124×414（本地 base (3,0)，8 行 sort_bt_title_*_clean 步进 50）：
 	// 从底栏排序按钮上方展开，底边正好贴住 sort_base 顶边 y=665。
-	selectSortPopupRect = selectRect{3, 251, 124, 414}
+	selectSortPopupRect = selectRect{3, selectSortY, 124, 414}
 	// 原版筛选弹层 shibori_select_base 730×584（dl_m_shibori_select.json 实测 @ (20,86)）。
 	selectGenrePopupRect   = selectRect{20, 86, 730, 584}
 	selectShiboriPopupRect = selectGenrePopupRect
@@ -97,7 +108,7 @@ var (
 
 // v3.68：排序弹层 8 行（每行 50 步进，与 dl_m_sort_select_base.json 本地 (15,7+50i) 对应）。
 func selectSortRowRect(i int) selectRect {
-	return selectRect{18, 258 + 50*float32(i), 100, 48}
+	return selectRect{18, selectSortY + 7 + 50*float32(i), 100, 48}
 }
 
 // v3.68：原版 shibori_select 弹层各条件按钮坐标（来自 dl_m_shibori_select.json 实测）：
@@ -145,7 +156,6 @@ func selectGenreBtnRect(i int) selectRect { return selectShiboriGenreRect(i) }
 // 左侧金色「流派 / 点击切换」标签 + 7 个彩色流派标签（复用 shibori_bt_genre_XX_clean 素材）。
 // 点击标签直接筛选该流派，再点已选中的标签 = 取消（回到全部）；点击左侧标签也可清除流派筛选。
 const (
-	selectGenreTabY    = float32(724)
 	selectGenreTabW    = float32(88)
 	selectGenreTabH    = float32(32)
 	selectGenreTabX0   = float32(84)
@@ -153,7 +163,7 @@ const (
 )
 
 var selectGenreShortLabels = [7]string{"J-POP/动漫", "游戏", "综艺", "原创", "东方改编", "VOCALOID", "ひなビタ♪"}
-var selectGenreLabelRect = selectRect{18, 718, 62, 44}
+var selectGenreLabelRect = selectRect{18, selectInfoY + 2, 62, 44}
 
 func selectGenreTabRect(i int) selectRect {
 	return selectRect{selectGenreTabX0 + selectGenreTabStep*float32(i), selectGenreTabY, selectGenreTabW, selectGenreTabH}
@@ -209,7 +219,7 @@ func selectGenrePickAt(lx, ly float32) int {
 }
 
 func selectBadgeRect(i int) selectRect {
-	return selectRect{274 + 54*float32(i), 581, 52, 56}
+	return selectRect{274 + 54*float32(i), selectMainY + 186, 52, 56}
 }
 
 func selectLevelJumpRect(i int) selectRect {
@@ -217,13 +227,13 @@ func selectLevelJumpRect(i int) selectRect {
 }
 
 func selectCardSlotRect(slot int, scrollX float32) selectRect {
-	col, row := slot/selectGridCols, slot%selectGridCols
+	col, row := slot/selectGridRows, slot%selectGridRows
 	if row < 0 {
-		row += selectGridCols
+		row += selectGridRows
 	}
 	return selectRect{
 		X: 4 + selectCardStride*float32(col) - scrollX,
-		Y: 787 + selectRowStride*float32(row),
+		Y: selectGridY + selectRowStride*float32(row),
 		W: selectCardW, H: selectCardH,
 	}
 }
@@ -1429,7 +1439,8 @@ func selectLogicalAt(c *canvas, x, y float32) (lx, ly float32, ok bool) {
 }
 
 func (s *selectState) cardAt(lx, ly float32) int {
-	if ly < 787 {
+	// v3.72：网格区从 selectGridY(485) 到 5 行末行底(1257)；底栏/信息条/位置条都不命中卡片。
+	if ly < selectGridY || ly >= selectGridY+4*selectRowStride+selectCardH {
 		return -1
 	}
 	for slot := range s.order {
@@ -1910,8 +1921,8 @@ func (a *App) selectMouseDownWin(x, y float32) {
 		return
 	}
 
-	// 歌曲目录卡 / 「选择歌曲目录…」按钮
-	if selectFolderBtnRect.contains(lx, ly) || (s.root == "" && selectDirectoryCardRect.contains(lx, ly)) {
+	// 歌曲目录（底栏左一按钮）/ 刷新 / 子目录开关
+	if selectFolderBtnRect.contains(lx, ly) {
 		a.selectSE("sys_common_ok", 0.6)
 		a.selectChooseFolder()
 		return
@@ -1924,20 +1935,13 @@ func (a *App) selectMouseDownWin(x, y float32) {
 		}
 		return
 	}
-	// 页签：全部曲目（递归）/ 仅当前目录
-	if selectTab0Rect.contains(lx, ly) || selectTab1Rect.contains(lx, ly) {
-		target := 0
-		if selectTab1Rect.contains(lx, ly) {
-			target = 1
-		}
-		wantRec := target == 0
-		if s.recursive != wantRec {
-			s.recursive = wantRec
-			a.selectRecursiveSaved = wantRec
-			a.selectSE("sys_tab_change", 0.6)
-			if s.root != "" {
-				a.startSelectScan()
-			}
+	// 子目录开关（原页签）：全部曲目（含子目录）⇄ 仅当前目录
+	if selectTab0Rect.contains(lx, ly) {
+		s.recursive = !s.recursive
+		a.selectRecursiveSaved = s.recursive
+		a.selectSE("sys_tab_change", 0.6)
+		if s.root != "" {
+			a.startSelectScan()
 		}
 		return
 	}
@@ -2091,13 +2095,11 @@ func (a *App) selectMouseMoveWin(x, y float32) {
 		}
 		return
 	}
-	s.hoverFolder = selectFolderBtnRect.contains(lx, ly) || (s.root == "" && selectDirectoryCardRect.contains(lx, ly))
+	s.hoverFolder = selectFolderBtnRect.contains(lx, ly)
 	s.hoverRefresh = selectRefreshRect.contains(lx, ly)
 	s.hoverTab = -1
 	if selectTab0Rect.contains(lx, ly) {
 		s.hoverTab = 0
-	} else if selectTab1Rect.contains(lx, ly) {
-		s.hoverTab = 1
 	}
 	s.hoverCover = false
 	s.hoverDecide = false
@@ -2119,7 +2121,7 @@ func (a *App) selectMouseMoveWin(x, y float32) {
 	s.hoverYouCard = !s.coverOpen && selectProfileLeftRect.contains(lx, ly)
 	s.hoverRivalCard = !s.coverOpen && selectProfileRightRect.contains(lx, ly)
 	s.hoverCard = -1
-	if !s.coverOpen && ly >= 787 {
+	if !s.coverOpen && ly >= selectGridY && ly < selectGridY+4*selectRowStride+selectCardH {
 		s.hoverCard = s.cardAt(lx, ly)
 	}
 }

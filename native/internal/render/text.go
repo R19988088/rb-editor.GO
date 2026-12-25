@@ -80,7 +80,13 @@ func (r *Renderer) textFormat(st TextStyle) uintptr {
 	if r.dwrite == 0 {
 		return 0
 	}
-	family := win32.UTF16(st.Family)
+	// v3.72：私有字体集合不能直接传给 CreateTextFormat；先用系统族占位，
+	// 真正的族名与字体集合在 textLayout 创建后由 applyCustomFont 整段覆盖。
+	createFamily := st.Family
+	if r.fontCollections[st.Family] != 0 {
+		createFamily = "Segoe UI"
+	}
+	family := win32.UTF16(createFamily)
 	locale := win32.UTF16("zh-CN")
 	var f uintptr
 	hr := win32.ComMethod(r.dwrite, dwCreateTextFormat,
@@ -130,7 +136,7 @@ func (r *Renderer) textFormat(st TextStyle) uintptr {
 
 // textLayout 返回缓存的 IDWriteTextLayout：同类文本只在首次出现时创建布局（含 shaping/换行/对齐
 // 与 tabular-nums OpenType 特性），之后每帧直接 DrawTextLayout，避免 D2D DrawText 每帧内部重建布局。
-func (r *Renderer) textLayout(text string, format uintptr, w, h float32, opts uintptr, tabular bool) uintptr {
+func (r *Renderer) textLayout(text string, format uintptr, family string, w, h float32, opts uintptr, tabular bool) uintptr {
 	if format == 0 || r.dwrite == 0 || text == "" {
 		return 0
 	}
@@ -153,6 +159,7 @@ func (r *Renderer) textLayout(text string, format uintptr, w, h float32, opts ui
 	if win32.ComFailed(hr) || layout == 0 {
 		return 0
 	}
+	r.applyCustomFont(layout, family, len(u))
 	if tabular {
 		if !r.applyTnum(layout) {
 			win32.ComRelease(&layout)
@@ -200,7 +207,7 @@ func (r *Renderer) Text(text string, rect Rect, st TextStyle) {
 	if st.NoClip {
 		opts = 0
 	}
-	if layout := r.textLayout(text, format, rect.W(), rect.H(), opts, st.Tabular); layout != 0 {
+	if layout := r.textLayout(text, format, st.Family, rect.W(), rect.H(), opts, st.Tabular); layout != 0 {
 		win32.ComMethod(r.rt, rtDrawTextLayout, packPoint(rect.L, rect.T), layout, brush, opts, 0)
 		return
 	}
@@ -256,6 +263,7 @@ func (r *Renderer) Measure(text string, st TextStyle) (float32, float32) {
 		uintptr(unsafe.Pointer(&u[0])), uintptr(len(u)), format,
 		f32(big), f32(big), uintptr(unsafe.Pointer(&layout)))
 	runtime.KeepAlive(u)
+	r.applyCustomFont(layout, st.Family, len(u))
 	if win32.ComFailed(hr) || layout == 0 {
 		return 0, 0
 	}
