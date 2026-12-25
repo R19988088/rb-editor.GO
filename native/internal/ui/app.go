@@ -74,6 +74,10 @@ type App struct {
 	demoFrameStyle     int              // v3.54：悠久演奏模式街机框体风格（0..5 → gmframe_00..05）
 	demoAvatarYou      int              // v3.61：悠久演奏框体左下 YOU 头像（characard_s_000..085，随机）
 	demoAvatarRival    int              // v3.61：悠久演奏框体右下 RIVAL 头像（characard_s_000..085，随机）
+	demoYouName        string           // v3.65：悠久框体左下玩家名（默认随机，player.txt 可固定）
+	demoRivalName      string           // v3.65：悠久框体右下对手名
+	demoYouShop        string           // v3.65：悠久框体左下店铺名
+	demoRivalShop      string           // v3.65：悠久框体右下店铺名
 	demoBestAR         map[string]int   // v3.63：本次会话内各曲目/难度的历史最佳达成率（×100 bp），用于结算 PREV BEST
 	diffDrag           *diffDragState   // 顶部难度页签按下/左右拖拽（调该难度的等级 1..12）
 	offDrag            *offsetDragState // 右侧栏「谱面 offset」字段拖拽调值
@@ -172,8 +176,8 @@ type App struct {
 	demoSE *demoSEBank
 
 	// v3.64：悠久选曲画面（5 代/6 代原版 MUSIC SELECT 皮肤 UI）；select.go / select_ui.go
-	selectUI      *selectState
-	selectBtnHov  bool
+	selectUI     *selectState
+	selectBtnHov bool
 	// 选曲「开始游戏」：等新载入的音频解码/应用完成后再进入演示，避免开场无声
 	pendingDemoStart bool
 	audioLoadedEpoch int

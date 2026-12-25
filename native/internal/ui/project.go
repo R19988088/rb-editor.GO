@@ -252,14 +252,14 @@ func snapshotOfChart(c *chart.ChartData) chartSnapshot {
 		c = chart.EmptyChart(150)
 	}
 	return chartSnapshot{
-		Notes:      cloneNotes(c.Notes),
-		Chains:     cloneGroups(c.Chains),
-		BPMEvents:  append([]chart.BpmEvent(nil), c.BpmEvents...),
-		Meters:     append([]chart.MeterEvent(nil), c.Meters...),
-		Links:      append([]chart.Link(nil), c.Links...),
-		FlyTime:    c.FlyTime,
-		Version:    c.Version,
-		OffsetMS:   chart.ChartOffset(c),
+		Notes:     cloneNotes(c.Notes),
+		Chains:    cloneGroups(c.Chains),
+		BPMEvents: append([]chart.BpmEvent(nil), c.BpmEvents...),
+		Meters:    append([]chart.MeterEvent(nil), c.Meters...),
+		Links:     append([]chart.Link(nil), c.Links...),
+		FlyTime:   c.FlyTime,
+		Version:   c.Version,
+		OffsetMS:  chart.ChartOffset(c),
 	}
 }
 
@@ -304,7 +304,7 @@ func chartFromRbChart(c *rb.RbChart, seed int) *chart.ChartData {
 	for _, b := range c.Bpms {
 		bpms = append(bpms, chart.BpmEvent{Time: float64(b.Time), Bpm: b.Bpm})
 	}
-	return &chart.ChartData{
+	out := &chart.ChartData{
 		Notes:     notes,
 		Chains:    rb.ChartChains(c),
 		BpmEvents: chart.BpmEventsFromChart(c.Bpm, bpms),
@@ -312,6 +312,13 @@ func chartFromRbChart(c *rb.RbChart, seed int) *chart.ChartData {
 		Version:   float64(c.Version),
 		FlyTime:   chart.CommonFly(notes, 2400),
 	}
+	// 6 代（v20）谱面的时间直接对应音频时间：原版包没有 5 代客户端固定 1500ms 前导，
+	// 默认 offset 必须为 0，否则悠久谱面音频会比谱面早约 1.5 秒。
+	if c.Version == 20 {
+		zero := 0.0
+		out.OffsetMS = &zero
+	}
+	return out
 }
 
 // clearEditTransients 清理编辑中的瞬时状态（选择/拖拽/粘贴预览/菜单等）。

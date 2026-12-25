@@ -3,10 +3,12 @@ package ui
 import (
 	"errors"
 	"math"
+	"math/rand"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"rbeditor/internal/render"
 	"rbeditor/internal/win32"
@@ -70,7 +72,21 @@ var (
 	selectJumpSize   = float32(30)
 
 	selectPositionRect = selectRect{7, 761, 754, 26}
+
+	// 原版排序弹层 sort_select_base @(100,665,122,412)：8 行 sort_bt_title_*_clean，步进 50。
+	selectSortPopupRect = selectRect{100, 665, 122, 412}
+	// 原版筛选（流派）弹层 genre_select_base_clean @(20,540,728,280)：3 列 2 行，步进 (226,96)。
+	selectGenrePopupRect = selectRect{20, 540, 728, 280}
 )
+
+func selectSortRowRect(i int) selectRect {
+	return selectRect{115, 672 + 50*float32(i), 100, 48}
+}
+
+func selectGenreBtnRect(i int) selectRect {
+	col, row := i%3, i/3
+	return selectRect{66 + 226*float32(col), 619 + 96*float32(row), 184, 60}
+}
 
 func selectBadgeRect(i int) selectRect {
 	return selectRect{274 + 54*float32(i), 581, 52, 56}
@@ -104,6 +120,10 @@ var selectSortModes = []selectSortDef{
 	{"sort_bt_title_musicname_clean", "曲名顺"},
 	{"sort_bt_title_artistname_clean", "艺术家顺"},
 	{"sort_bt_title_genre_clean", "BPM顺"},
+	{"sort_bt_title_clear_clean", "等级逆"},
+	{"sort_bt_title_rank_clean", "曲名逆"},
+	{"sort_bt_title_skillpoint_clean", "艺术家逆"},
+	{"sort_bt_title_skillrate_clean", "BPM逆"},
 }
 
 var selectFilterLabels = [5]string{"全部", "Basic", "Medium", "Hard", "Special"}
@@ -173,6 +193,25 @@ type selectState struct {
 	hoverStart   bool
 	hoverEdit    bool
 
+	// 原版弹层（排序 8 行 / 筛选 5 项）
+	sortOpen       bool
+	genreOpen      bool
+	hoverSortOpt   int
+	hoverFilterOpt int
+
+	// 顶部目录卡随机角色头像（characard_s_000..085）
+	avatar int
+
+	// 选曲预览（.rb 包内 pre）：后台解码通过 preCh 回传
+	preCh        chan selectPreviewMsg
+	preGen       int
+	preTarget    string
+	preDue       time.Time
+	preBusy      bool
+	preCachePath string
+	preCachePCM  []float32
+	preCacheRate int
+
 	pressCard       int
 	dragStartX      float32
 	dragStartScroll float32
@@ -186,15 +225,18 @@ type selectState struct {
 func (a *App) ensureSelectState() *selectState {
 	if a.selectUI == nil {
 		a.selectUI = &selectState{
-			filter:     -1,
-			recursive:  true,
-			sortMode:   0,
-			scanCh:     make(chan selectScanMsg, 256),
-			hoverTab:   -1,
-			hoverBadge: -1,
-			hoverLevel: -1,
-			hoverCard:  -1,
-			pressCard:  -1,
+			filter:         -1,
+			recursive:      true,
+			sortMode:       0,
+			scanCh:         make(chan selectScanMsg, 256),
+			hoverTab:       -1,
+			hoverBadge:     -1,
+			hoverLevel:     -1,
+			hoverCard:      -1,
+			hoverSortOpt:   -1,
+			hoverFilterOpt: -1,
+			avatar:         rand.Intn(demoRFAvatarCount),
+			pressCard:      -1,
 		}
 	}
 	s := a.selectUI
@@ -216,6 +258,11 @@ func (a *App) openSelectScreen() {
 	s.active = true
 	s.returnToSelect = false
 	s.coverOpen = false
+	s.sortOpen = false
+	s.genreOpen = false
+	s.hoverSortOpt = -1
+	s.hoverFilterOpt = -1
+	s.avatar = rand.Intn(demoRFAvatarCount)
 	s.pressCard = -1
 	s.dragging = false
 	// 调试/自动化：允许通过 RB_SELECT_DIR 指定初始曲库目录，进入选曲即开始扫描。
@@ -227,7 +274,7 @@ func (a *App) openSelectScreen() {
 			}
 		}
 	}
-	a.selectSE("sys_window_open", 0.42)
+	a.selectEnterAudio()
 }
 
 func (a *App) exitSelectScreen() {
@@ -237,7 +284,10 @@ func (a *App) exitSelectScreen() {
 	}
 	s.active = false
 	s.coverOpen = false
+	s.sortOpen = false
+	s.genreOpen = false
 	s.returnToSelect = false
+	a.selectLeaveAudio()
 	a.selectSE("sys_window_close", 0.42)
 }
 
@@ -300,6 +350,8 @@ func (a *App) startSelectScan() {
 	s.coverAnim = 0
 	s.orderDirty = false
 	s.pressCard = -1
+	s.sortOpen = false
+	s.genreOpen = false
 	root, rec := s.root, s.recursive
 	go func() {
 		aborted := func() bool {
@@ -328,6 +380,8 @@ func (a *App) selectTick() bool {
 		return false
 	}
 	dirty := false
+	// 选曲循环 BGM / 窗口音后语音 / 当前曲目 pre 预览。
+	a.selectTickPreview()
 	// 选曲「开始游戏」等待音频载入：在这里收取异步音频结果。
 	if a.consumeAudioResult() {
 		dirty = true
@@ -337,6 +391,7 @@ func (a *App) selectTick() bool {
 			a.pendingDemoStart = false
 			s.starting = false
 			s.active = false
+			a.selectLeaveAudio()
 			a.enterDemo()
 		}
 		return true
@@ -385,6 +440,7 @@ drained:
 		}
 		s.rebuildOrder(keep)
 		s.orderDirty = false
+		a.selectRequestPreview()
 		dirty = true
 	}
 	// 封面展开/收起动画（约 160ms）
@@ -460,9 +516,15 @@ func (s *selectState) rebuildOrder(keepPath string) {
 		}
 		idx = append(idx, i)
 	}
+	// 0..3 升序，4..7 对应急项逆序
+	rev := s.sortMode >= 4
+	baseMode := s.sortMode
+	if rev {
+		baseMode -= 4
+	}
 	key := func(i int) int {
 		so := &s.songs[i]
-		switch s.sortMode {
+		switch baseMode {
 		case 0:
 			return so.EffLevel()
 		case 3:
@@ -470,34 +532,55 @@ func (s *selectState) rebuildOrder(keepPath string) {
 		}
 		return 0
 	}
-	sort.SliceStable(idx, func(x, y int) bool {
-		i, j := idx[x], idx[y]
+	cmp := func(i, j int) int {
 		si, sj := &s.songs[i], &s.songs[j]
-		switch s.sortMode {
-		case 0: // 等级顺
-			if ki, kj := key(i), key(j); ki != kj {
-				return ki < kj
+		switch baseMode {
+		case 0, 3: // 等级 / BPM
+			ki, kj := key(i), key(j)
+			if ki != kj {
+				if ki < kj {
+					return -1
+				}
+				return 1
 			}
-		case 1: // 曲名顺
+		case 1: // 曲名
 			ti, tj := selectLower(si.Title), selectLower(sj.Title)
 			if ti != tj {
-				return ti < tj
+				if ti < tj {
+					return -1
+				}
+				return 1
 			}
-		case 2: // 艺术家顺
+		case 2: // 艺术家
 			ai, aj := selectLower(si.Artist), selectLower(sj.Artist)
 			if ai != aj {
-				return ai < aj
-			}
-		case 3: // BPM顺
-			if ki, kj := key(i), key(j); ki != kj {
-				return ki < kj
+				if ai < aj {
+					return -1
+				}
+				return 1
 			}
 		}
 		ti, tj := selectLower(si.Title), selectLower(sj.Title)
 		if ti != tj {
-			return ti < tj
+			if ti < tj {
+				return -1
+			}
+			return 1
 		}
-		return si.Path < sj.Path
+		if si.Path < sj.Path {
+			return -1
+		}
+		if si.Path > sj.Path {
+			return 1
+		}
+		return 0
+	}
+	sort.SliceStable(idx, func(x, y int) bool {
+		r := cmp(idx[x], idx[y])
+		if rev {
+			return r > 0
+		}
+		return r < 0
 	})
 	s.order = idx
 	s.sel = 0
@@ -569,6 +652,7 @@ func (a *App) selectSelectSlot(slot int, sound bool) {
 		a.selectSE("sys_select_music", 0.65)
 	}
 	s.snapToCol(float32(slot/selectGridCols), false)
+	a.selectRequestPreview()
 }
 
 func (a *App) selectSelectDiff(d int) {
@@ -597,6 +681,7 @@ func (a *App) selectCycleSort() {
 	s.sortMode = (s.sortMode + 1) % len(selectSortModes)
 	s.rebuildOrder(keep)
 	a.selectSE("sys_sort_change", 0.6)
+	a.selectRequestPreview()
 }
 
 func (a *App) selectCycleFilter() {
@@ -615,6 +700,7 @@ func (a *App) selectCycleFilter() {
 	}
 	s.rebuildOrder(keep)
 	a.selectSE("sys_sort_change", 0.6)
+	a.selectRequestPreview()
 }
 
 func (a *App) selectJumpLevel(lv int) bool {
@@ -628,6 +714,7 @@ func (a *App) selectJumpLevel(lv int) bool {
 			s.coverOpen = false
 			s.snapToCol(float32(slot/selectGridCols), false)
 			a.selectSE("sys_sort_decide", 0.65)
+			a.selectRequestPreview()
 			return true
 		}
 	}
@@ -721,9 +808,12 @@ func (a *App) selectStartGame() {
 		return
 	}
 	s.coverOpen = false
+	s.sortOpen = false
+	s.genreOpen = false
 	a.editorSkin = demoSkinReflesia
 	a.pendingDemoStart = false
 	s.returnToSelect = true // 退出演示 / 结算「次へ」后回到选曲画面
+	a.selectStopPreviewAudio()
 	if len(a.project.audioBytes) > 0 {
 		// 音频在后台解码：保持选曲画面（显示“正在载入乐曲…”），解码应用完成后再 enterDemo。
 		s.starting = true
@@ -733,6 +823,7 @@ func (a *App) selectStartGame() {
 		return
 	}
 	s.active = false
+	a.selectLeaveAudio()
 	a.selectSE("sys_decide_music", 0.68)
 	a.enterDemo()
 }
@@ -752,8 +843,11 @@ func (a *App) selectEditChart() {
 		return
 	}
 	s.coverOpen = false
+	s.sortOpen = false
+	s.genreOpen = false
 	s.active = false
 	s.returnToSelect = false
+	a.selectLeaveAudio()
 	a.selectSE("sys_decide_music", 0.68)
 }
 
@@ -814,6 +908,81 @@ func selectLevelAt(lx, ly float32) int {
 	return -1
 }
 
+// ── 原版弹层（排序 / 筛选） ────────────────────────────────────────────────
+
+func (s *selectState) sortOptionAt(lx, ly float32) int {
+	for i := 0; i < len(selectSortModes); i++ {
+		if selectSortRowRect(i).contains(lx, ly) {
+			return i
+		}
+	}
+	return -1
+}
+
+func (s *selectState) genreOptionAt(lx, ly float32) int {
+	for i := 0; i < len(selectFilterLabels); i++ {
+		if selectGenreBtnRect(i).contains(lx, ly) {
+			return i
+		}
+	}
+	return -1
+}
+
+func (a *App) selectApplySortMode(i int) {
+	s := a.selectUI
+	if s == nil || i < 0 || i >= len(selectSortModes) {
+		return
+	}
+	keep := ""
+	if so := a.selectActiveSong(); so != nil {
+		keep = so.Path
+	}
+	s.sortMode = i
+	s.rebuildOrder(keep)
+	s.sortOpen = false
+	s.genreOpen = false
+	s.hoverSortOpt = -1
+	a.selectSE("sys_sort_decide", 0.65)
+	a.selectRequestPreview()
+}
+
+func (a *App) selectApplyFilter(i int) {
+	s := a.selectUI
+	if s == nil || i < 0 || i >= len(selectFilterLabels) {
+		return
+	}
+	keep := ""
+	if so := a.selectActiveSong(); so != nil {
+		keep = so.Path
+	}
+	if i == 0 {
+		s.filter = -1
+	} else {
+		s.filter = i - 1
+	}
+	s.rebuildOrder(keep)
+	s.sortOpen = false
+	s.genreOpen = false
+	s.hoverFilterOpt = -1
+	a.selectSE("sys_sort_decide", 0.65)
+	a.selectRequestPreview()
+}
+
+func (a *App) selectClosePopups(sound bool) {
+	s := a.selectUI
+	if s == nil {
+		return
+	}
+	wasOpen := s.sortOpen || s.genreOpen
+	s.sortOpen = false
+	s.genreOpen = false
+	s.hoverSortOpt = -1
+	s.hoverFilterOpt = -1
+	if wasOpen && sound {
+		a.selectSE("sys_window_close", 0.42)
+	}
+}
+
 // ── 鼠标 / 键盘 / 滚轮输入 ────────────────────────────────────────────────
 
 func (a *App) selectMouseDownWin(x, y float32) {
@@ -823,6 +992,30 @@ func (a *App) selectMouseDownWin(x, y float32) {
 	}
 	lx, ly, ok := selectLogicalAt(newCanvas(a, a.r), x, y)
 	if !ok {
+		return
+	}
+	// 排序弹层打开时：点选项应用，点弹层外/再次点排序按钮收起。
+	if s.sortOpen {
+		if i := s.sortOptionAt(lx, ly); i >= 0 {
+			a.selectApplySortMode(i)
+			return
+		}
+		if selectSortPopupRect.contains(lx, ly) {
+			return
+		}
+		a.selectClosePopups(true)
+		return
+	}
+	// 筛选弹层打开时：点选项应用，点弹层外/再次点筛选按钮收起。
+	if s.genreOpen {
+		if i := s.genreOptionAt(lx, ly); i >= 0 {
+			a.selectApplyFilter(i)
+			return
+		}
+		if selectGenrePopupRect.contains(lx, ly) {
+			return
+		}
+		a.selectClosePopups(true)
 		return
 	}
 	// 封面展开菜单打开时优先处理菜单，点其它位置仅收起菜单。
@@ -895,13 +1088,19 @@ func (a *App) selectMouseDownWin(x, y float32) {
 		}
 	}
 
-	// 排序 / 筛选 / 等级跳转
+	// 排序 / 筛选弹层（原版 sort_select_base / genre_select_base_clean）；等级跳转仍直接触发。
 	if selectSortRect.contains(lx, ly) {
-		a.selectCycleSort()
+		s.genreOpen = false
+		s.sortOpen = true
+		s.hoverSortOpt = -1
+		a.selectSE("sys_window_open", 0.42)
 		return
 	}
 	if selectFilterRect.contains(lx, ly) {
-		a.selectCycleFilter()
+		s.sortOpen = false
+		s.genreOpen = true
+		s.hoverFilterOpt = -1
+		a.selectSE("sys_window_open", 0.42)
 		return
 	}
 	if lv := selectLevelAt(lx, ly); lv >= 0 {
@@ -940,6 +1139,14 @@ func (a *App) selectMouseMoveWin(x, y float32) {
 	lx, ly, ok := selectLogicalAt(newCanvas(a, a.r), x, y)
 	if !ok {
 		lx, ly = -1, -1
+	}
+	if s.sortOpen {
+		s.hoverSortOpt = s.sortOptionAt(lx, ly)
+		return
+	}
+	if s.genreOpen {
+		s.hoverFilterOpt = s.genreOptionAt(lx, ly)
+		return
 	}
 	if s.dragging {
 		dx := lx - s.dragStartX
@@ -1020,6 +1227,9 @@ func (a *App) selectWheel(delta int) bool {
 	if s == nil || !s.active || delta == 0 || len(s.order) == 0 || s.starting {
 		return false
 	}
+	if s.sortOpen || s.genreOpen {
+		return true
+	}
 	cur := int(math.Round(float64(s.scrollTo / selectCardStride)))
 	if delta < 0 {
 		cur++
@@ -1042,6 +1252,47 @@ func (a *App) selectWheel(delta int) bool {
 func (a *App) selectKeyDown(vk uint32, mods uint32) bool {
 	s := a.ensureSelectState()
 	if s.starting {
+		return true
+	}
+	if s.sortOpen || s.genreOpen {
+		switch vk {
+		case win32.VK_ESCAPE:
+			a.selectClosePopups(true)
+		case vkReturn:
+			if s.sortOpen && s.hoverSortOpt >= 0 {
+				a.selectApplySortMode(s.hoverSortOpt)
+			} else if s.genreOpen && s.hoverFilterOpt >= 0 {
+				a.selectApplyFilter(s.hoverFilterOpt)
+			}
+		case 0x26: // ↑
+			if s.sortOpen {
+				if s.hoverSortOpt > 0 {
+					s.hoverSortOpt--
+				} else {
+					s.hoverSortOpt = len(selectSortModes) - 1
+				}
+			} else {
+				if s.hoverFilterOpt > 0 {
+					s.hoverFilterOpt--
+				} else {
+					s.hoverFilterOpt = len(selectFilterLabels) - 1
+				}
+			}
+		case 0x28: // ↓
+			if s.sortOpen {
+				if s.hoverSortOpt < len(selectSortModes)-1 {
+					s.hoverSortOpt++
+				} else {
+					s.hoverSortOpt = 0
+				}
+			} else {
+				if s.hoverFilterOpt < len(selectFilterLabels)-1 {
+					s.hoverFilterOpt++
+				} else {
+					s.hoverFilterOpt = 0
+				}
+			}
+		}
 		return true
 	}
 	if s.coverOpen {
@@ -1097,6 +1348,7 @@ func (a *App) selectMoveSlot(slot int) {
 		s.coverOpen = false
 		s.snapToCol(float32(slot/selectGridCols), false)
 		a.selectSE("sys_common_cursor", 0.55)
+		a.selectRequestPreview()
 	}
 }
 

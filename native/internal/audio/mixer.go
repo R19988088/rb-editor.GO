@@ -26,7 +26,7 @@ func (e *Engine) mixLocked(out []float32, frames int) bool {
 	ended := false
 
 	// 快速路径：既没有 BGM 也没有打击音时只推进帧号与增益平滑
-	if !e.bgmActive && !e.evActive && len(e.activeClicks) == 0 && len(e.seClicks) == 0 {
+	if !e.bgmActive && !e.evActive && len(e.activeClicks) == 0 && len(e.seClicks) == 0 && !e.aux[0].active && !e.aux[1].active {
 		e.advanceSilentGainsLocked(frames)
 		e.renderFrame += int64(frames)
 		return false
@@ -138,6 +138,9 @@ func (e *Engine) mixLocked(out []float32, frames int) bool {
 			}
 			ci++
 		}
+
+		// 辅助声道（选曲 BGM 循环 / 选曲预览）
+		e.mixAuxFrameLocked(&l, &r)
 
 		out[i*2] = float32(l)
 		out[i*2+1] = float32(r)

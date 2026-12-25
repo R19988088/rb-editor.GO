@@ -60,12 +60,13 @@ func demoAvatarPickPair(intn func(int) int) (you, rival int) {
 	return you, rival
 }
 
-// pickDemoAvatars 进入演示 / 重新开始时重新随机 YOU、RIVAL 头像。
+// pickDemoAvatars 进入演示 / 重新开始时随机 YOU、RIVAL 头像（v3.65 起同时生成/读取玩家与对手资料：
+// 默认随机店铺名 + 名字；根目录 player.txt 可固定，见 demo_rf_profile6.go）。
 func (a *App) pickDemoAvatars() {
 	if a == nil {
 		return
 	}
-	a.demoAvatarYou, a.demoAvatarRival = demoAvatarPickPair(rand.Intn)
+	a.applyDemoProfile()
 }
 
 // demoRFAvatarRects 返回头像窗裁剪矩形与角色卡绘制矩形（均为屏幕像素，框体坐标 × unit）。

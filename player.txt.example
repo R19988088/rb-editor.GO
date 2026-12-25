@@ -1,0 +1,10 @@
+# 把本文件复制为 player.txt（放 exe 同目录或工程根目录 E:\000 app\RB_editer\player.txt）即可固定「悠久」演奏框体底部的玩家/对手信息。
+# 不配置或删除 player.txt 时，每次进入演示 / 重新开始都会随机生成（头像也随机）。
+# 头像编号范围 0..85（characard_s_000..085），也可写 random；= 或 : 都能分隔，支持中文键名。
+
+you_name=悠久旅人
+rival_name=月下星屑
+you_shop=東京・秋葉原
+rival_shop=大阪・梅田
+you_avatar=random
+rival_avatar=random

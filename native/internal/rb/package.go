@@ -359,6 +359,31 @@ func ParseInfo(xmlStr string) Info {
 // ErrRbhotEncrypted 表示包使用 RBHOT 私有容器（"=RBHOT=" 头），算法未公开。
 var ErrRbhotEncrypted = errors.New("该 .rb 使用 RBHOT 私有加密容器（=RBHOT= 头），算法未公开。请改用未加密的同名谱包（通常在去掉 (Encrypt) 的目录里）")
 
+// ExtractPreview 只解出 .rb 包里的选曲预览音频条目 "pre"（M4A），不解析谱面/封面。
+// 无 pre 条目或包损坏时返回错误；RBHOT 私有容器仍返回 ErrRbhotEncrypted。
+func ExtractPreview(data []byte) ([]byte, error) {
+	raw, err := Unzip(data)
+	if err != nil {
+		return nil, err
+	}
+	keyName, key, plainPkg, rbbot := detectEncryption(raw)
+	switch {
+	case rbbot:
+		return nil, ErrRbhotEncrypted
+	case keyName == "" && !plainPkg:
+		return nil, errors.New("没有匹配的 key，可能不是 RB plus 的 .rb 包")
+	}
+	blob, ok := raw.Get("pre")
+	if !ok || len(blob) == 0 {
+		return nil, errors.New("包内没有 pre 预览条目")
+	}
+	plain, ok := decodeEntry(blob, key, plainPkg)
+	if !ok || len(plain) == 0 {
+		return nil, errors.New("pre 预览条目解码失败")
+	}
+	return plain, nil
+}
+
 // LoadRbPackage 读取 .rb 歌曲包：ZIP → 判定编码方式 → 解出 info / RBFF 谱面 / 音频 / 封面。
 // 支持官方加密（K1 / K2）与未加密的明文包。
 func LoadRbPackage(data []byte) (*RbPackage, error) {

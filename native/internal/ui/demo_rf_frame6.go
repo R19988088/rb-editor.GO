@@ -169,6 +169,7 @@ func (a *App) drawDemoRfFrame6(c *canvas, L demoLayout) {
 		}
 	}
 	a.drawDemoRfFrameTitle6(c, ox, oy, unit)
+	a.drawDemoRfNames6(c, ox, oy, unit)
 }
 
 // drawDemoRfFrameTitle6 在框体顶部金色铭牌内绘制曲名（官方由引擎字体绘制，曲名区域约 x=200..598, y=22..66）。

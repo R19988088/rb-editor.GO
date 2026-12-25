@@ -6,7 +6,7 @@ import (
 	"io/fs"
 )
 
-//go:embed parts/*.png topslot.png cover.png colette/*.png gm/*.png rf/*.png rfui/*.png chara/*.png r6/result/*.png r6/music/*.png r6/bg/*.png r6/anim/*.json r6/se/*.ogg howto/*.png se/*.m4a se/shots/*.m4a voice/*.m4a
+//go:embed parts/*.png topslot.png cover.png colette/*.png gm/*.png rf/*.png rfui/*.png chara/*.png r6/result/*.png r6/music/*.png r6/bg/*.png r6/anim/*.json r6/se/*.ogg r6/bgm/*.ogg howto/*.png se/*.m4a se/shots/*.m4a voice/*.m4a
 var files embed.FS
 
 // se/shots/（v3.35）：从 ReflecBeatNext v1.2.3 APK 的 assets/bundled_skins/rbplus_shots.rbskin
@@ -45,6 +45,11 @@ var files embed.FS
 // r6/music/：v3.64 起从 RB_悠久/assets/music 原样补入选曲画面（MUSIC SELECT）全套 613 张 PNG
 // （3.59 MB，含卡片/主面板/难度徽章/BPM 数字/好友卡框/排序与筛选条/信息条/等级跳转键等），
 // 与原有的 r6/music main_* 子集合并，供选曲界面按 768×1360 原版布局绘制。
+// v3.65：再从 RecollectBeat 在线模式 skin/ui 补入 19 张缺失贴图（mj_none/mjs_none 缺省曲绘、
+// select_close_bt、clear_star、result_* 等），r6/music 共 632 张。
+//
+// r6/bgm/：v3.65 起内嵌 6 代原版选曲 BGM sys_bgm_music_select.ogg（946 KB，原样拷贝）；
+// 选曲画面同时播放 .rb 包内 pre 条目的 M4A 预览与 36 个 r6/se 官方音效。
 //
 // Read 读取内嵌素材，name 形如 "parts/note_red.png" 或 "topslot.png"。
 func Read(name string) ([]byte, error) {

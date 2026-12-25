@@ -90,12 +90,21 @@ type demoSEPending struct {
 }
 
 type demoSEBank struct {
-	eng     *audio.Engine
-	mu      sync.Mutex
-	bufs    map[string][]float32
-	pending []demoSEPending
-	ready   bool
+	eng      *audio.Engine
+	mu       sync.Mutex
+	bufs     map[string][]float32
+	pending  []demoSEPending
+	ready    bool
+	loadDone bool
+	devRate  int
+	// 选曲循环 BGM（r6/bgm/sys_bgm_music_select.ogg）：loopKey 非空表示希望循环播放。
+	loopKey     string
+	loopGain    float64
+	loopApplied string
 }
+
+// r6BGMAsset 是 6 代原版选曲 BGM（RB_悠久/assets/audio/bgm/sys_bgm_music_select.ogg）。
+const r6BGMAsset = "r6/bgm/sys_bgm_music_select.ogg"
 
 func newDemoSEBank(eng *audio.Engine) *demoSEBank {
 	b := &demoSEBank{eng: eng, bufs: make(map[string][]float32)}
@@ -107,6 +116,7 @@ func newDemoSEBank(eng *audio.Engine) *demoSEBank {
 		return b
 	}
 	b.ready = true
+	b.devRate = st.DeviceRate
 	go b.loadAll(st.DeviceRate)
 	return b
 }
@@ -144,6 +154,10 @@ func (b *demoSEBank) loadAll(devRate int) {
 	for _, name := range r6SENames {
 		load("r6:"+name, "r6/se/"+name+".ogg")
 	}
+	load("r6:bgm:select", r6BGMAsset)
+	b.mu.Lock()
+	b.loadDone = true
+	b.mu.Unlock()
 }
 
 func demoResampleMono(src []float32, srcRate, dstRate int) []float32 {
@@ -195,8 +209,14 @@ func (b *demoSEBank) Play(name string, gain float64) {
 	}
 	b.mu.Lock()
 	s := b.bufs[name]
+	if len(s) == 0 && !b.loadDone {
+		// 首次加载尚未完成：先排队，等解码完成后的 Tick 补播，避免第一次进选曲丢音。
+		b.pending = append(b.pending, demoSEPending{name: name, gain: gain, dueNano: time.Now().UnixNano()})
+		b.mu.Unlock()
+		return
+	}
 	b.mu.Unlock()
-	if len(s) > 0 {
+	if len(s) > 0 && b.eng != nil {
 		b.eng.PlayEffect(s, gain)
 	}
 }
@@ -213,6 +233,57 @@ func (b *demoSEBank) PlayAfter(name string, delay time.Duration, gain float64) {
 	b.mu.Unlock()
 }
 
+// StartLoop 请求循环播放一条已内嵌 PCM（key 形如 "r6:bgm:select"）。未解码完成时由 Tick 补起播。
+func (b *demoSEBank) StartLoop(key string, gain float64) {
+	if b == nil || !b.ready || key == "" {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.loopKey = key
+	b.loopGain = gain
+	if s := b.bufs[key]; len(s) > 0 && b.eng != nil && b.loopApplied != key {
+		b.eng.PlayAuxLoop(s, gain)
+		b.loopApplied = key
+	}
+}
+
+// StopLoop 停止选曲循环 BGM。
+func (b *demoSEBank) StopLoop() {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.loopKey = ""
+	b.loopApplied = ""
+	if b.eng != nil {
+		b.eng.StopAuxLoop()
+	}
+}
+
+// PlayPreviewMono 播放一段任意采样率的单声道 PCM（选曲预览）；重复调用会替换当前预览。
+func (b *demoSEBank) PlayPreviewMono(mono []float32, srcRate int, gain float64) {
+	if b == nil || !b.ready || b.eng == nil || len(mono) == 0 || srcRate <= 0 {
+		return
+	}
+	devRate := b.devRate
+	if st := b.eng.State(); st.DeviceRate > 0 {
+		devRate = st.DeviceRate
+	}
+	res := demoResampleMono(mono, srcRate, devRate)
+	if len(res) > 0 {
+		b.eng.PlayAuxOneShot(res, gain)
+	}
+}
+
+// StopPreview 停止当前选曲预览（不影响循环 BGM）。
+func (b *demoSEBank) StopPreview() {
+	if b != nil && b.eng != nil {
+		b.eng.StopAuxOneShot()
+	}
+}
+
 // Tick 在演示主循环里推进延迟播放队列。
 func (b *demoSEBank) Tick() {
 	if b == nil || !b.ready {
@@ -220,6 +291,12 @@ func (b *demoSEBank) Tick() {
 	}
 	now := time.Now().UnixNano()
 	b.mu.Lock()
+	if b.loopKey != "" && b.loopApplied != b.loopKey && b.eng != nil {
+		if s := b.bufs[b.loopKey]; len(s) > 0 {
+			b.eng.PlayAuxLoop(s, b.loopGain)
+			b.loopApplied = b.loopKey
+		}
+	}
 	if len(b.pending) == 0 {
 		b.mu.Unlock()
 		return
@@ -228,6 +305,10 @@ func (b *demoSEBank) Tick() {
 	keep := b.pending[:0]
 	for _, p := range b.pending {
 		if p.dueNano <= now {
+			if len(b.bufs[p.name]) == 0 && !b.loadDone {
+				keep = append(keep, p) // 还没解码完，下一帧重试
+				continue
+			}
 			due = append(due, p)
 		} else {
 			keep = append(keep, p)
@@ -242,7 +323,7 @@ func (b *demoSEBank) Tick() {
 	}
 	b.mu.Unlock()
 	for _, p := range due {
-		if s := ready[p.name]; len(s) > 0 {
+		if s := ready[p.name]; len(s) > 0 && b.eng != nil {
 			b.eng.PlayEffect(s, p.gain)
 		}
 	}

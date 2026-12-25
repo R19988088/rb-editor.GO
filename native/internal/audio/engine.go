@@ -119,6 +119,8 @@ type Engine struct {
 	// 游戏模式判定/UI 音效：独立于 hitSound 开关与 hitVol，不走 stopSchedulerLocked 清空。
 	seClicks []activeClick
 	seGain   float64
+	// 辅助声道：0=循环（选曲 BGM），1=一次性（选曲预览）；独立于编辑器 BGM 与音效队列。
+	aux [2]auxVoice
 
 	musicGain float64
 	hitGain   float64
@@ -204,6 +206,8 @@ func (e *Engine) Close() {
 	e.playing = false
 	e.bgmActive = false
 	e.evActive = false
+	e.aux[0] = auxVoice{}
+	e.aux[1] = auxVoice{}
 	e.mu.Unlock()
 	if h != nil {
 		h.stop()

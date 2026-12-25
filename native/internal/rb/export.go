@@ -77,9 +77,14 @@ func ExportPackage(o ExportOptions) ([]byte, error) {
 		if c == nil {
 			c = chart.EmptyChart(150)
 		}
-		// 谱面 offset（时间 0 对应的音频毫秒）默认 1500 = 客户端固定提前量，不用补；
-		// 不等于 1500 时导出把这差值补进所有时间，游戏里的对齐才和编辑器一致。
-		if delta := chart.ChartOffset(c) - clientLeadMs; delta != 0 {
+		// 谱面 offset（时间 0 对应的音频毫秒）：5 代默认 1500 = 客户端固定提前量，不用补；
+		// 6 代（v20）谱面没有客户端前导，时间直接对应音频时间（lead=0）。
+		// offset 与对应 lead 不等时导出把这差值补进所有时间，游戏里的对齐才和编辑器一致。
+		lead := clientLeadMs
+		if c.Version == 20 {
+			lead = 0
+		}
+		if delta := chart.ChartOffset(c) - lead; delta != 0 {
 			c = chart.ShiftChart(c, delta)
 		}
 		end := 0.0
@@ -92,7 +97,7 @@ func ExportPackage(o ExportOptions) ([]byte, error) {
 		}
 		audioEnd := 0.0
 		if o.DurationMs > 0 {
-			audioEnd = o.DurationMs + clientLeadMs
+			audioEnd = o.DurationMs + lead
 		}
 		endTime := jsRound(math.Max(math.Max(end+2000, audioEnd), 1000))
 		rbff, err := EncodeRbff(c, endTime)

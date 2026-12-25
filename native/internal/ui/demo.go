@@ -6,6 +6,7 @@ import (
 	"image/color"
 	"image/png"
 	"math"
+	"math/rand"
 	"sort"
 	"strconv"
 	"time"
@@ -2169,10 +2170,12 @@ func (a *App) exitDemo() {
 		sel.starting = false
 		sel.active = true
 		sel.coverOpen = false
-		if a.demoSE != nil {
-			a.demoSE.Reset()
-			a.demoSE.PlayR6("sys_window_open", 0.42)
-		}
+		sel.sortOpen = false
+		sel.genreOpen = false
+		sel.hoverSortOpt = -1
+		sel.hoverFilterOpt = -1
+		sel.avatar = rand.Intn(demoRFAvatarCount)
+		a.selectEnterAudio()
 	}
 }
 

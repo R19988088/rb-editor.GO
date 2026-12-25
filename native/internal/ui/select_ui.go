@@ -177,6 +177,8 @@ func (a *App) drawSelectScreen(c *canvas) {
 	p.drawInfoBar()
 	p.drawPositionBar()
 	p.drawCardGrid()
+	p.drawSortPopup()
+	p.drawGenrePopup()
 	p.drawCoverMenu()
 	p.drawBottomHints()
 	if s.starting {
@@ -199,6 +201,8 @@ func (p *selectPaint) drawDirectoryCard() {
 	ax, ay := float32(289), float32(57)
 	p.fillRect(ax+9, ay+10, 172, 290, render.Hex(0xfaf0d8))
 	p.blitGeo("r6/music/friend_card_waku_00", ax+9, ay+10, 172, 290, 1)
+	// 原版好友卡顶部小徽章位 → 每次进入选曲随机角色头像（characard_s_000..085）。
+	p.drawSelectAvatar(ax+82, ay+11, 26)
 	// 木牌标题（原版玩家名位置）
 	p.textShadowBox("歌曲目录", ax+14, ay+38, 162, 24, 15.5, selWhite, 1)
 
@@ -339,9 +343,12 @@ func (p *selectPaint) drawCoverImage(so *selectSong, x, y, w, h float32) {
 			return
 		}
 	}
-	// 无封面（.ply / 缺省）：用 6 代山景背景占位 + 轻渐变
-	p.blitRaw("r6/bg/bg_00", x, y, w, h, 0.92)
-	p.roundRect(x, y, w, h, 0, render.Color{R: 0.05, G: 0.12, B: 0.22, A: 0.25})
+	// 无封面（.ply / 缺省）：用 6 代/在线模式官方缺省曲绘 mj_none（主面板 212）/ mjs_none（卡片 120）。
+	ph := "r6/music/mjs_none"
+	if w >= 180 {
+		ph = "r6/music/mj_none"
+	}
+	p.blitRaw(ph, x, y, w, h, 1)
 }
 
 func (p *selectPaint) drawMainPanel() {
@@ -450,7 +457,7 @@ func (p *selectPaint) drawSortBar() {
 
 	// 排序按钮 92×32 @ (6,675)
 	def := selectSortModes[s.sortMode%len(selectSortModes)]
-	if s.hoverSort {
+	if s.hoverSort || s.sortOpen {
 		p.roundRect(4, 673, 96, 36, 6, rgba(255, 255, 255, 0.14))
 	}
 	p.blitRaw("r6/music/"+def.tex, 6, 675, 92, 32, 1)
@@ -462,7 +469,7 @@ func (p *selectPaint) drawSortBar() {
 	if idx < 0 || idx >= len(selectFilterLabels) {
 		idx = 0
 	}
-	if s.hoverFilter {
+	if s.hoverFilter || s.genreOpen {
 		p.roundRect(123, 673, 84, 38, 6, rgba(255, 255, 255, 0.14))
 	}
 	p.blitRaw("r6/music/shibori_bt_genre_"+selectFilterTexKeys[idx]+"_clean", 127, 676, 76, 32, 1)
@@ -483,6 +490,74 @@ func (p *selectPaint) drawSortBar() {
 		if s.hoverLevel == i {
 			p.roundRect(r.X, r.Y, r.W, r.H, 6, rgba(255, 255, 255, 0.25))
 		}
+	}
+}
+
+// ── 顶部随机头像 / 原版排序与筛选弹层 ──────────────────────────────────────
+
+// drawSelectAvatar 在目录卡顶部原徽章位绘制一张随机官方角色卡（裁出脸部）。
+func (p *selectPaint) drawSelectAvatar(x, y, size float32) {
+	idx := demoAvatarCardNorm(p.s.avatar)
+	asset := demoAvatarCardAsset(idx)
+	if !p.c.r.HasImage(asset) {
+		return
+	}
+	// 底衬 + 金边
+	p.roundRect(x-2, y-2, size+4, size+4, 8, render.Hex(0x3a2410))
+	l, t := p.px(x, y)
+	clip := rect(l, t, size*p.u, size*p.u)
+	p.c.r.PushClip(clip)
+	// 角色卡 162×232，脸部约在源坐标 (21,0)-(141,120)：缩放到目标方框并裁切。
+	scale := size / 120.0
+	p.blitRaw(asset, x-21*scale, y-0*scale, demoRFAvatarCardW*scale, demoRFAvatarCardH*scale, 1)
+	p.c.r.PopClip()
+	p.roundBorder(x-2, y-2, size+4, size+4, 8, 1.6, rgba(0, 0, 0, 0), rgba(255, 226, 150, 0.92))
+}
+
+// drawSortPopup 复刻原版排序弹层 sort_select_base（8 行）。
+func (p *selectPaint) drawSortPopup() {
+	s := p.s
+	if !s.sortOpen {
+		return
+	}
+	p.blitGeo("r6/music/sort_select_base", selectSortPopupRect.X, selectSortPopupRect.Y, selectSortPopupRect.W, selectSortPopupRect.H, 1)
+	for i, def := range selectSortModes {
+		r := selectSortRowRect(i)
+		if i == s.sortMode {
+			p.roundBorder(r.X+2, r.Y+2, r.W-4, r.H-4, 8, 2, rgba(255, 210, 63, 0.30), rgba(255, 226, 120, 0.95))
+		}
+		if i == s.hoverSortOpt && i != s.sortMode {
+			p.roundRect(r.X+2, r.Y+2, r.W-4, r.H-4, 8, rgba(255, 255, 255, 0.22))
+		}
+		p.blitRaw("r6/music/"+def.tex, r.X+4, r.Y+8, r.W-8, r.H-16, 1)
+		p.textBox("排序", r.X+2, r.Y+5, r.W-4, 12, 8.5, selWhite, 700, 1, 1)
+		p.textBox(p.shrinkText(def.label, 13.5, r.W-8, 700), r.X+2, r.Y+17, r.W-4, 22, 13.5, selWhite, 700, 1, 1)
+	}
+}
+
+// drawGenrePopup 复刻原版筛选弹层 genre_select_base_clean（5 项：全部 / 4 难度）。
+func (p *selectPaint) drawGenrePopup() {
+	s := p.s
+	if !s.genreOpen {
+		return
+	}
+	p.blitGeo("r6/music/genre_select_base_clean", selectGenrePopupRect.X, selectGenrePopupRect.Y, selectGenrePopupRect.W, selectGenrePopupRect.H, 1)
+	p.textShadowBox("筛选难度", 40, 550, 300, 30, 18, selWhite, 0)
+	curIdx := s.filter + 1
+	if curIdx < 0 || curIdx >= len(selectFilterLabels) {
+		curIdx = 0
+	}
+	for i, label := range selectFilterLabels {
+		r := selectGenreBtnRect(i)
+		if i == curIdx {
+			p.roundBorder(r.X-3, r.Y-3, r.W+6, r.H+6, 12, 2, rgba(255, 210, 63, 0.25), rgba(255, 226, 120, 0.95))
+		}
+		if i == s.hoverFilterOpt && i != curIdx {
+			p.roundRect(r.X-2, r.Y-2, r.W+4, r.H+4, 12, rgba(255, 255, 255, 0.22))
+		}
+		p.blitRaw("r6/music/genre_select_bt_sdw", r.X+3, r.Y+5, r.W-2, r.H-2, 0.85)
+		p.blitRaw("r6/music/genre_select_bt_"+selectFilterTexKeys[i]+"_clean", r.X, r.Y, r.W, r.H, 1)
+		p.textShadowBox(label, r.X, r.Y, r.W, r.H, 17, selWhite, 1)
 	}
 }
 
