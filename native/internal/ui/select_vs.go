@@ -72,6 +72,9 @@ func (a *App) selectOpenVS() {
 	s.vsT = 0
 	s.vsHover = vsHoverNone
 	s.vsTimeLeft = vsTimeLimit
+	// v3.71：原版 screen_vs.Enter → PlayBGM("sys_bgm_ready")；
+	// 同时 selectSE 仍走 r6/se 的 sys_common_ok。
+	a.selectPlayReadyBGM()
 	a.selectSE("sys_common_ok", 0.62)
 }
 
@@ -83,6 +86,8 @@ func (a *App) selectCloseVS() {
 	s.vsOpen = false
 	s.vsHover = vsHoverNone
 	s.vsTimeLeft = 0
+	// 离开 GMVS 回到选曲：恢复原版选曲 BGM，而不是继续播 ready。
+	a.selectPlaySelectBGM()
 	a.selectSE("sys_common_cancel", 0.6)
 }
 
@@ -98,17 +103,20 @@ func (a *App) selectVSMouseDown(lx, ly float32) {
 		s.vsJustCol = !s.vsJustCol
 		a.selectSE("sys_common_ok", 0.58)
 	case vsMinusRect.contains(lx, ly):
+		// 原版 screen_vs.adjustHspeed：已到下限播 cancel，成功变速播 cursor。
+		if s.vsSpeedTenth <= float32(demoSpeedMin*10) {
+			a.selectSE("sys_common_cancel", 0.55)
+			return
+		}
 		s.vsSpeedTenth -= 1
-		if s.vsSpeedTenth < float32(demoSpeedMin*10) {
-			s.vsSpeedTenth = float32(demoSpeedMin * 10)
-		}
-		a.selectSE("sys_common_ok", 0.55)
+		a.selectSE("sys_common_cursor", 0.55)
 	case vsPlusRect.contains(lx, ly):
-		s.vsSpeedTenth += 1
-		if s.vsSpeedTenth > float32(demoSpeedMax*10) {
-			s.vsSpeedTenth = float32(demoSpeedMax * 10)
+		if s.vsSpeedTenth >= float32(demoSpeedMax*10) {
+			a.selectSE("sys_common_cancel", 0.55)
+			return
 		}
-		a.selectSE("sys_common_ok", 0.55)
+		s.vsSpeedTenth += 1
+		a.selectSE("sys_common_cursor", 0.55)
 	default:
 		for i := 0; i < 3; i++ {
 			if vsColorRect(i).contains(lx, ly) {
@@ -164,11 +172,15 @@ func (a *App) selectVSKeyDown(vk uint32) bool {
 		if s.vsSpeedTenth < float32(demoSpeedMax*10) {
 			s.vsSpeedTenth++
 			a.selectSE("sys_common_cursor", 0.55)
+		} else {
+			a.selectSE("sys_common_cancel", 0.55)
 		}
 	case 0x28: // ↓ 减速
 		if s.vsSpeedTenth > float32(demoSpeedMin*10) {
 			s.vsSpeedTenth--
 			a.selectSE("sys_common_cursor", 0.55)
+		} else {
+			a.selectSE("sys_common_cancel", 0.55)
 		}
 	}
 	return true

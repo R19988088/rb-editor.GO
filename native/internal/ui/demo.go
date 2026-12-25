@@ -2119,8 +2119,8 @@ func (a *App) enterDemo() {
 	a.prepareDemoResultCover(d)
 	a.demo = d
 	if d.isReflesia() {
-		// 6 代官方：进入演奏立即播窗口音与「GAME READY」语音（不等歌曲 0 秒）。
-		a.demoSE.PlayR6("sys_window_open", 0.45)
+		// 6 代官方 screen_play.Enter 只播「GAME READY」语音（不走经典 se_window_open），
+		// 决定音 sys_decide_music 已由选曲/GMVS 开始动作播放。
 		a.demoSE.PlayR6("sys_vox_gameready1", 0.72)
 	} else {
 		a.demoSE.Play("se_window_open", 0.40)
@@ -2961,8 +2961,13 @@ func (a *App) demoMouseUp(x, y float32) {
 	wasSpdDrag := d.speedDrag
 	d.speedDrag = false
 	if wasSpdDrag {
-		a.demoSE.Play("se_tab", 0.25)
-		a.playDemoVoice("SD_CV_DECIDE", 0.50)
+		if d.isReflesia() {
+			// 悠久：只播 6 代原版确认音，绝不叠经典的声音/语音（原版调速无 SD_CV_DECIDE）。
+			a.demoSE.PlayR6("sys_common_ok", 0.50)
+		} else {
+			a.demoSE.Play("se_tab", 0.25)
+			a.playDemoVoice("SD_CV_DECIDE", 0.50)
+		}
 	}
 	if !d.seekDrag {
 		return

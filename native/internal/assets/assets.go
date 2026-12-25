@@ -48,7 +48,10 @@ var files embed.FS
 // v3.65：再从 RecollectBeat 在线模式 skin/ui 补入 19 张缺失贴图（mj_none/mjs_none 缺省曲绘、
 // select_close_bt、clear_star、result_* 等），r6/music 共 632 张。
 //
-// r6/bgm/：v3.65 起内嵌 6 代原版选曲 BGM sys_bgm_music_select.ogg（946 KB，原样拷贝）；
+// r6/bgm/：v3.71 补齐 6 代原版全部 4 首 BGM（RB_悠久/assets/audio/bgm 原样拷贝）：
+// sys_bgm_music_select（选曲循环）、sys_bgm_ready（GMVS 准备画面循环，202 KB）、
+// sys_bgm_opening（标题/开场，550 KB）、sys_bgm_mode_select（模式选择，704 KB）。
+// 当前界面直接进入选曲，因此运行期预解码 select/ready 两首，opening/mode_select 仅入库备后续界面。
 // 选曲画面同时播放 .rb 包内 pre 条目的 M4A 预览与 36 个 r6/se 官方音效。
 //
 // Read 读取内嵌素材，name 形如 "parts/note_red.png" 或 "topslot.png"。

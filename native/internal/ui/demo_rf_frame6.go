@@ -44,7 +44,8 @@ func demoRFFrameStyleLabel(s int) string {
 func (a *App) cycleDemoFrameStyle() {
 	a.demoFrameStyle = demoRFFrameStyleNorm(a.demoFrameStyle + 1)
 	if a.demoSE != nil {
-		a.demoSE.Play("se_tab", 0.30)
+		// 框体切换按钮只在悠久皮肤显示，播 6 代原版 tab 音而不是经典 se_tab。
+		a.demoSE.PlayR6("sys_tab_change", 0.30)
 	}
 }
 

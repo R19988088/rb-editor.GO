@@ -97,14 +97,23 @@ type demoSEBank struct {
 	ready    bool
 	loadDone bool
 	devRate  int
-	// 选曲循环 BGM（r6/bgm/sys_bgm_music_select.ogg）：loopKey 非空表示希望循环播放。
+	// 选曲/GMVS 循环 BGM（r6/bgm/*.ogg）：loopKey 非空表示希望循环播放。
 	loopKey     string
 	loopGain    float64
 	loopApplied string
 }
 
-// r6BGMAsset 是 6 代原版选曲 BGM（RB_悠久/assets/audio/bgm/sys_bgm_music_select.ogg）。
-const r6BGMAsset = "r6/bgm/sys_bgm_music_select.ogg"
+// 6 代原版 BGM（RB_悠久/assets/audio/bgm/ 原样内嵌到 r6/bgm/）。
+const (
+	r6BGMAsset      = "r6/bgm/sys_bgm_music_select.ogg" // 选曲 MUSIC SELECT 循环
+	r6BGMReadyAsset = "r6/bgm/sys_bgm_ready.ogg"        // v3.71：GMVS 准备画面循环
+)
+
+// 循环 BGM 在 demoSEBank.bufs 里的键名（与 loadAll 对应）。
+const (
+	r6BGMBufSelect = "r6:bgm:select"
+	r6BGMBufReady  = "r6:bgm:ready"
+)
 
 func newDemoSEBank(eng *audio.Engine) *demoSEBank {
 	b := &demoSEBank{eng: eng, bufs: make(map[string][]float32)}
@@ -154,7 +163,8 @@ func (b *demoSEBank) loadAll(devRate int) {
 	for _, name := range r6SENames {
 		load("r6:"+name, "r6/se/"+name+".ogg")
 	}
-	load("r6:bgm:select", r6BGMAsset)
+	load(r6BGMBufSelect, r6BGMAsset)
+	load(r6BGMBufReady, r6BGMReadyAsset)
 	b.mu.Lock()
 	b.loadDone = true
 	b.mu.Unlock()
@@ -373,6 +383,25 @@ func (b *demoSEBank) PlayR6After(name string, delay time.Duration, gain float64)
 		return
 	}
 	b.PlayAfter("r6:"+name, delay, gain)
+}
+
+// demoSkinSEKey 按当前演示皮肤选择界面音效键：悠久用 r6/se 原版 OGG（"r6:"+r6Name），
+// 经典用既有 m4a（classicName）。v3.71：让演示里此前残留的通用按钮/调速音也按皮肤彻底分流。
+func demoSkinSEKey(d *demoState, classicName, r6Name string) string {
+	if d != nil && d.isReflesia() {
+		return "r6:" + r6Name
+	}
+	return classicName
+}
+
+// demoPlayUISound 按演示皮肤播放一条界面/按钮音；d 为空时按经典处理。
+func (a *App) demoPlayUISound(d *demoState, classicName, r6Name string, gain float64) {
+	if a == nil || a.demoSE == nil {
+		return
+	}
+	if key := demoSkinSEKey(d, classicName, r6Name); key != "" {
+		a.demoSE.Play(key, gain)
+	}
 }
 
 // PlayVoice 立即播放一条官方语音（key = SD_CV_*）。

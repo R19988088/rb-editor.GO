@@ -36,11 +36,26 @@ func (a *App) selectEnterAudio() {
 	s.preTarget = ""
 	s.preGen++
 	if b := a.selectAudioBank(); b != nil {
-		b.StartLoop("r6:bgm:select", 0.40)
+		b.StartLoop(r6BGMBufSelect, 0.40)
 		b.PlayR6("sys_window_open", 0.42)
 		b.PlayR6After("sys_vox_musicselect", 180*time.Millisecond, 0.78)
 	}
 	a.selectRequestPreview()
+}
+
+// selectPlayReadyBGM 切换到 6 代原版 GMVS 准备画面 BGM（sys_bgm_ready，循环）；
+// 对应原版 screen_vs.Enter → PlayBGM("sys_bgm_ready", true)。
+func (a *App) selectPlayReadyBGM() {
+	if b := a.selectAudioBank(); b != nil {
+		b.StartLoop(r6BGMBufReady, 0.40)
+	}
+}
+
+// selectPlaySelectBGM 从 GMVS 返回选曲时切回 6 代原版选曲 BGM（sys_bgm_music_select，循环）。
+func (a *App) selectPlaySelectBGM() {
+	if b := a.selectAudioBank(); b != nil {
+		b.StartLoop(r6BGMBufSelect, 0.40)
+	}
 }
 
 // selectLeaveAudio 离开选曲画面（进入游戏/编辑或退出选曲）：停循环 BGM 与预览。

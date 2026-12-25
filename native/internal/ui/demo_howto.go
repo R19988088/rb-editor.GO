@@ -75,7 +75,7 @@ func (a *App) openDemoHowto(page int) {
 		}
 	}
 	d.howtoPage = page
-	a.demoSE.Play("se_window_open", 0.38)
+	a.demoPlayUISound(d, "se_window_open", "sys_window_open", 0.38)
 }
 
 // closeDemoHowto 关闭教程弹层；若打开前在播放则从冻结处恢复音频与时钟。
@@ -88,7 +88,7 @@ func (a *App) closeDemoHowto() {
 	d.howtoPage = 0
 	d.howtoWasPlay = false
 	d.lastTick = time.Now()
-	a.demoSE.Play("se_window_close", 0.36)
+	a.demoPlayUISound(d, "se_window_close", "sys_window_close", 0.36)
 	if wasPlay && d.phase == demoPlaying {
 		a.demoResumeEngine()
 		if !d.useEngine {
@@ -110,7 +110,7 @@ func (a *App) demoHowtoStep(delta int) {
 		page = 1
 	}
 	d.howtoPage = page
-	a.demoSE.Play("se_tab", 0.28)
+	a.demoPlayUISound(d, "se_tab", "sys_tab_change", 0.28)
 }
 
 // drawDemoHowto 绘制教程弹层（置于最顶层，包含操作面板之上）。
