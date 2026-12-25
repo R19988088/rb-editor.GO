@@ -19,6 +19,9 @@ func TestSelectVSFlow(t *testing.T) {
 	if s.vsSpeedTenth != 20 {
 		t.Fatalf("默认速度应 ×2.0，实际 %v", s.vsSpeedTenth)
 	}
+	if s.vsTimeLeft != float32(vsTimeLimit) {
+		t.Fatalf("打开 GMVS 应重置倒计时为 %v 秒，实际 %v", vsTimeLimit, s.vsTimeLeft)
+	}
 	if s.vsJustCol || s.vsColor != 0 {
 		t.Fatalf("默认 JUST COLLECTION 应 OFF、颜色 0: just=%v color=%d", s.vsJustCol, s.vsColor)
 	}
@@ -92,5 +95,47 @@ func TestSelectVSFlow(t *testing.T) {
 	}
 	if p2 := vsStampPicks("a/b/c.rb"); p2 != p1 {
 		t.Fatalf("同一路径贴纸应稳定: %v vs %v", p1, p2)
+	}
+}
+
+// TestSelectGenreBarQuickSwitch 校验 v3.69 信息条常驻流派切换条：命中几何、点击筛选、再点取消、左侧标签清除。
+func TestSelectGenreBarQuickSwitch(t *testing.T) {
+	a := &App{}
+	a.selectUI = &selectState{
+		active: true,
+		filter: -1, filterLevel: -1, filterClear: -1, filterRank: -1, filterVer: -1,
+		favorites: map[string]bool{},
+		songs: []selectSong{
+			{Path: `a.rb`, Title: "A", Genre: 0, Has: [4]bool{true, false, false, false}, Levels: [4]float64{3, 0, 0, 0}},
+			{Path: `b.rb`, Title: "B", Genre: 4, Has: [4]bool{true, false, false, false}, Levels: [4]float64{5, 0, 0, 0}},
+			{Path: `c.rb`, Title: "C", Genre: 4, Has: [4]bool{true, false, false, false}, Levels: [4]float64{7, 0, 0, 0}},
+		},
+	}
+	s := a.selectUI
+	s.rebuildOrder("")
+	if !selectGenreBarVisible(s) {
+		t.Fatalf("有曲目且无扫描/错误时应显示常驻流派条")
+	}
+	r := selectGenreTabRect(4)
+	if got := selectGenreTabAt(r.X+10, r.Y+10); got != 4 {
+		t.Fatalf("流派标签 4 命中=%d", got)
+	}
+	if got := selectGenreTabAt(selectGenreLabelRect.X+5, selectGenreLabelRect.Y+5); got != -1 {
+		t.Fatalf("左侧标签不应命中流派按钮，实际 %d", got)
+	}
+	a.selectApplyShibori(selectFilterKindGenre, 4)
+	if s.filter != 4 || len(s.order) != 2 {
+		t.Fatalf("选流派 4 后应仅剩 2 首，filter=%d len=%d", s.filter, len(s.order))
+	}
+	// 再点同一标签取消筛选。
+	a.selectApplyShibori(selectFilterKindGenre, 4)
+	if s.filter != -1 || len(s.order) != 3 {
+		t.Fatalf("再点流派 4 应取消筛选，filter=%d len=%d", s.filter, len(s.order))
+	}
+	// 选中后点左侧「流派」标签清除。
+	a.selectApplyShibori(selectFilterKindGenre, 4)
+	a.selectApplyShibori(selectFilterKindGenre, s.filter)
+	if s.filter != -1 || len(s.order) != 3 {
+		t.Fatalf("左侧标签应清除流派筛选，filter=%d len=%d", s.filter, len(s.order))
 	}
 }

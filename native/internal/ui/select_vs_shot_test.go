@@ -42,6 +42,7 @@ func TestSelectVSShot(t *testing.T) {
 	s.rivalName, s.rivalShop, s.rivalLevel = "CPU Lv.15", "CPU", 15
 	s.youRank, s.rivalRank = 13, 12
 	a.selectOpenVS()
+	s.vsTimeLeft = 12 // 与参考截图一致显示 12
 	for i := 0; i < 20; i++ {
 		a.Tick()
 	}
@@ -66,8 +67,27 @@ func TestSelectVSShot(t *testing.T) {
 	f.Close()
 	t.Logf("shot 768x1360 -> %dx%d", cw, ch)
 
-	// 附加：关闭 VS 后打开 shibori 筛选弹层，核对新几何与底栏跳转按钮。
+	// 附加：关闭 VS 后截选曲界面（核对 v3.69 信息条常驻流派切换条）。
 	s.vsOpen = false
+	s.vsTimeLeft = 0
+	s.genreOpen = false
+	for i := 0; i < 3; i++ {
+		if r.Begin(render.Hex(0x070a0f)) {
+			a.Render()
+			r.End()
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if rgbaSel, cwSel, chSel, okSel := win32.CaptureClientRGBA(a.hwnd); okSel {
+		imgSel := image.NewRGBA(image.Rect(0, 0, cwSel, chSel))
+		copy(imgSel.Pix, rgbaSel)
+		if fSel, err := os.Create(filepath.Join(out, "select.png")); err == nil {
+			png.Encode(fSel, imgSel)
+			fSel.Close()
+		}
+	}
+
+	// 附加：打开 shibori 筛选弹层，核对新几何与底栏跳转按钮。
 	s.genreOpen = true
 	s.genreAnim = 1
 	s.hoverFilterKind = selectFilterKindGenre

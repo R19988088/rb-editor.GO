@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"math"
 
 	"rbeditor/internal/render"
 	"rbeditor/internal/win32"
@@ -17,11 +18,26 @@ import (
 // 流程：选曲点「游玩此乐曲」/封面菜单「开始游戏」/Enter → selectOpenVS() → 本画面；
 // 按「プレーを始める」/Enter/空格 → selectStartGame() 真正载入并进入演奏。
 
+// v3.69：原版公共菜单顶框/底框与右上倒计时球（素材来自官方 menu 包 menu_ifs）：
+//   - menu_up_base 770×158 @ (-1,0)：木纹横幅 + 右上紫色圆盘（其中嵌 timer_base 106×106）
+//   - menu_under_base 770×130 @ (-1,1230)：底部木纹长条
+//   - timer_as_00..09 44×58 两位数字 @ (667,25)/(695,25)，timer_base @ (654,3)
+//   - 倒计时 15 秒，到 0 自动开始演奏（原版 GMVS 限时）。
+const vsTimeLimit = 15.0
+
 var (
 	vsStartRect = selectRect{266, 793, 232, 82}
 	vsJustRect  = selectRect{573, 592, 102, 32}
 	vsMinusRect = selectRect{523, 695, 50, 50}
 	vsPlusRect  = selectRect{673, 695, 50, 50}
+)
+
+var (
+	vsTimerBaseX   = float32(654)
+	vsTimerBaseY   = float32(3)
+	vsTimerDigit0X = float32(667)
+	vsTimerDigit1X = float32(695)
+	vsTimerDigitY  = float32(25)
 )
 
 func vsColorRect(i int) selectRect {
@@ -54,6 +70,7 @@ func (a *App) selectOpenVS() {
 	s.vsAnim = 0
 	s.vsT = 0
 	s.vsHover = vsHoverNone
+	s.vsTimeLeft = vsTimeLimit
 	a.selectSE("sys_common_ok", 0.62)
 }
 
@@ -64,6 +81,7 @@ func (a *App) selectCloseVS() {
 	}
 	s.vsOpen = false
 	s.vsHover = vsHoverNone
+	s.vsTimeLeft = 0
 	a.selectSE("sys_common_cancel", 0.6)
 }
 
@@ -373,4 +391,18 @@ func (a *App) drawSelectVS(c *canvas, box render.Rect, u float32) {
 			p.vsSpr("rfui/gmvs_color_select_01", r.X, r.Y, 0.9)
 		}
 	}
+
+	// 6) v3.69 官方公共菜单框：顶部木纹横幅 + 右上倒计时球、底部木纹底栏（素材 770 宽，左右各出 1px）。
+	p.vsSpr("r6/menu/menu_under_base", -1, 1360-130, 1)
+	p.vsSpr("r6/menu/menu_up_base", -1, 0, 1)
+	p.vsSpr("r6/menu/timer_base", vsTimerBaseX, vsTimerBaseY, 1)
+	sec := int(math.Ceil(float64(s.vsTimeLeft)))
+	if sec < 0 {
+		sec = 0
+	}
+	if sec > 99 {
+		sec = 99
+	}
+	p.vsSpr(fmt.Sprintf("r6/menu/timer_as_%02d", sec/10), vsTimerDigit0X, vsTimerDigitY, 1)
+	p.vsSpr(fmt.Sprintf("r6/menu/timer_as_%02d", sec%10), vsTimerDigit1X, vsTimerDigitY, 1)
 }

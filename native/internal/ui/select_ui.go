@@ -755,7 +755,28 @@ func (p *selectPaint) infoText() string {
 }
 
 func (p *selectPaint) drawInfoBar() {
+	s := p.s
 	p.blitGeo("r6/music/info_base", 15, 716, 738, 48, 1)
+	// v3.69：常驻流派快速切换条（参考图 ジャンル別 标签行）——点击直接筛选/取消流派。
+	if selectGenreBarVisible(s) {
+		if s.hoverGenreLabel || s.filter >= 0 {
+			p.roundRect(selectGenreLabelRect.X, selectGenreLabelRect.Y, selectGenreLabelRect.W, selectGenreLabelRect.H, 7, rgba(255, 214, 110, 0.16))
+		}
+		p.textShadowBox("流派", 18, 718, 62, 24, 15, selGold, 1)
+		p.textShadowBox("点击切换", 18, 738, 62, 16, 8.5, rgba(255, 240, 200, 0.92), 1)
+		for i := 0; i < len(selectGenreLabels); i++ {
+			r := selectGenreTabRect(i)
+			p.blitRaw("r6/music/shibori_bt_genre_"+selectGenreTexKeys[i]+"_clean", r.X, r.Y, r.W, r.H, 1)
+			if s.filter == i {
+				p.roundBorder(r.X-1, r.Y-1, r.W+2, r.H+2, 7, 2, rgba(255, 210, 63, 0.28), rgba(255, 233, 140, 0.98))
+			}
+			if s.hoverGenreTab == i && s.filter != i {
+				p.roundRect(r.X+2, r.Y+2, r.W-4, r.H-4, 5, rgba(255, 255, 255, 0.18))
+			}
+			p.textShadowBox(p.shrinkText(selectGenreShortLabels[i], 12.5, r.W-8, 700), r.X, r.Y, r.W, r.H, 12.5, selWhite, 1)
+		}
+		return
+	}
 	txt := p.shrinkText(p.infoText(), 15, 690, 700)
 	p.textShadowBox(txt, 22, 724, 724, 32, 15, selWhite, 1)
 }

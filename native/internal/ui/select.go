@@ -141,6 +141,38 @@ func selectShiboriGenreRect(i int) selectRect {
 // selectGenreBtnRect 保留旧名（v3.68 起指向 shibori 弹层里的流派按钮，7 个流派 00..06）。
 func selectGenreBtnRect(i int) selectRect { return selectShiboriGenreRect(i) }
 
+// v3.69：选曲信息条上常驻的流派快速切换条（对齐参考图 ジャンル別 彩色标签行）：
+// 左侧金色「流派 / 点击切换」标签 + 7 个彩色流派标签（复用 shibori_bt_genre_XX_clean 素材）。
+// 点击标签直接筛选该流派，再点已选中的标签 = 取消（回到全部）；点击左侧标签也可清除流派筛选。
+const (
+	selectGenreTabY    = float32(724)
+	selectGenreTabW    = float32(88)
+	selectGenreTabH    = float32(32)
+	selectGenreTabX0   = float32(84)
+	selectGenreTabStep = float32(91)
+)
+
+var selectGenreShortLabels = [7]string{"J-POP/动漫", "游戏", "综艺", "原创", "东方改编", "VOCALOID", "ひなビタ♪"}
+var selectGenreLabelRect = selectRect{18, 718, 62, 44}
+
+func selectGenreTabRect(i int) selectRect {
+	return selectRect{selectGenreTabX0 + selectGenreTabStep*float32(i), selectGenreTabY, selectGenreTabW, selectGenreTabH}
+}
+
+// selectGenreBarVisible：有曲目可浏览且不在扫描/错误提示时，信息条改为常驻流派切换条。
+func selectGenreBarVisible(s *selectState) bool {
+	return s != nil && s.status == "" && !s.scanning && len(s.songs) > 0
+}
+
+func selectGenreTabAt(lx, ly float32) int {
+	for i := 0; i < len(selectGenreLabels); i++ {
+		if selectGenreTabRect(i).contains(lx, ly) {
+			return i
+		}
+	}
+	return -1
+}
+
 func selectBadgeRect(i int) selectRect {
 	return selectRect{274 + 54*float32(i), 581, 52, 56}
 }
@@ -288,6 +320,11 @@ type selectState struct {
 	vsJustCol    bool    // JUST COLLECTION 开关
 	vsSpeedTenth float32 // ハイスピード 倍速 ×10（10..30，步进 1）
 	vsColor      int     // カラーセレクト 0..2（0 粉、1 RANDOM、2 蓝）
+	vsTimeLeft   float32 // v3.69：GMVS 倒计时剩余秒数（顶部菜单 timer 球，15 秒到 0 自动开演）
+
+	// v3.69：选曲信息条上的常驻「流派」快速切换条（7 流派标签）
+	hoverGenreTab   int
+	hoverGenreLabel bool
 
 	// v3.66：UI 过渡动画（按帧步进，60fps 定时器下约 0.1–0.3s）
 	enterT    float32 // 进入选曲：整页向上滑入 0→1
@@ -381,6 +418,7 @@ func (a *App) ensureSelectState() *selectState {
 			hoverLevel:      -1,
 			hoverJump:       -1,
 			hoverCard:       -1,
+			hoverGenreTab:   -1,
 			hoverSortOpt:    -1,
 			hoverFilterOpt:  -1,
 			hoverFilterKind: selectFilterKindNone,
@@ -614,7 +652,18 @@ func (a *App) selectTick() bool {
 	if s.vsOpen {
 		s.vsT += 1.0 / 60.0
 		selectAdvanceAnim(&s.vsAnim, 1, 1.0/12.0)
+		// v3.69：顶部菜单倒计时球（原版 GMVS 公共菜单框右上 timer）。
+		if s.vsTimeLeft > 0 {
+			s.vsTimeLeft -= 1.0 / 60.0
+			if s.vsTimeLeft < 0 {
+				s.vsTimeLeft = 0
+			}
+		}
 		dirty = true
+		if s.vsTimeLeft <= 0 && s.vsAnim >= 1 {
+			a.selectStartGame()
+			return true
+		}
 	}
 	for {
 		select {
@@ -1839,6 +1888,20 @@ func (a *App) selectMouseDownWin(x, y float32) {
 		}
 	}
 
+	// v3.69：信息条常驻流派切换条——点标签直接筛选（再点取消），点左侧「流派」清除流派筛选。
+	if selectGenreBarVisible(s) {
+		if idx := selectGenreTabAt(lx, ly); idx >= 0 {
+			a.selectApplyShibori(selectFilterKindGenre, idx)
+			return
+		}
+		if selectGenreLabelRect.contains(lx, ly) {
+			if s.filter >= 0 {
+				a.selectApplyShibori(selectFilterKindGenre, s.filter)
+			}
+			return
+		}
+	}
+
 	// 排序 / 筛选弹层（原版 sort_select_base / genre_select_base_clean）；等级跳转仍直接触发。
 	if selectSortRect.contains(lx, ly) {
 		s.genreOpen = false
@@ -1899,6 +1962,11 @@ func (a *App) selectMouseMoveWin(x, y float32) {
 	if s.vsOpen {
 		s.vsHover = selectVSHoverAt(lx, ly)
 		return
+	}
+	s.hoverGenreTab, s.hoverGenreLabel = -1, false
+	if selectGenreBarVisible(s) && !s.sortOpen && !s.genreOpen {
+		s.hoverGenreTab = selectGenreTabAt(lx, ly)
+		s.hoverGenreLabel = selectGenreLabelRect.contains(lx, ly)
 	}
 	if s.sortOpen {
 		s.hoverYouCard, s.hoverRivalCard = false, false
