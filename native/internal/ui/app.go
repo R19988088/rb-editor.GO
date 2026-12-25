@@ -170,6 +170,13 @@ type App struct {
 
 	// 游戏模式声效库（v3.24，内嵌官方 SHOT/SE 解码 + 独立音效队列；demo_se.go）
 	demoSE *demoSEBank
+
+	// v3.64：悠久选曲画面（5 代/6 代原版 MUSIC SELECT 皮肤 UI）；select.go / select_ui.go
+	selectUI      *selectState
+	selectBtnHov  bool
+	// 选曲「开始游戏」：等新载入的音频解码/应用完成后再进入演示，避免开场无声
+	pendingDemoStart bool
+	audioLoadedEpoch int
 }
 
 // New 创建界面实例并登记内嵌素材。
@@ -503,6 +510,11 @@ func (a *App) Render() {
 		a.drawDemo(c)
 		return
 	}
+	// v3.64：悠久选曲画面（整窗 768×1360 原版布局等比居中）
+	if a.selectUI != nil && a.selectUI.active {
+		a.drawSelectScreen(c)
+		return
+	}
 	c.r.FillRect(rect(0, 0, c.w, c.h), colBg)
 	workTop := c.snap(menuBarH)
 	c.r.PushClip(render.Rect{L: 0, T: workTop, R: c.w, B: c.h})
@@ -513,6 +525,7 @@ func (a *App) Render() {
 	a.drawMenuBar(c)
 	// 右下角「游戏演示」悬浮按钮（弹窗 / 输入提示打开时隐藏）
 	if a.modal == nil && a.prompt == nil {
+		a.drawSelectButton(c)
 		a.drawDemoButton(c)
 	}
 	if a.prompt == nil && a.menuOpen < 0 && a.uiTip != "" {

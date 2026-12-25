@@ -42,6 +42,10 @@ var files embed.FS
 // r6/se/：v3.63 起内嵌悠久（6 代）原版 assets/audio/se 的 36 个官方 OGG 音效（1.70 MB，原样拷贝），
 // 游戏模式（悠久皮肤）命中/长按/受伤/JR/通关失败/语音/窗口按钮全部走这套 6 代原声，不再用经典 m4a。
 //
+// r6/music/：v3.64 起从 RB_悠久/assets/music 原样补入选曲画面（MUSIC SELECT）全套 613 张 PNG
+// （3.59 MB，含卡片/主面板/难度徽章/BPM 数字/好友卡框/排序与筛选条/信息条/等级跳转键等），
+// 与原有的 r6/music main_* 子集合并，供选曲界面按 768×1360 原版布局绘制。
+//
 // Read 读取内嵌素材，name 形如 "parts/note_red.png" 或 "topslot.png"。
 func Read(name string) ([]byte, error) {
 	return fs.ReadFile(files, name)

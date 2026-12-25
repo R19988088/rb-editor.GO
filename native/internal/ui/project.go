@@ -575,15 +575,58 @@ func (a *App) importRBBytes(data []byte) error {
 	return nil
 }
 
-// OpenPath 打开命令行传入的 .rb / .rbproj（按扩展名分派；供“用本程序打开”与自动化验收使用）。
+// importPlyBytes v3.64：载入裸 RBFF 谱面（悠久 .ply，无歌曲包/无音源/无封面）。
+// diff 为 0..3 的目标难度（Basic/Medium/Hard/Special），-1 时默认放到 Hard。
+func (a *App) importPlyBytes(data []byte, title string, diff int) error {
+	parsed, err := rb.ParseRbff(data)
+	if err != nil {
+		return err
+	}
+	if diff < 0 || diff > 3 {
+		diff = 2
+	}
+	a.stopPlayback()
+	a.clearAudioDisplay()
+
+	a.project.raw = nil
+	a.project.projPath = ""
+	a.project.base = rb.NewOrderedBytes()
+	a.project.keyName = "K1"
+	a.project.audioBytes = nil
+	a.project.audioPath = ""
+	a.pendingAudio = nil
+	if title == "" {
+		title = "未命名乐曲"
+	}
+	artist := "unknown artist"
+	a.setMeta(rb.Info{Title: &title, Artist: &artist}, nil)
+
+	charts := make(map[chart.Difficulty]*chart.ChartData, len(chart.DIFFS))
+	for _, d := range chart.DIFFS {
+		charts[d] = chart.EmptyChart(150)
+	}
+	charts[selectDiffs[diff]] = chartFromRbChart(parsed, a.State.RandSeed)
+	a.State.Difficulty = selectDiffs[diff]
+	a.setAllCharts(charts)
+	a.State.Dirty = false
+	a.State.Selected = nil
+	a.State.Now = 0
+	return nil
+}
+
+// OpenPath 打开命令行传入的 .rb / .rbproj / .ply（按扩展名分派；供“用本程序打开”与自动化验收使用）。
 func (a *App) OpenPath(path string) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return err
 	}
-	if strings.EqualFold(filepath.Ext(path), ".rbproj") {
+	ext := strings.ToLower(filepath.Ext(path))
+	switch ext {
+	case ".rbproj":
 		err = a.openProjectBytes(data)
-	} else {
+	case ".ply":
+		err = a.importPlyBytes(data, titleFromFile(path), -1)
+	default:
 		err = a.importRBBytes(data)
 	}
 	if err == nil {
@@ -951,6 +994,7 @@ func (a *App) consumeAudioResult() bool {
 	if ep != a.audioEpoch {
 		return false
 	}
+	a.audioLoadedEpoch = ep
 	if res.err != nil {
 		a.pendingAudio = nil
 		if a.rpInputs != nil && a.rpFocus != rpAudioIdx {
@@ -1003,6 +1047,10 @@ func (a *App) Tick() bool {
 	if a.demo != nil && a.demo.active {
 		return a.demoTick()
 	}
+	// v3.64：选曲画面（后台扫描歌曲目录 + 封面展开/滚动动画）
+	if a.selectUI != nil && a.selectUI.active {
+		return a.selectTick()
+	}
 	dirty := false
 	if a.modal != nil || a.speedEdit || a.rpFocus >= 0 || a.meterFocus != 0 {
 		// 输入光标闪烁需要持续重绘
@@ -1022,7 +1070,8 @@ func (a *App) Tick() bool {
 			dirty = true
 		}
 	}
-	if a.consumeAudioResult() {
+	audioRes := a.consumeAudioResult()
+	if audioRes {
 		dirty = true
 	}
 	if a.toastText != "" && !time.Now().Before(a.toastUntil) {

@@ -1,0 +1,1113 @@
+package ui
+
+import (
+	"errors"
+	"math"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"rbeditor/internal/render"
+	"rbeditor/internal/win32"
+)
+
+// v3.64：悠久（6 代）皮肤选曲画面（MUSIC SELECT）。
+//
+// 与原版 / RB_悠久 相同的 768×1360 逻辑布局：
+//   - 顶部好友卡位 → 改为「歌曲目录」卡片：显示当前目录 / 已扫描数量 / 「选择歌曲目录…」按钮；
+//   - 好友切换条 → 「本地曲库」状态 + 歌曲数量 + 刷新；
+//   - 两个页签 → 「全部曲目（含子目录）」/「仅当前目录」；
+//   - 中间主面板（曲绘/曲名/艺术家/BPM/难度徽章/游玩此乐曲按钮）保持原版位置；
+//     点击封面在原位展开操作菜单：「开始游戏」/「编辑谱面」，不移动、不挤压任何原版元素；
+//   - 排序条（排序/筛选/1..15 级跳转）、信息条、位置条、三行卡片网格全部沿用原版坐标。
+//
+// 用户手动选择歌曲目录后自动扫描其中 .rb / .rbproj / .ply（后台进行，边扫边显示）。
+
+const (
+	selectLogicalW = 768.0
+	selectLogicalH = 1360.0
+
+	selectCardW      = 326.0
+	selectCardH      = 156.0
+	selectCardStride = 328.0
+	selectRowStride  = 154.0
+	selectGridCols   = 3
+)
+
+type selectRect struct{ X, Y, W, H float32 }
+
+func (r selectRect) contains(x, y float32) bool {
+	return x >= r.X && x < r.X+r.W && y >= r.Y && y < r.Y+r.H
+}
+
+// ── 原版布局几何（逻辑 768×1360 坐标） ───────────────────────────────────────
+
+var (
+	// 歌曲目录卡（原好友卡位 190×310 @ (289,57)）
+	selectDirectoryCardRect = selectRect{289, 57, 190, 310}
+	selectFolderBtnRect     = selectRect{305, 298, 158, 50}
+
+	selectRefreshRect = selectRect{676, 358, 84, 42}
+	selectTab0Rect    = selectRect{25, 361, 140, 36}
+	selectTab1Rect    = selectRect{196, 361, 140, 36}
+
+	selectMainPanelRect = selectRect{8, 395, 752, 270}
+	selectCoverRect     = selectRect{44, 421, 218, 218}
+	selectCoverImgRect  = selectRect{47, 424, 212, 212}
+	selectCoverHintRect = selectRect{382, 553, 112, 28}
+	selectDecideRect    = selectRect{504, 557, 240, 90}
+
+	// 封面展开后的操作菜单（位于封面框内，不改变原版布局）
+	selectCoverStartRect = selectRect{59, 456, 188, 64}
+	selectCoverEditRect  = selectRect{59, 536, 188, 64}
+
+	selectSortRect   = selectRect{4, 671, 100, 40}
+	selectFilterRect = selectRect{118, 672, 94, 40}
+	selectJumpX0     = float32(222)
+	selectJumpStep   = float32(35)
+	selectJumpY      = float32(676)
+	selectJumpSize   = float32(30)
+
+	selectPositionRect = selectRect{7, 761, 754, 26}
+)
+
+func selectBadgeRect(i int) selectRect {
+	return selectRect{274 + 54*float32(i), 581, 52, 56}
+}
+
+func selectLevelJumpRect(i int) selectRect {
+	return selectRect{selectJumpX0 + selectJumpStep*float32(i), selectJumpY, selectJumpSize, selectJumpSize}
+}
+
+func selectCardSlotRect(slot int, scrollX float32) selectRect {
+	col, row := slot/selectGridCols, slot%selectGridCols
+	if row < 0 {
+		row += selectGridCols
+	}
+	return selectRect{
+		X: 4 + selectCardStride*float32(col) - scrollX,
+		Y: 787 + selectRowStride*float32(row),
+		W: selectCardW, H: selectCardH,
+	}
+}
+
+// ── 排序 / 筛选定义 ────────────────────────────────────────────────────────
+
+type selectSortDef struct {
+	tex   string
+	label string
+}
+
+var selectSortModes = []selectSortDef{
+	{"sort_bt_title_level_clean", "等级顺"},
+	{"sort_bt_title_musicname_clean", "曲名顺"},
+	{"sort_bt_title_artistname_clean", "艺术家顺"},
+	{"sort_bt_title_genre_clean", "BPM顺"},
+}
+
+var selectFilterLabels = [5]string{"全部", "Basic", "Medium", "Hard", "Special"}
+var selectFilterTexKeys = [5]string{"00", "01", "02", "03", "04"}
+
+// 列表显示快照（空/非空提示）。
+var selectDiffLongNames = [4]string{"BASIC", "MEDIUM", "HARD", "SPECIAL"}
+
+// ── 扫描消息与状态 ────────────────────────────────────────────────────────
+
+type selectScanKind int
+
+const (
+	selectMsgBegin selectScanKind = iota
+	selectMsgSong
+	selectMsgDone
+)
+
+type selectScanMsg struct {
+	kind    selectScanKind
+	gen     int
+	song    *selectSong
+	total   int
+	scanned int
+	failed  int
+}
+
+type selectState struct {
+	active bool
+
+	root      string
+	recursive bool
+
+	songs []selectSong
+	order []int
+	sel   int
+
+	sortMode int
+	filter   int // -1 全部，0..3 仅显示拥有该难度的曲目
+
+	scrollX, scrollFrom, scrollTo, scrollT float32
+
+	coverOpen bool
+	coverAnim float32
+	starting  bool // 「开始游戏」后等待音频解码应用完成，期间保持选曲画面并屏蔽输入
+
+	scanning   bool
+	scanCh     chan selectScanMsg
+	scanAbort  chan struct{}
+	scanGen    int
+	scanned    int
+	failed     int
+	total      int
+	orderDirty bool
+	status     string
+
+	hoverFolder  bool
+	hoverRefresh bool
+	hoverTab     int
+	hoverCover   bool
+	hoverDecide  bool
+	hoverBadge   int
+	hoverSort    bool
+	hoverFilter  bool
+	hoverLevel   int
+	hoverCard    int
+	hoverStart   bool
+	hoverEdit    bool
+
+	pressCard       int
+	dragStartX      float32
+	dragStartScroll float32
+	dragging        bool
+	dragMoved       bool
+
+	// returnToSelect：本次演示是从选曲画面点「开始游戏」进入的，退出演示/结算次へ 后回到选曲。
+	returnToSelect bool
+}
+
+func (a *App) ensureSelectState() *selectState {
+	if a.selectUI == nil {
+		a.selectUI = &selectState{
+			filter:     -1,
+			recursive:  true,
+			sortMode:   0,
+			scanCh:     make(chan selectScanMsg, 256),
+			hoverTab:   -1,
+			hoverBadge: -1,
+			hoverLevel: -1,
+			hoverCard:  -1,
+			pressCard:  -1,
+		}
+	}
+	s := a.selectUI
+	if s.scanCh == nil {
+		s.scanCh = make(chan selectScanMsg, 256)
+	}
+	if s.hoverBadge == 0 && !s.hoverCover { // 默认零值 0 会误命中 Basic；用哨兵值初始化一次
+		s.hoverBadge = -1
+	}
+	return s
+}
+
+// openSelectScreen 从编辑器/菜单进入选曲画面。
+func (a *App) openSelectScreen() {
+	s := a.ensureSelectState()
+	a.menuOpen = -1
+	a.menuHoverItm = -1
+	a.demoBtnHover = false
+	s.active = true
+	s.returnToSelect = false
+	s.coverOpen = false
+	s.pressCard = -1
+	s.dragging = false
+	// 调试/自动化：允许通过 RB_SELECT_DIR 指定初始曲库目录，进入选曲即开始扫描。
+	if s.root == "" {
+		if dir := os.Getenv("RB_SELECT_DIR"); dir != "" {
+			if st, err := os.Stat(dir); err == nil && st.IsDir() {
+				s.root = dir
+				a.startSelectScan()
+			}
+		}
+	}
+	a.selectSE("sys_window_open", 0.42)
+}
+
+func (a *App) exitSelectScreen() {
+	s := a.selectUI
+	if s == nil || !s.active {
+		return
+	}
+	s.active = false
+	s.coverOpen = false
+	s.returnToSelect = false
+	a.selectSE("sys_window_close", 0.42)
+}
+
+// selectSE 播放 6 代官方 UI 音效（懒加载声效库）。
+func (a *App) selectSE(name string, gain float64) {
+	if name == "" {
+		return
+	}
+	if a.demoSE == nil || a.demoSE.eng != a.engine {
+		a.demoSE = newDemoSEBank(a.engine)
+	}
+	a.demoSE.PlayR6(name, gain)
+}
+
+// ── 目录选择与扫描 ────────────────────────────────────────────────────────
+
+func (a *App) selectChooseFolder() {
+	s := a.ensureSelectState()
+	initial := s.root
+	if initial == "" {
+		initial = a.project.lastDir
+	}
+	if initial == "" && a.project.lastRuby != "" {
+		initial = filepath.Dir(a.project.lastRuby)
+	}
+	dir, ok := win32.PickFolderDialog(a.hwnd, "选择歌曲目录（支持 .rb / .rbproj / .ply）", initial)
+	if !ok || dir == "" {
+		return
+	}
+	s.root = dir
+	s.status = ""
+	a.startSelectScan()
+}
+
+func (a *App) startSelectScan() {
+	s := a.ensureSelectState()
+	if s.root == "" {
+		return
+	}
+	if s.scanAbort != nil {
+		close(s.scanAbort)
+		s.scanAbort = nil
+	}
+	abort := make(chan struct{})
+	s.scanAbort = abort
+	s.scanGen++
+	gen := s.scanGen
+	if s.scanCh == nil {
+		s.scanCh = make(chan selectScanMsg, 256)
+	}
+	ch := s.scanCh
+	s.songs = nil
+	s.order = nil
+	s.sel = 0
+	s.scrollX, s.scrollFrom, s.scrollTo, s.scrollT = 0, 0, 0, 1
+	s.scanning = true
+	s.scanned, s.failed, s.total = 0, 0, 0
+	s.status = ""
+	s.coverOpen = false
+	s.coverAnim = 0
+	s.orderDirty = false
+	s.pressCard = -1
+	root, rec := s.root, s.recursive
+	go func() {
+		aborted := func() bool {
+			select {
+			case <-abort:
+				return true
+			default:
+				return false
+			}
+		}
+		emit := func(m selectScanMsg) {
+			m.gen = gen
+			select {
+			case ch <- m:
+			case <-abort:
+			}
+		}
+		scanSelectDir(root, rec, aborted, emit, emit)
+	}()
+}
+
+// selectTick 由 App.Tick 在选曲画面激活时调用。
+func (a *App) selectTick() bool {
+	s := a.selectUI
+	if s == nil || !s.active || a.r == nil {
+		return false
+	}
+	dirty := false
+	// 选曲「开始游戏」等待音频载入：在这里收取异步音频结果。
+	if a.consumeAudioResult() {
+		dirty = true
+	}
+	if s.starting {
+		if a.pendingDemoStart && a.audioLoadedEpoch == a.audioEpoch {
+			a.pendingDemoStart = false
+			s.starting = false
+			s.active = false
+			a.enterDemo()
+		}
+		return true
+	}
+	for {
+		select {
+		case m := <-s.scanCh:
+			if m.gen != s.scanGen {
+				continue
+			}
+			dirty = true
+			switch m.kind {
+			case selectMsgBegin:
+				s.total = m.total
+				s.scanned = 0
+				s.failed = 0
+			case selectMsgSong:
+				if m.song != nil {
+					s.songs = append(s.songs, *m.song)
+					s.orderDirty = true
+				}
+				s.scanned = m.scanned
+			case selectMsgDone:
+				s.scanning = false
+				s.scanned = m.scanned
+				s.failed = m.failed
+				s.total = m.total
+				s.orderDirty = true
+				if len(s.songs) == 0 {
+					if s.failed > 0 {
+						s.status = "未找到可播放谱面（部分文件可能为加密包或格式不支持）"
+					} else {
+						s.status = "该目录下没有 .rb / .rbproj / .ply 文件"
+					}
+				}
+			}
+		default:
+			goto drained
+		}
+	}
+drained:
+	if s.orderDirty {
+		keep := ""
+		if so := s.activeSong(); so != nil {
+			keep = so.Path
+		}
+		s.rebuildOrder(keep)
+		s.orderDirty = false
+		dirty = true
+	}
+	// 封面展开/收起动画（约 160ms）
+	target := float32(0)
+	if s.coverOpen {
+		target = 1
+	}
+	if s.coverAnim != target {
+		const step = 1.0 / 10.0
+		if s.coverAnim < target {
+			s.coverAnim += step
+			if s.coverAnim > target {
+				s.coverAnim = target
+			}
+		} else {
+			s.coverAnim -= step
+			if s.coverAnim < target {
+				s.coverAnim = target
+			}
+		}
+		dirty = true
+	}
+	// 卡片列滚动动画（0.20s easeOutCubic，与原版一致）
+	if s.scrollT < 1 {
+		s.scrollT += (1.0 / 60.0) / 0.20
+		if s.scrollT > 1 {
+			s.scrollT = 1
+		}
+		t := s.scrollT
+		ease := 1 - (1-t)*(1-t)*(1-t)
+		s.scrollX = s.scrollFrom + (s.scrollTo-s.scrollFrom)*ease
+		dirty = true
+	}
+	if s.scanning {
+		dirty = true
+	}
+	return dirty
+}
+
+// ── 排序 / 筛选 / 选择 ────────────────────────────────────────────────────
+
+func (a *App) selectActiveSong() *selectSong {
+	s := a.selectUI
+	if s == nil || len(s.order) == 0 || s.sel < 0 || s.sel >= len(s.order) {
+		return nil
+	}
+	idx := s.order[s.sel]
+	if idx < 0 || idx >= len(s.songs) {
+		return nil
+	}
+	return &s.songs[idx]
+}
+
+// activeSong 返回当前选中歌曲（selectState 方法，供 Tick/绘制使用）。
+func (s *selectState) activeSong() *selectSong {
+	if s == nil || len(s.order) == 0 || s.sel < 0 || s.sel >= len(s.order) {
+		return nil
+	}
+	idx := s.order[s.sel]
+	if idx < 0 || idx >= len(s.songs) {
+		return nil
+	}
+	return &s.songs[idx]
+}
+
+func selectLower(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
+
+func (s *selectState) rebuildOrder(keepPath string) {
+	idx := make([]int, 0, len(s.songs))
+	for i := range s.songs {
+		if s.filter >= 0 && !s.songs[i].Has[s.filter] {
+			continue
+		}
+		idx = append(idx, i)
+	}
+	key := func(i int) int {
+		so := &s.songs[i]
+		switch s.sortMode {
+		case 0:
+			return so.EffLevel()
+		case 3:
+			return so.Bpm
+		}
+		return 0
+	}
+	sort.SliceStable(idx, func(x, y int) bool {
+		i, j := idx[x], idx[y]
+		si, sj := &s.songs[i], &s.songs[j]
+		switch s.sortMode {
+		case 0: // 等级顺
+			if ki, kj := key(i), key(j); ki != kj {
+				return ki < kj
+			}
+		case 1: // 曲名顺
+			ti, tj := selectLower(si.Title), selectLower(sj.Title)
+			if ti != tj {
+				return ti < tj
+			}
+		case 2: // 艺术家顺
+			ai, aj := selectLower(si.Artist), selectLower(sj.Artist)
+			if ai != aj {
+				return ai < aj
+			}
+		case 3: // BPM顺
+			if ki, kj := key(i), key(j); ki != kj {
+				return ki < kj
+			}
+		}
+		ti, tj := selectLower(si.Title), selectLower(sj.Title)
+		if ti != tj {
+			return ti < tj
+		}
+		return si.Path < sj.Path
+	})
+	s.order = idx
+	s.sel = 0
+	if keepPath != "" {
+		for k, i := range idx {
+			if s.songs[i].Path == keepPath {
+				s.sel = k
+				break
+			}
+		}
+	}
+	if s.sel >= len(s.order) {
+		s.sel = len(s.order) - 1
+	}
+	if s.sel < 0 {
+		s.sel = 0
+	}
+	s.snapToCol(float32(s.sel/selectGridCols), true)
+	s.coverOpen = false
+}
+
+func (s *selectState) maxCol() int {
+	cols := (len(s.order) + selectGridCols - 1) / selectGridCols
+	if cols < 1 {
+		cols = 1
+	}
+	return cols - 1
+}
+
+func (s *selectState) maxScroll() float32 {
+	return float32(s.maxCol()) * selectCardStride
+}
+
+func (s *selectState) snapToCol(col float32, instant bool) {
+	if col < 0 {
+		col = 0
+	}
+	if mc := float32(s.maxCol()); col > mc {
+		col = mc
+	}
+	s.scrollFrom = s.scrollX
+	s.scrollTo = col * selectCardStride
+	if max := s.maxScroll(); s.scrollTo > max {
+		s.scrollTo = max
+	}
+	if s.scrollTo < 0 {
+		s.scrollTo = 0
+	}
+	if instant || math.Abs(float64(s.scrollTo-s.scrollX)) < 0.5 {
+		s.scrollX = s.scrollTo
+		s.scrollFrom = s.scrollTo
+		s.scrollT = 1
+		return
+	}
+	s.scrollT = 0
+}
+
+func (a *App) selectSelectSlot(slot int, sound bool) {
+	s := a.selectUI
+	if s == nil || slot < 0 || slot >= len(s.order) {
+		return
+	}
+	if slot == s.sel {
+		return
+	}
+	s.sel = slot
+	s.coverOpen = false
+	if sound {
+		a.selectSE("sys_select_music", 0.65)
+	}
+	s.snapToCol(float32(slot/selectGridCols), false)
+}
+
+func (a *App) selectSelectDiff(d int) {
+	s := a.selectUI
+	so := a.selectActiveSong()
+	if s == nil || so == nil || d < 0 || d > 3 || !so.Has[d] || so.curDiff == d {
+		return
+	}
+	so.curDiff = d
+	a.selectSE("sys_select_difficulty", 0.65)
+	if s.sortMode == 0 {
+		s.rebuildOrder(so.Path)
+	}
+	// 选择难度后重排只改变卡片顺序，当前歌曲仍为选中项；主面板保持不收起。
+}
+
+func (a *App) selectCycleSort() {
+	s := a.selectUI
+	if s == nil {
+		return
+	}
+	keep := ""
+	if so := a.selectActiveSong(); so != nil {
+		keep = so.Path
+	}
+	s.sortMode = (s.sortMode + 1) % len(selectSortModes)
+	s.rebuildOrder(keep)
+	a.selectSE("sys_sort_change", 0.6)
+}
+
+func (a *App) selectCycleFilter() {
+	s := a.selectUI
+	if s == nil {
+		return
+	}
+	keep := ""
+	if so := a.selectActiveSong(); so != nil {
+		keep = so.Path
+	}
+	if s.filter < 3 {
+		s.filter++
+	} else {
+		s.filter = -1
+	}
+	s.rebuildOrder(keep)
+	a.selectSE("sys_sort_change", 0.6)
+}
+
+func (a *App) selectJumpLevel(lv int) bool {
+	s := a.selectUI
+	if s == nil {
+		return false
+	}
+	for slot, idx := range s.order {
+		if s.songs[idx].EffLevel() == lv {
+			s.sel = slot
+			s.coverOpen = false
+			s.snapToCol(float32(slot/selectGridCols), false)
+			a.selectSE("sys_sort_decide", 0.65)
+			return true
+		}
+	}
+	a.selectSE("sys_common_cancel", 0.55)
+	return false
+}
+
+// selectToggleCover 点击封面：有歌曲时展开/收起操作菜单（开始游戏 / 编辑谱面）；无歌曲时去选目录。
+func (a *App) selectToggleCover() {
+	s := a.ensureSelectState()
+	if a.selectActiveSong() == nil {
+		a.selectChooseFolder()
+		return
+	}
+	if s.coverOpen {
+		s.coverOpen = false
+		a.selectSE("sys_common_cancel", 0.55)
+		return
+	}
+	s.coverOpen = true
+	a.selectSE("sys_window_open", 0.42)
+}
+
+func (a *App) selectOpenCoverMenu() {
+	s := a.ensureSelectState()
+	if a.selectActiveSong() == nil {
+		return
+	}
+	s.coverOpen = true
+	a.selectSE("sys_window_open", 0.42)
+}
+
+// openSelectSong 把选中的歌曲载入当前工程（编辑与演示共用）。会先确认未保存修改。
+func (a *App) openSelectSong(so *selectSong, diff int) error {
+	if so == nil {
+		return errors.New("没有选中歌曲")
+	}
+	if !a.confirmDiscard() {
+		return errors.New("已取消")
+	}
+	if diff < 0 || diff > 3 || !so.Has[diff] {
+		diff = so.curDiff
+		if diff < 0 || diff > 3 || !so.Has[diff] {
+			diff = pickInitialDiff(so.Has)
+		}
+	}
+	var err error
+	if so.Kind == "ply" {
+		path := so.PlyPaths[diff]
+		if path == "" {
+			for i := 0; i < 4; i++ {
+				if so.PlyPaths[i] != "" {
+					path = so.PlyPaths[i]
+					diff = i
+					break
+				}
+			}
+		}
+		var data []byte
+		data, err = os.ReadFile(path)
+		if err == nil {
+			err = a.importPlyBytes(data, so.Title, diff)
+			if err == nil {
+				a.project.lastDir = filepath.Dir(path)
+				a.project.lastRuby = path
+			}
+		}
+	} else {
+		if err = a.OpenPath(so.Path); err == nil && so.Has[diff] {
+			if want := selectDiffs[diff]; a.State.Difficulty != want {
+				a.switchDifficulty(want)
+			}
+		}
+	}
+	return err
+}
+
+// selectStartGame 从选曲画面点「开始游戏」/「游玩此乐曲」：载入歌曲并直接用悠久皮肤进入演奏演示。
+func (a *App) selectStartGame() {
+	so := a.selectActiveSong()
+	if so == nil {
+		a.selectChooseFolder()
+		return
+	}
+	s := a.selectUI
+	if err := a.openSelectSong(so, so.curDiff); err != nil {
+		if err.Error() != "已取消" {
+			s.status = "无法打开：" + err.Error()
+			a.selectSE("sys_common_cancel", 0.6)
+		}
+		return
+	}
+	s.coverOpen = false
+	a.editorSkin = demoSkinReflesia
+	a.pendingDemoStart = false
+	s.returnToSelect = true // 退出演示 / 结算「次へ」后回到选曲画面
+	if len(a.project.audioBytes) > 0 {
+		// 音频在后台解码：保持选曲画面（显示“正在载入乐曲…”），解码应用完成后再 enterDemo。
+		s.starting = true
+		a.pendingDemoStart = true
+		a.audioLoadedEpoch = -1
+		a.selectSE("sys_decide_music", 0.68)
+		return
+	}
+	s.active = false
+	a.selectSE("sys_decide_music", 0.68)
+	a.enterDemo()
+}
+
+// selectEditChart 从选曲画面点「编辑谱面」：载入歌曲并切回编辑器。
+func (a *App) selectEditChart() {
+	so := a.selectActiveSong()
+	if so == nil {
+		return
+	}
+	s := a.selectUI
+	if err := a.openSelectSong(so, so.curDiff); err != nil {
+		if err.Error() != "已取消" {
+			s.status = "无法打开：" + err.Error()
+			a.selectSE("sys_common_cancel", 0.6)
+		}
+		return
+	}
+	s.coverOpen = false
+	s.active = false
+	s.returnToSelect = false
+	a.selectSE("sys_decide_music", 0.68)
+}
+
+// ── 坐标换算 / 命中测试 ────────────────────────────────────────────────────
+
+func selectBoxFor(c *canvas) (render.Rect, float32) {
+	u := float32(1)
+	if c != nil && c.w > 0 && c.h > 0 {
+		uw := c.w / selectLogicalW
+		uh := c.h / selectLogicalH
+		u = uw
+		if uh < u {
+			u = uh
+		}
+	}
+	w, h := selectLogicalW*u, selectLogicalH*u
+	l := (c.w - w) / 2
+	t := (c.h - h) / 2
+	return render.Rect{L: l, T: t, R: l + w, B: t + h}, u
+}
+
+func selectLogicalAt(c *canvas, x, y float32) (lx, ly float32, ok bool) {
+	box, u := selectBoxFor(c)
+	if u <= 0 || x < box.L || x >= box.R || y < box.T || y >= box.B {
+		return 0, 0, false
+	}
+	return (x - box.L) / u, (y - box.T) / u, true
+}
+
+func (s *selectState) cardAt(lx, ly float32) int {
+	if ly < 787 {
+		return -1
+	}
+	for slot := range s.order {
+		if selectCardSlotRect(slot, s.scrollX).contains(lx, ly) {
+			return slot
+		}
+	}
+	return -1
+}
+
+func (s *selectState) badgeAt(lx, ly float32) int {
+	for i := 0; i < 4; i++ {
+		r := selectBadgeRect(i)
+		if (selectRect{r.X - 4, r.Y - 4, r.W + 8, r.H + 12}).contains(lx, ly) {
+			return i
+		}
+	}
+	return -1
+}
+
+func selectLevelAt(lx, ly float32) int {
+	for i := 0; i < 15; i++ {
+		if selectLevelJumpRect(i).contains(lx, ly) {
+			return i
+		}
+	}
+	return -1
+}
+
+// ── 鼠标 / 键盘 / 滚轮输入 ────────────────────────────────────────────────
+
+func (a *App) selectMouseDownWin(x, y float32) {
+	s := a.ensureSelectState()
+	if a.r == nil || s.starting {
+		return
+	}
+	lx, ly, ok := selectLogicalAt(newCanvas(a, a.r), x, y)
+	if !ok {
+		return
+	}
+	// 封面展开菜单打开时优先处理菜单，点其它位置仅收起菜单。
+	if s.coverOpen {
+		if s.coverAnim >= 0.5 && selectCoverStartRect.contains(lx, ly) {
+			s.coverOpen = false
+			a.selectStartGame()
+			return
+		}
+		if s.coverAnim >= 0.5 && selectCoverEditRect.contains(lx, ly) {
+			s.coverOpen = false
+			a.selectEditChart()
+			return
+		}
+		if selectCoverRect.contains(lx, ly) {
+			a.selectToggleCover()
+			return
+		}
+		s.coverOpen = false
+		a.selectSE("sys_common_cancel", 0.55)
+		return
+	}
+
+	// 歌曲目录卡 / 「选择歌曲目录…」按钮
+	if selectFolderBtnRect.contains(lx, ly) || (s.root == "" && selectDirectoryCardRect.contains(lx, ly)) {
+		a.selectSE("sys_common_ok", 0.6)
+		a.selectChooseFolder()
+		return
+	}
+	// 刷新
+	if selectRefreshRect.contains(lx, ly) {
+		if s.root != "" {
+			a.selectSE("sys_common_ok", 0.6)
+			a.startSelectScan()
+		}
+		return
+	}
+	// 页签：全部曲目（递归）/ 仅当前目录
+	if selectTab0Rect.contains(lx, ly) || selectTab1Rect.contains(lx, ly) {
+		target := 0
+		if selectTab1Rect.contains(lx, ly) {
+			target = 1
+		}
+		wantRec := target == 0
+		if s.recursive != wantRec {
+			s.recursive = wantRec
+			a.selectSE("sys_tab_change", 0.6)
+			if s.root != "" {
+				a.startSelectScan()
+			}
+		}
+		return
+	}
+
+	if so := a.selectActiveSong(); so != nil {
+		// 封面（点击展开/收起操作菜单）
+		if selectCoverRect.contains(lx, ly) || selectCoverHintRect.contains(lx, ly) {
+			a.selectToggleCover()
+			return
+		}
+		// 难度徽章
+		if d := s.badgeAt(lx, ly); d >= 0 {
+			a.selectSelectDiff(d)
+			return
+		}
+		// 「游玩此乐曲」→ 直接开始游戏
+		if selectDecideRect.contains(lx, ly) {
+			a.selectStartGame()
+			return
+		}
+	}
+
+	// 排序 / 筛选 / 等级跳转
+	if selectSortRect.contains(lx, ly) {
+		a.selectCycleSort()
+		return
+	}
+	if selectFilterRect.contains(lx, ly) {
+		a.selectCycleFilter()
+		return
+	}
+	if lv := selectLevelAt(lx, ly); lv >= 0 {
+		a.selectJumpLevel(lv + 1)
+		return
+	}
+	// 底部位置条：点击跳转到对应曲目列
+	if selectPositionRect.contains(lx, ly) && s.maxCol() > 0 {
+		frac := (lx - 22) / (768 - 34 - 22)
+		if frac < 0 {
+			frac = 0
+		}
+		if frac > 1 {
+			frac = 1
+		}
+		s.snapToCol(float32(int(math.Round(float64(frac*float32(s.maxCol()))))), false)
+		return
+	}
+
+	// 卡片：按下记录起点，松开时区分点击与横向拖拽
+	if slot := s.cardAt(lx, ly); slot >= 0 {
+		s.pressCard = slot
+		s.dragging = true
+		s.dragMoved = false
+		s.dragStartX = lx
+		s.dragStartScroll = s.scrollX
+		return
+	}
+}
+
+func (a *App) selectMouseMoveWin(x, y float32) {
+	s := a.selectUI
+	if s == nil || s.scanCh == nil {
+		return
+	}
+	lx, ly, ok := selectLogicalAt(newCanvas(a, a.r), x, y)
+	if !ok {
+		lx, ly = -1, -1
+	}
+	if s.dragging {
+		dx := lx - s.dragStartX
+		if dx > 4 || dx < -4 {
+			s.dragMoved = true
+		}
+		if s.dragMoved {
+			sc := s.dragStartScroll - dx
+			if sc < 0 {
+				sc = 0
+			}
+			if max := s.maxScroll(); sc > max {
+				sc = max
+			}
+			s.scrollX = sc
+			s.scrollFrom, s.scrollTo, s.scrollT = sc, sc, 1
+		}
+		return
+	}
+	s.hoverFolder = selectFolderBtnRect.contains(lx, ly) || (s.root == "" && selectDirectoryCardRect.contains(lx, ly))
+	s.hoverRefresh = selectRefreshRect.contains(lx, ly)
+	s.hoverTab = -1
+	if selectTab0Rect.contains(lx, ly) {
+		s.hoverTab = 0
+	} else if selectTab1Rect.contains(lx, ly) {
+		s.hoverTab = 1
+	}
+	s.hoverCover = false
+	s.hoverDecide = false
+	s.hoverBadge = -1
+	s.hoverStart = false
+	s.hoverEdit = false
+	if s.coverOpen {
+		s.hoverStart = selectCoverStartRect.contains(lx, ly)
+		s.hoverEdit = selectCoverEditRect.contains(lx, ly)
+	} else if a.selectActiveSong() != nil {
+		s.hoverCover = selectCoverRect.contains(lx, ly) || selectCoverHintRect.contains(lx, ly)
+		s.hoverDecide = selectDecideRect.contains(lx, ly)
+		s.hoverBadge = s.badgeAt(lx, ly)
+	}
+	s.hoverSort = selectSortRect.contains(lx, ly)
+	s.hoverFilter = selectFilterRect.contains(lx, ly)
+	s.hoverLevel = selectLevelAt(lx, ly)
+	s.hoverCard = -1
+	if !s.coverOpen && ly >= 787 {
+		s.hoverCard = s.cardAt(lx, ly)
+	}
+}
+
+func (a *App) selectMouseUpWin(x, y float32) {
+	s := a.selectUI
+	if s == nil || !s.dragging {
+		return
+	}
+	s.dragging = false
+	slot := s.pressCard
+	s.pressCard = -1
+	if s.dragMoved {
+		s.dragMoved = false
+		col := int(math.Round(float64(s.scrollX / selectCardStride)))
+		s.snapToCol(float32(col), false)
+		a.selectSE("sys_scrollbar_moves", 0.5)
+		return
+	}
+	if slot < 0 || slot >= len(s.order) {
+		return
+	}
+	if slot == s.sel {
+		// 再次点击已选中的卡片：展开封面操作菜单（等同点击封面）
+		a.selectOpenCoverMenu()
+		return
+	}
+	a.selectSelectSlot(slot, true)
+}
+
+func (a *App) selectWheel(delta int) bool {
+	s := a.selectUI
+	if s == nil || !s.active || delta == 0 || len(s.order) == 0 || s.starting {
+		return false
+	}
+	cur := int(math.Round(float64(s.scrollTo / selectCardStride)))
+	if delta < 0 {
+		cur++
+	} else {
+		cur--
+	}
+	if cur < 0 {
+		cur = 0
+	}
+	if mc := s.maxCol(); cur > mc {
+		cur = mc
+	}
+	if float32(cur)*selectCardStride != s.scrollTo {
+		s.snapToCol(float32(cur), false)
+		a.selectSE("sys_scrollbar_moves", 0.5)
+	}
+	return true
+}
+
+func (a *App) selectKeyDown(vk uint32, mods uint32) bool {
+	s := a.ensureSelectState()
+	if s.starting {
+		return true
+	}
+	if s.coverOpen {
+		switch vk {
+		case win32.VK_ESCAPE:
+			s.coverOpen = false
+			a.selectSE("sys_common_cancel", 0.55)
+		case vkReturn:
+			s.coverOpen = false
+			a.selectStartGame()
+		case 'E':
+			s.coverOpen = false
+			a.selectEditChart()
+		}
+		return true
+	}
+	switch vk {
+	case win32.VK_ESCAPE:
+		a.exitSelectScreen()
+	case vkReturn:
+		a.selectStartGame()
+	case 'E':
+		a.selectEditChart()
+	case ' ':
+		a.selectToggleCover()
+	case win32.VK_LEFT:
+		a.selectMoveSlot(s.sel - selectGridCols)
+	case win32.VK_RIGHT:
+		a.selectMoveSlot(s.sel + selectGridCols)
+	case 0x26:
+		if s.sel%selectGridCols > 0 {
+			a.selectMoveSlot(s.sel - 1)
+		}
+	case 0x28:
+		if s.sel%selectGridCols < selectGridCols-1 {
+			a.selectMoveSlot(s.sel + 1)
+		}
+	case 0x74:
+		if s.root != "" {
+			a.startSelectScan()
+		}
+	}
+	return true
+}
+
+func (a *App) selectMoveSlot(slot int) {
+	s := a.selectUI
+	if s == nil || slot < 0 || slot >= len(s.order) {
+		return
+	}
+	if slot != s.sel {
+		s.sel = slot
+		s.coverOpen = false
+		s.snapToCol(float32(slot/selectGridCols), false)
+		a.selectSE("sys_common_cursor", 0.55)
+	}
+}
+
+// selectCoverAnimEase 返回封面菜单展开的缓动进度（0..1）。
+func (s *selectState) coverAnimEase() float32 {
+	t := s.coverAnim
+	if t < 0 {
+		t = 0
+	}
+	if t > 1 {
+		t = 1
+	}
+	return 1 - (1-t)*(1-t)
+}

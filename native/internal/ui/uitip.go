@@ -36,7 +36,7 @@ func (a *App) updateEditorHoverTip(x, y float32) {
 		a.uiTip = ""
 		return
 	}
-	if a.menuOpen >= 0 || a.demoButtonHit(x, y) {
+	if a.menuOpen >= 0 || a.demoButtonHit(x, y) || a.selectButtonHit(x, y) {
 		a.uiTip = ""
 		return
 	}

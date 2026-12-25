@@ -2162,6 +2162,18 @@ func (a *App) exitDemo() {
 	}
 	a.State.Playing = false
 	a.State.Now = d.savedNow
+	// v3.64：从选曲画面进入的演示，退出后回到选曲画面（继续选下一首），否则回编辑器。
+	a.pendingDemoStart = false
+	if sel := a.selectUI; sel != nil && sel.returnToSelect {
+		sel.returnToSelect = false
+		sel.starting = false
+		sel.active = true
+		sel.coverOpen = false
+		if a.demoSE != nil {
+			a.demoSE.Reset()
+			a.demoSE.PlayR6("sys_window_open", 0.42)
+		}
+	}
 }
 
 // demoResumeEngine 从当前 d.now 重新起播音频（无音频 / 引擎未加载时静默退回墙钟）。

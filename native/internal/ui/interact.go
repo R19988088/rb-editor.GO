@@ -269,6 +269,13 @@ func (a *App) MouseDown(x, y float32, button int, mods uint32) {
 		}
 		return
 	}
+	// v3.64：选曲画面单独接管全部鼠标事件
+	if a.selectUI != nil && a.selectUI.active {
+		if button == 0 {
+			a.selectMouseDownWin(x, y)
+		}
+		return
+	}
 	if a.prompt != nil {
 		a.promptMouseDown(x, y)
 		return
@@ -308,7 +315,11 @@ func (a *App) MouseDown(x, y float32, button int, mods uint32) {
 	if button != 0 {
 		return
 	}
-	// 编辑器右下角「游戏演示」悬浮按钮（优先于右侧栏/舞台的点击判定）
+	// 编辑器右下角「选曲」与「游戏演示」悬浮按钮（优先于右侧栏/舞台的点击判定）
+	if a.selectButtonHit(x, y) {
+		a.openSelectScreen()
+		return
+	}
 	if a.demoButtonHit(x, y) {
 		a.enterDemo()
 		return
@@ -531,11 +542,16 @@ func (a *App) MouseMove(x, y float32) {
 		a.demoMouseMove(x, y)
 		return
 	}
+	if a.selectUI != nil && a.selectUI.active {
+		a.selectMouseMoveWin(x, y)
+		return
+	}
 	if a.modal != nil {
 		a.modalMouseMove(x, y)
 		return
 	}
 	a.demoBtnHover = a.demoButtonHit(x, y)
+	a.selectBtnHov = a.selectButtonHit(x, y)
 	// 右侧栏输入框拖动选字
 	if in, _ := a.rpActiveInput(); in != nil && in.selDrag {
 		a.inputDrag(in, x)
@@ -709,6 +725,10 @@ func (a *App) MouseUp(x, y float32, button int, mods uint32) {
 	}
 	if a.demo != nil && a.demo.active {
 		a.demoMouseUp(x, y)
+		return
+	}
+	if a.selectUI != nil && a.selectUI.active {
+		a.selectMouseUpWin(x, y)
 		return
 	}
 	if a.modal != nil {
@@ -983,6 +1003,15 @@ func (a *App) KeyDown(vk uint32, mods uint32) bool {
 	if a.demo != nil && a.demo.active {
 		return a.demoKeyDown(vk, mods)
 	}
+	// v3.64：选曲画面键盘：Esc 返回、方向键换列/选曲、空格展开封面、Enter 开始游戏、E 编辑谱面
+	if a.selectUI != nil && a.selectUI.active {
+		return a.selectKeyDown(vk, mods)
+	}
+	// Ctrl+M：打开选曲画面
+	if vk == 'M' && mods&win32.MK_CONTROL != 0 && a.prompt == nil && a.modal == nil {
+		a.openSelectScreen()
+		return true
+	}
 	if a.prompt != nil {
 		switch vk {
 		case vkReturn:
@@ -1145,6 +1174,9 @@ func (a *App) Wheel(delta int, x, y float32, mods uint32) bool {
 	}
 	if a.demo != nil && a.demo.active {
 		return true
+	}
+	if a.selectUI != nil && a.selectUI.active {
+		return a.selectWheel(delta)
 	}
 	if a.modal != nil {
 		return true

@@ -35,6 +35,7 @@ type menuDef struct {
 var menuDefs = []menuDef{
 	{icon: "file", label: "文件", items: []menuItemDef{
 		{cmd: "new", label: "新建工程", hint: "Ctrl+N", icon: "new"},
+		{cmd: "select", label: "选曲…", hint: "Ctrl+M", icon: "open"},
 		{cmd: "import", label: "导入 .rb 谱面…", hint: "Ctrl+O", icon: "import"},
 		{cmd: "open", label: "打开工程…", hint: "Ctrl+Shift+O", icon: "open"},
 		{cmd: "save", label: "保存工程", hint: "Ctrl+S", icon: "save"},
@@ -355,6 +356,8 @@ func (a *App) execMenuCommand(cmd string) {
 		a.openGithub()
 	case "new":
 		a.cmdNew()
+	case "select":
+		a.openSelectScreen()
 	case "import":
 		a.cmdImport()
 	case "open":
