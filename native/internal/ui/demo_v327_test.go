@@ -20,8 +20,8 @@ func TestDemoV327AssetsUpdated(t *testing.T) {
 			rf++
 		}
 	}
-	if rf != 618 {
-		t.Fatalf("rf 内嵌 PNG 应为 6 代 gmobject 218 张 + gmbg_00 1 张 + v3.29 官方爆发/判定/连击/分数/gauge 素材 90 张 + v3.30 gmexp_00 exp1_bigbang 主特效 28 张 + v3.32 gmparts 场地判定线/TOP 目标圈 12 张 + v3.33 gmexp_effect 全套 99 张 + v3.36 gmparts 余下 170 张（HUD 数字/仪表/血条/受伤/危机等）= 618，实际 %d", rf)
+	if rf != 620 {
+		t.Fatalf("rf 内嵌 PNG 应为 6 代 gmobject 218 张 + gmbg_00 1 张 + v3.29 官方爆发/判定/连击/分数/gauge 素材 90 张 + v3.30 gmexp_00 exp1_bigbang 主特效 28 张 + v3.32 gmparts 场地判定线/TOP 目标圈 12 张 + v3.33 gmexp_effect 全套 99 张 + v3.36 gmparts 余下 170 张（HUD 数字/仪表/血条/受伤/危机等）= 620，实际 %d", rf)
 	}
 	dims := []struct {
 		name string

@@ -30,7 +30,7 @@ func TestDemoV337AllEmbeddedDecode(t *testing.T) {
 		}
 		counts[dir]++
 	}
-	if counts["rf"] != 618 || counts["gm"] != 8 {
-		t.Fatalf("内嵌 PNG 数量异常: rf=%d want 618, gm=%d want 8", counts["rf"], counts["gm"])
+	if counts["rf"] != 620 || counts["gm"] != 8 {
+		t.Fatalf("内嵌 PNG 数量异常: rf=%d want 620, gm=%d want 8", counts["rf"], counts["gm"])
 	}
 }

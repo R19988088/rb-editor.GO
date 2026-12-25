@@ -531,13 +531,18 @@ func (a *App) resetProject() {
 
 // importRBBytes 解析导入 .rb 包并替换当前工程（对应 onImportFile；错误返回给界面弹窗）。
 func (a *App) importRBBytes(data []byte) error {
-	a.stopPlayback()
-	a.clearAudioDisplay()
-
 	p, err := rb.LoadRbPackage(data)
 	if err != nil {
 		return err
 	}
+	return a.applyRbPackage(p)
+}
+
+// applyRbPackage 把已在后台解析好的 .rb 包应用到主线程（v3.77 异步读取，避免卡顿）。
+func (a *App) applyRbPackage(p *rb.RbPackage) error {
+	a.stopPlayback()
+	a.clearAudioDisplay()
+
 	if p.Charts[chart.Basic] == nil && p.Charts[chart.Medium] == nil && p.Charts[chart.Hard] == nil && p.Charts[chart.Special] == nil {
 		return errors.New("包里没有解析出谱面")
 	}
@@ -589,6 +594,11 @@ func (a *App) importPlyBytes(data []byte, title string, diff int) error {
 	if err != nil {
 		return err
 	}
+	return a.applyParsedPly(parsed, title, diff)
+}
+
+// applyParsedPly 把已在后台解析好的 .ply（RBFF）谱面应用到主线程（v3.77 异步读取）。
+func (a *App) applyParsedPly(parsed *rb.RbChart, title string, diff int) error {
 	if diff < 0 || diff > 3 {
 		diff = 2
 	}

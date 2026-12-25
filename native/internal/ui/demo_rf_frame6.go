@@ -22,7 +22,7 @@ const (
 	demoRFFrameH           = 1360.0
 	demoRFFrameMarginX     = 15.0 // (798 − 768) / 2：框体相对场地左右各宽出 15 逻辑像素
 	demoRFFrameTimerFrames = 112  // timer_eff 00..55 × 每张 2 帧
-	demoRFFrameStyle       = 0    // 默认 gmframe_00（棕木板 + 金框，官方默认框体）
+	demoRFFrameStyle       = 5    // v3.77：默认 gmframe_05（深紫框体 + 紫色曲名牌/宝珠，对照官方 6 代演奏画面）
 	demoRFFrameStyleCount  = 6    // v3.54：官方 6 种街机框体风格 gmframe_00..05
 )
 
@@ -142,10 +142,8 @@ func (a *App) drawDemoRfFrame6(c *canvas, L demoLayout) {
 	if !ok {
 		return
 	}
-	localCol, rivalCol := "red", "blue"
-	if !d.hasRed && d.hasBlue {
-		localCol, rivalCol = "blue", "red"
-	}
+	// v3.77：对照官方截图，YOU 在左用蓝色、RIVAL 在右用红色。
+	localCol, rivalCol := "blue", "red"
 	tick := demoRFFrameTick(d.now)
 	style := demoRFFrameStyleNorm(a.demoFrameStyle)
 	// v3.61：头像窗位于 frame_down 之下（官方 characard_s_you/rival 槽在 frame_down 之前绘制）。
@@ -184,13 +182,17 @@ func (a *App) drawDemoRfFrameTitle6(c *canvas, ox, oy, unit float64) {
 		R: float32(ox + 594*unit), B: float32(oy + 66*unit),
 	}
 	size := float32(23 * unit)
-	st := c.textStyle(size, 700, render.Hex(0x4a2a0c))
+	titleHex := uint32(0x4a2a0c)
+	if demoRFFrameStyleNorm(a.demoFrameStyle) == 5 {
+		titleHex = 0xfff1fb // gmframe05 紫色曲名牌上用亮色字
+	}
+	st := c.textStyle(size, 700, render.Hex(titleHex))
 	st.Align = 1
 	st.VAlign = 1
 	if w := c.measure(d.title, st); w > plaque.R-plaque.L-8 {
 		if w > 0 {
 			size *= (plaque.R - plaque.L - 8) / w
-			st = c.textStyle(size, 700, render.Hex(0x4a2a0c))
+			st = c.textStyle(size, 700, render.Hex(titleHex))
 			st.Align = 1
 			st.VAlign = 1
 		}

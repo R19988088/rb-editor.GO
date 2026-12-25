@@ -309,12 +309,12 @@ func (a *App) drawSelectVS(c *canvas, box render.Rect, u float32) {
 			bx = 382
 		}
 		by := float32(99)
-		// v3.70：YOU 用红色面板 + you_red，RIVAL 用原版蓝色面板 + rival_blue（对齐官方截图）。
-		baseAsset := "rfui/gmvs_vs_player_base_red"
-		banner := "rfui/gmvs_vs_player_you_red"
+		// v3.77：对照官方截图，YOU 用蓝色面板 + you_blue（左），RIVAL 用红色面板 + rival_red（右）。
+		baseAsset := "rfui/gmvs_vs_player_base_blue"
+		banner := "rfui/gmvs_vs_player_you_blue"
 		if side == 1 {
-			baseAsset = "rfui/gmvs_vs_player_base_blue"
-			banner = "rfui/gmvs_vs_player_rival_blue"
+			baseAsset = "rfui/gmvs_vs_player_base_red"
+			banner = "rfui/gmvs_vs_player_rival_red"
 		}
 		p.vsSpr(baseAsset, bx, by, 1)
 		p.vsSpr(banner, bx+13, by+15, 1)
@@ -486,7 +486,14 @@ func (a *App) drawSelectVS(c *canvas, box render.Rect, u float32) {
 	p.textBox(hint, 28+1.2, 1327+1.6, 712, 20, 13.5, rgba(0, 0, 0, 0.76), 600, 1, 1)
 	p.textBox(hint, 28, 1327, 712, 20, 13.5, render.Hex(0xfff4dc), 600, 1, 1)
 	p.vsSpr("r6/menu/menu_up_base", -1, 0, 1)
-	p.textOutlinedBox("MUSIC SELECT", 30, 8, 390, 62, 39, render.Hex(0xfff2cf), render.Hex(0x3a1e0c), 700, 0)
+	// v3.77：GMVS/READY 画面顶栏标题对齐官方——花体白 R + 衬线 EADY（动态素材 ready_title_r / ready_title_eady），
+	// 选曲常态仍显示 MUSIC SELECT。
+	if p.s.vsOpen {
+		p.blitRaw("rf/ready_title_r", 26, 8, 80, 52, 1)
+		p.blitRaw("rf/ready_title_eady", 99, 17, 142, 39, 1)
+	} else {
+		p.textOutlinedBox("MUSIC SELECT", 30, 8, 390, 62, 39, render.Hex(0xfff2cf), render.Hex(0x3a1e0c), 700, 0)
+	}
 	p.textBox("ROUND", 438, 14, 75, 22, 16, render.Hex(0x5b2b5e), 700, 0, 1)
 	p.textOutlinedBox("1ST", 506, 4, 140, 50, 36, render.Hex(0x5b2b5e), render.Hex(0xfff2cf), 700, 0)
 	// 倒计时球完整层叠（timer_base_eff 118×118 紫晕底 + timer_base 106×106 + 56 帧星屑加法）。

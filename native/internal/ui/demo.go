@@ -429,6 +429,7 @@ type demoState struct {
 	geoReflesia bool              // v3.49：演示轨迹/场地是否按 6 代官方 768×1360 几何构建
 	lanes       demoLaneSet       // v3.49：该演示使用的轨位/上排落点几何
 	danger      demoRFDangerState // v3.60：悠久 HARD DANGER 覆层（20 拍渐入/渐出）
+	skipReady   bool              // v3.77：已由选曲 ARE YOU READY? 启动页播完语音，跳过开局内置 READY 动画/语音
 
 	startMS  float64 // 演示起点（谱面时间 ms）
 	endMS    float64 // 演示结束时间
@@ -2081,6 +2082,10 @@ func (a *App) enterDemo() {
 	a.volDrag = 0
 
 	d := a.buildDemo()
+	// v3.77：从选曲 READY 启动页进入时，语音已播完 → 跳过内置开局语音与 READY 动画，语音结束立刻开演。
+	skipReadyVoice := a.readyVoicePlayed
+	a.readyVoicePlayed = false
+	d.skipReady = skipReadyVoice
 	d.savedNow = a.State.Now
 	d.speed = demoDefaultSpeed
 	if a.pendingDemoSpeed >= demoSpeedMin && a.pendingDemoSpeed <= demoSpeedMax {
@@ -2126,7 +2131,10 @@ func (a *App) enterDemo() {
 	if d.isReflesia() {
 		// 6 代官方 screen_play.Enter 只播「GAME READY」语音（不走经典 se_window_open），
 		// 决定音 sys_decide_music 已由选曲/GMVS 开始动作播放。
-		a.demoSE.PlayR6("sys_vox_gameready1", 0.72)
+		// v3.77：选曲 READY 启动页已播过语音时不再重播。
+		if !skipReadyVoice {
+			a.demoSE.PlayR6("sys_vox_gameready1", 0.72)
+		}
 	} else {
 		a.demoSE.Play("se_window_open", 0.40)
 		a.playDemoStartVoice(d, "SD_CV_REFLECBEAT", 0.62, 0)
@@ -3485,6 +3493,10 @@ func (a *App) drawDemo(c *canvas) {
 	a.drawDemoJRFx(c, L)
 	a.drawDemoFx(c, L)
 	a.drawDemoOfficialHud(c, L)
+	// v3.77：悠久皮肤长按光带置顶（盖住 HUD 数字/血条/量表，但位于 READY 与街机框体之下）。
+	if d.isReflesia() {
+		a.drawDemoLongBeamsTop(c, L)
+	}
 
 	// 3.6 v3.53：悠久（6 代）开局 READY 字样（"ARE YOU / READY?" 金字 + 压暗，官方 ready.rs 110 帧动画）
 	// ——压在音符/特效/HUD 之上、街机框体之下（对齐官方 frame.rs：scene → ready → frame）。
@@ -4186,10 +4198,13 @@ func (a *App) drawDemoObjects(c *canvas, L demoLayout) {
 	a.drawDemoChains(c, L, t)
 
 	// 2. 长按：头—尾连续光带（沿折返轨迹）+ 尾珠（未命中时也画，整条光带拖着头飞）
-	for i := range d.notes {
-		o := &d.notes[i]
-		if o.kind == demoObjLong {
-			a.drawDemoHoldBeam(c, L, o, t)
+	// v3.77：悠久皮肤改为在 HUD 之上单独绘制（见 drawDemoLongBeamsTop），使光带可盖住分数/连击/HP 条等 UI。
+	if !refSkin {
+		for i := range d.notes {
+			o := &d.notes[i]
+			if o.kind == demoObjLong {
+				a.drawDemoHoldBeam(c, L, o, t)
+			}
 		}
 	}
 	// 2.2 v3.25 RBFF v20 Switch：黄色 ON/OFF 长条本体（swich_long_body_on/off）；v3.28 仅悠久皮肤显示
@@ -4540,6 +4555,23 @@ func demoHoldPoints(tr demoTraj, kA, kB float64) []demoPt {
 // 尾 k(t−longMs)（还没起飞时贴在起飞点 k=0，命中后继续沿轨迹滑向判定线）。
 // 因此任意时刻 t ∈ [start, hit+longMs] 都有一条从尾连到头的光带（会随折返拐弯），
 // 到 t = hit+longMs 时尾珠到达判定点与头「两半合一」。
+// drawDemoLongBeamsTop 在悠久的 HUD 之后单独重绘全部长按光带（顶层，可盖住 UI）。
+func (a *App) drawDemoLongBeamsTop(c *canvas, L demoLayout) {
+	d := a.demo
+	if d == nil || c == nil || c.r == nil {
+		return
+	}
+	t := d.now
+	c.r.PushClip(render.Rect{L: 0, T: L.areaTop - 2, R: c.w, B: L.areaBot + 2})
+	for i := range d.notes {
+		o := &d.notes[i]
+		if o.kind == demoObjLong {
+			a.drawDemoHoldBeam(c, L, o, t)
+		}
+	}
+	c.r.PopClip()
+}
+
 func (a *App) drawDemoHoldBeam(c *canvas, L demoLayout, o *demoObj, t float64) {
 	if t < o.head.start || t > o.endT {
 		return

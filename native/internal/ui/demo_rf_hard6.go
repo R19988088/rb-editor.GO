@@ -24,14 +24,9 @@ func (a *App) drawDemoRfHardHud6(c *canvas, h demoRfHud6, L demoLayout, rs demoR
 		return
 	}
 	const hudX = 384.0
-	localCol := "red"
-	if !d.hasRed && d.hasBlue {
-		localCol = "blue"
-	}
-	rivalCol := "blue"
-	if localCol == "blue" {
-		rivalCol = "red"
-	}
+	// v3.77：对照官方 HARD 截图，与普通难度共用 cl_gauge_base 三行面板（JR 槽 / CLEAR GAUGE / 判定行 + 达成率），
+	// YOU 在左用蓝色、RIVAL 在右用红色；低达成时中行显示 DANGER ZONE 红条。
+	localCol, rivalCol := "blue", "red"
 
 	// ── versus HP 条 ──
 	// v3.68：HARD 对向血条线是官方独立子元素，使用 BUILTIN_BAR_X 曲线（与 HUD 普通曲线差量叠加）。
@@ -61,30 +56,12 @@ func (a *App) drawDemoRfHardHud6(c *canvas, h demoRfHud6, L demoLayout, rs demoR
 	}
 	fillLife(rs.Life[0], hudX-140, false, "rf/reflesia_life_gauge_you")
 
-	// ── JR 面板 ──
-	drawJR := func(k int, yPanel, ySlot float64, col string, rival bool) {
-		base := "rf/reflesia_gauge_base_you"
-		if rival {
-			base = "rf/cl_gauge_base_rival"
-		}
-		h.sprite(c, base, hudX, yPanel, 1)
-		asset := "rf/jr_gauge_tubu_red"
-		if col == "blue" {
-			asset = "rf/jr_gauge_tubu_blue"
-		}
-		for i := 0; i < 5; i++ {
-			segX := hudX - 200.0 + 100.0*float64(i)
-			segFrac := demoClamp01(float64(rs.Charge[k]-100*i) / 100.0)
-			c.r.FillRect(rect(h.x(segX-49), h.y(ySlot-8), float32(98*h.s), float32(16*h.s)), rgba(30, 26, 38, 0.62))
-			if segFrac > 0 {
-				h.fillLeft(c, asset, segX-49, 98*segFrac, ySlot, 98, 0.85)
-			}
-		}
-	}
+	// ── JR / CLEAR GAUGE 三行面板（与普通难度同一坐标，修复原先两行底座 + 判定行挤压错位）──
 	if d.two {
-		drawJR(1, 360, 354, rivalCol, true)
+		a.drawDemoRfGaugeBlock(c, h, rs, 1, rivalCol, true, 354, 360, false)
 	}
-	drawJR(0, 956, 947, localCol, false)
+	danger := rs.Life[0].Danger() || rs.RateTenths[0] < 300
+	a.drawDemoRfGaugeBlock(c, h, rs, 0, localCol, false, 947, 968, danger)
 
 	// ── HP 标签与数字 ──
 	youLabel := "rf/life_you_" + localCol
@@ -147,42 +124,4 @@ func (a *App) drawDemoRfHardHud6(c *canvas, h demoRfHud6, L demoLayout, rs demoR
 		comboRow(rs.Combo[1], rs.Judges[1][4], 300, 269)
 	}
 	comboRow(rs.Combo[0], rs.Judges[0][4], 783, 815)
-
-	// ── HARD 判定行（本地）──
-	labelNames := [5]string{"just", "great", "good", "keep", "miss"}
-	labelX := [5]float64{615, 532, 449, 365, 283}
-	rightX := [5]float64{667, 586, 502, 419, 335}
-	vals := rs.Judges[0]
-	for i := 0; i < 5; i++ {
-		alpha := float32(1)
-		if vals[i] == 0 {
-			alpha = 0.5
-		}
-		h.sprite(c, "rf/cl_gauge_judge_"+labelNames[i], labelX[i], 973, alpha)
-		v := vals[i]
-		for dig := 0; dig < 4; dig++ {
-			h.sprite(c, "rf/cl_gauge_judge_as_"+pad2(v%10), rightX[i]-9.0*float64(dig), 972, alpha)
-			v /= 10
-		}
-	}
-	// 达成率：数字在 AR 字左侧排列（小数位最右：x=600），AR 字 (563,972)，% (617,972)
-	rate := rs.RateTenths[0]
-	if rate < 0 {
-		rate = 0
-	} else if rate > 1000 {
-		rate = 1000
-	}
-	for i, ax := range [4]float64{600, 591, 583, 574} {
-		if i > 1 && rate == 0 {
-			break
-		}
-		table := "rf/cl_gauge_ar_as_white_"
-		if i == 0 {
-			table = "rf/cl_gauge_ars_as_white_"
-		}
-		h.sprite(c, table+pad2(rate%10), ax, 972, 1)
-		rate /= 10
-	}
-	h.sprite(c, "rf/cl_gauge_judge_ar", 563, 972, 1)
-	h.sprite(c, "rf/cl_gauge_ar_per_white", 617, 972, 1)
 }

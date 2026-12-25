@@ -39,7 +39,7 @@ func TestSelectGeometry(t *testing.T) {
 	}
 	// v3.72：顶部三卡已移除；控制按钮落在底栏木纹的不透明区内，且彼此不重叠。
 	prevRight := float32(-1)
-	for _, b := range []selectRect{selectFolderBtnRect, selectRefreshRect, selectTab0Rect} {
+	for _, b := range []selectRect{selectFolderBtnRect, selectTab0Rect, selectRefreshRect} {
 		if b.Y < 1265 || b.Y+b.H > selectLogicalH || b.X <= prevRight {
 			t.Fatalf("底栏按钮布局异常: %+v prevRight=%.1f", b, prevRight)
 		}

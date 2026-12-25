@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"math"
 	"path/filepath"
 	"strconv"
 
@@ -208,14 +209,76 @@ func (p *selectPaint) drawBottomBar() {
 	p.textBox(hint, 28+1.2, 1327+1.6, 712, 20, 13.5, rgba(0, 0, 0, 0.76), 600, 0, 1)
 	p.textBox(hint, 28, 1327, 712, 20, 13.5, render.Hex(0xfff4dc), 600, 0, 1)
 
-	// 三枚胶囊按钮：选择歌曲目录 / 刷新曲库 / 子目录开关（均动态文字，不用烘焙日语按钮贴图）。
-	p.bottomButton(selectFolderBtnRect, "选择歌曲目录", render.Hex(0xd87828), render.Hex(0xf2b45c), p.s.hoverFolder, false)
-	p.bottomButton(selectRefreshRect, "刷新曲库", render.Hex(0x2f8a5a), render.Hex(0x66c58c), p.s.hoverRefresh, false)
-	subLabel := "子目录：开"
+	// v3.77：目录选择 / 刷新 / 子目录改用原版风格木条（对应官方经典顶条：深木底 + 分隔竖线 + 右端绿色圆形刷新钮），
+	// 文字全部动态宋体，不使用烘焙日文贴图。
+	barX, barY, barW, barH := float32(16), float32(1266), float32(404), float32(54)
+	p.roundRect(barX+1, barY+3, barW, barH, 14, rgba(0, 0, 0, 0.42))
+	p.roundRect(barX-2, barY-2, barW+4, barH+4, 16, rgba(255, 240, 196, 0.95))
+	p.roundRect(barX-1, barY-1, barW+2, barH+2, 15, render.Hex(0x5b3417))
+	p.roundRect(barX, barY, barW, barH, 14, render.Hex(0x3a1e0a))
+	p.roundRect(barX+2, barY+2, barW-4, barH*0.48, 12, render.Hex(0x6b3a16))
+	p.roundRect(barX+4, barY+3, barW-8, barH*0.22, 9, rgba(255, 226, 170, 0.18))
+	// 分隔竖线（原版顶条槽位之间的细竖线）
+	for _, dx := range []float32{238, 362} {
+		p.fillRect(barX+dx, barY+8, 1.4, barH-16, render.Hex(0xf8e8c0))
+	}
+	// 段 1：选择歌曲目录
+	if p.s.hoverFolder {
+		p.roundRect(barX+4, barY+4, 218, barH-8, 11, rgba(255, 255, 255, 0.16))
+	}
+	p.textShadowBox("选择歌曲目录", barX+8, barY, 218, barH, 16, render.Hex(0xfff4dc), 1)
+	// 段 2：子目录开关
+	if p.s.hoverTab >= 0 || p.s.recursive {
+		if p.s.hoverTab >= 0 {
+			p.roundRect(barX+228, barY+4, 128, barH-8, 11, rgba(255, 255, 255, 0.16))
+		}
+	}
+	subLabel := "包含子目录"
 	if !s.recursive {
 		subLabel = "仅当前目录"
 	}
-	p.bottomButton(selectTab0Rect, subLabel, render.Hex(0x7b4ab5), render.Hex(0xb88ae0), p.s.hoverTab >= 0, s.recursive)
+	p.textShadowBox(subLabel, barX+228, barY, 128, barH, 13.5, render.Hex(0xffe9bc), 1)
+	// 段 3：绿色圆形刷新钮（原版 ↻ 图标位）
+	rr := selectRefreshRect
+	cx, cy := rr.X+rr.W/2, rr.Y+rr.H/2
+	if p.s.hoverRefresh {
+		p.roundRect(cx-25, cy-25, 50, 50, 25, rgba(120, 255, 170, 0.28))
+	}
+	p.roundRect(rr.X+1, rr.Y+3, rr.W, rr.H, 23, rgba(0, 0, 0, 0.45))
+	p.roundRect(rr.X-1, rr.Y-1, rr.W+2, rr.H+2, 24, render.Hex(0xfff0c4))
+	p.roundRect(rr.X+1, rr.Y+1, rr.W-2, rr.H-2, 22, render.Hex(0x2f8a5a))
+	p.roundRect(rr.X+3, rr.Y+3, rr.W-6, rr.H*0.48, 19, render.Hex(0x66c58c))
+	p.roundRect(rr.X+5, rr.Y+4, rr.W-10, rr.H*0.20, 14, rgba(255, 255, 255, 0.30))
+	// 白色刷新箭头（3/4 圆弧 + 箭头），矢量绘制，不依赖字体符号（按 p.u / box 转换到设备坐标）。
+	rad := float32(12.5)
+	segN := 26
+	white := render.Hex(0xffffff)
+	line := func(x1, y1, x2, y2 float32) {
+		l1, t1 := p.px(x1, y1)
+		l2, t2 := p.px(x2, y2)
+		p.c.r.DrawLine(l1, t1, l2, t2, white, 3.2*p.u, render.CapRound, render.DashSolid)
+	}
+	prevX, prevY := float32(0), float32(0)
+	for i := 0; i <= segN; i++ {
+		ang := -110.0 + 300.0*float64(i)/float64(segN)
+		ar := ang * math.Pi / 180
+		x := float32(cx + rad*float32(math.Cos(ar)))
+		y := float32(cy + rad*float32(math.Sin(ar)))
+		if i > 0 {
+			line(prevX, prevY, x, y)
+		}
+		prevX, prevY = x, y
+	}
+	// 箭头（位于弧线起点，指向顺时针切线方向）
+	a0 := (-110.0) * math.Pi / 180
+	ax := float32(cx + rad*float32(math.Cos(a0)))
+	ay := float32(cy + rad*float32(math.Sin(a0)))
+	dir := a0 + math.Pi/2
+	ca, sa := float32(math.Cos(dir)), float32(math.Sin(dir))
+	na, nb := float32(-sa), float32(ca)
+	line(ax-ca*10, ay-sa*10, ax, ay)
+	line(ax-ca*8-na*6.5, ay-sa*8-nb*6.5, ax, ay)
+	line(ax-ca*8+na*6.5, ay-sa*8+nb*6.5, ax, ay)
 
 	// 右侧曲库摘要（两行圆体字）
 	line1 := "本地曲库"
@@ -307,6 +370,41 @@ func (p *selectPaint) wrapLines(s string, size, maxW float32, maxLines int) []st
 
 // ── 入口绘制 ───────────────────────────────────────────────────────────────
 
+// drawSelectReady 绘制官方 ARE YOU READY? 启动页（v3.77）：纯暗背景 + 金色 ready_text_all_00/01 标志，
+// 语音播放与后台谱面解析并行，结束后由 selectTick 切入演奏。
+func (a *App) drawSelectReady(c *canvas, box render.Rect, u float32) {
+	s := a.selectUI
+	if s == nil || c == nil || c.r == nil {
+		return
+	}
+	// 全窗暗底（带微弱中心亮晕，模拟官方暗场）。
+	c.linearGrad(0, 0, c.w, c.h, true,
+		render.Stop{Pos: 0, Color: render.Hex(0x0b0a12)},
+		render.Stop{Pos: 0.5, Color: render.Hex(0x06060a)},
+		render.Stop{Pos: 1, Color: render.Hex(0x020203)},
+	)
+	p := &selectPaint{a: a, c: c, box: box, u: u, s: s, alpha: 1}
+	// 入场淡入（约 220ms）。
+	in := demoClamp01F(float32(s.readyT / 220.0))
+	in = selectEaseOutCubic(in)
+	c.r.PushClip(render.Rect{L: box.L, T: box.T, R: box.R, B: box.B})
+	// 中央柔光
+	cx, cy := float32(selectLogicalW/2), float32(610)
+	c.r.FillEllipseRadialGradient(cx*u+box.L, cy*u+box.T, 330*u, 240*u, cx*u+box.L, cy*u+box.T, 330*u,
+		render.Stop{Pos: 0, Color: rgba(255, 214, 130, 0.16*in)},
+		render.Stop{Pos: 1, Color: rgba(255, 214, 130, 0)})
+	dy := (1 - in) * 18
+	// 轻微呼吸缩放感：以中心为锚上下错动
+	p.blitRaw("rf/ready_text_all_00", 162, 404+dy, 444, 152, in)
+	p.blitRaw("rf/ready_text_all_01", 203, 592+dy*1.3, 362, 104, in)
+	// 若解析/音频耗时超过语音（>3s）才提示载入中转圈文字，避免正常流程下破坏官方纯暗场。
+	if s.readyT > 3000 {
+		pulse := float32(0.55 + 0.35*math.Sin(float64(s.readyT)/220.0))
+		p.textBox("正在载入乐曲…", 184, 1010, 400, 34, 18, rgba(255, 232, 168, pulse), 600, 1, 1)
+	}
+	c.r.PopClip()
+}
+
 func (a *App) drawSelectScreen(c *canvas) {
 	s := a.selectUI
 	if s == nil || !s.active {
@@ -314,6 +412,10 @@ func (a *App) drawSelectScreen(c *canvas) {
 	}
 	box, u := selectBoxFor(c)
 	if u <= 0 {
+		return
+	}
+	if s.ready {
+		a.drawSelectReady(c, box, u)
 		return
 	}
 	if s.vsOpen {
@@ -734,8 +836,7 @@ func (p *selectPaint) drawSortBar() {
 		p.roundRect(selectSortRect.X+2, selectSortRect.Y+2, selectSortRect.W-4, selectSortRect.H-4, 8, rgba(255, 255, 255, 0.14))
 	}
 	p.blitRaw("r6/music/"+def.tex, sx, sy2, 92, 32, 1)
-	p.textShadowBox("排序", sx, sy2+0.5, 92, 12, 8.5, selWhite, 1)
-	p.textShadowBox(p.shrinkText(def.label, 15, 86, 700), sx, sy2+9.5, 92, 20, 15, selWhite, 1)
+		p.textShadowBox(p.shrinkText(def.label, 15, 86, 700), sx, sy2+4.5, 92, 23, 15, selWhite, 1)
 
 	// 右侧 jump_bt_*：随排序键切换素材与数量（流派顺时是 7 个彩色流派跳转按钮）。
 	defJ := selectJumpDefs[s.sortMode%len(selectJumpDefs)]
@@ -803,8 +904,7 @@ func (p *selectPaint) drawSortPopup() {
 			p.roundRect(r.X+2, r.Y+2, r.W-4, r.H-4, 8, rgba(255, 255, 255, 0.22))
 		}
 		p.blitRaw("r6/music/"+def.tex, r.X+4, r.Y+8, r.W-8, r.H-16, 1)
-		p.textBox("排序", r.X+2, r.Y+5, r.W-4, 12, 8.5, selWhite, 700, 1, 1)
-		p.textBox(p.shrinkText(def.label, 13.5, r.W-8, 700), r.X+2, r.Y+17, r.W-4, 22, 13.5, selWhite, 700, 1, 1)
+		p.textBox(p.shrinkText(def.label, 14.5, r.W-8, 700), r.X+2, r.Y+13, r.W-4, 24, 14.5, selWhite, 700, 1, 1)
 	}
 }
 

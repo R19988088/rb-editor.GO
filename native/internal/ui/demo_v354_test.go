@@ -65,13 +65,13 @@ func TestDemoV354FrameStyleLayoutAndClick(t *testing.T) {
 	d.phase = demoPlaying
 	d.diff = string(chart.Hard)
 	a.demo = d
-	if a.demoFrameStyle != 0 {
-		t.Fatalf("初始框体风格=%d want 0", a.demoFrameStyle)
+	if a.demoFrameStyle != demoRFFrameStyle {
+		t.Fatalf("初始框体风格=%d want %d", a.demoFrameStyle, demoRFFrameStyle)
 	}
 	x, y := (Lr.frameStyleBtn.L+Lr.frameStyleBtn.R)/2, (Lr.frameStyleBtn.T+Lr.frameStyleBtn.B)/2
 	for i := 1; i <= demoRFFrameStyleCount; i++ {
 		a.demoMouseDown(x, y)
-		if want := i % demoRFFrameStyleCount; a.demoFrameStyle != want {
+		if want := (demoRFFrameStyle + i) % demoRFFrameStyleCount; a.demoFrameStyle != want {
 			t.Fatalf("第 %d 次点击后风格=%d want %d", i, a.demoFrameStyle, want)
 		}
 	}

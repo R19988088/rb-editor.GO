@@ -2,6 +2,7 @@ package ui
 
 import (
 	"math"
+	"strconv"
 
 	"rbeditor/internal/chart"
 	"rbeditor/internal/render"
@@ -187,6 +188,125 @@ func (h demoRfHud6) digitsCentered(c *canvas, value uint64, maxDigits int, prefi
 	}
 }
 
+// v3.77：提取 JR/CLEAR GAUGE 三行面板绘制，HARD 与普通难度共用同一套 cl_gauge_base 面板与坐标。
+func (a *App) drawDemoRfGaugeBlock(c *canvas, h demoRfHud6, rs demoRFStats, k int, col string, rival bool, jrY, gaugeY float64, danger bool) {
+	hudX := 384.0
+	// ── CLEAR GAUGE 块（底座 + JR 槽 + 进度条 + 判定计数 + 达成率）──
+	if !rival {
+		h.sprite(c, "rf/cl_gauge_base_you", hudX, gaugeY, 1)
+	} else {
+		h.sprite(c, "rf/cl_gauge_base_rival", hudX, gaugeY, 1)
+	}
+
+	// JustReflec 充能槽：5 段 98×16，中心 x=184+100i，每段 100 点（官方 gauge 0..500）
+	jrAsset := "rf/jr_gauge_tubu_red"
+	if col == "blue" {
+		jrAsset = "rf/jr_gauge_tubu_blue"
+	}
+	for i := 0; i < 5; i++ {
+		segX := hudX - 200.0 + 100.0*float64(i)
+		segFrac := demoClamp01(float64(rs.Charge[k]-100*i) / 100.0)
+		c.r.FillRect(rect(h.x(segX-49), h.y(jrY-8), float32(98*h.s), float32(16*h.s)), rgba(30, 26, 38, 0.62))
+		if segFrac > 0 {
+			h.fillLeft(c, jrAsset, segX-49, 98*segFrac, jrY, 98, 0.85)
+		}
+	}
+
+	// CLEAR GAUGE 进度条：cl_gauge_line 502×20 居中 (384,973)，填充自 x=134 起 420×20（0..10000 映射 0..420px）
+	frac := demoClamp01(float64(rs.ClearBP[k]) / 10000.0)
+	if danger {
+		drawDemoRFDangerZoneBar(c, h, rs, k)
+	} else {
+		h.sprite(c, "rf/cl_gauge_line", hudX, 973, 0.92)
+		if frac > 0 {
+			h.fillLeft(c, "rf/cl_gauge", 134, 420*frac, 973, 420, 0.78)
+		}
+	}
+
+	if !rival {
+		// 判定计数行（JUST/GREAT/GOOD/KEEP/MISS）：标签 x=566/464/364/263/164 y=997；数字右起 618/518/418/317/217，y=996
+		labelNames := [5]string{"just", "great", "good", "keep", "miss"}
+		labelX := [5]float64{566, 464, 364, 263, 164}
+		rightX := [5]float64{618, 518, 418, 317, 217}
+		vals := rs.Judges[k]
+		for i := 0; i < 5; i++ {
+			alpha := float32(1)
+			if vals[i] == 0 {
+				alpha = 0.5
+			}
+			h.sprite(c, "rf/cl_gauge_judge_"+labelNames[i], labelX[i], 997, alpha)
+			v := vals[i]
+			for d := 0; d < 4; d++ {
+				h.sprite(c, "rf/cl_gauge_judge_as_"+pad2(v%10), rightX[i]-9.0*float64(d), 996, alpha)
+				v /= 10
+			}
+		}
+
+		// 达成率：整数三位（百位仅在 ≥100 时显示）+ 小数一位 + %（官方 achievement_tenths = floor(达成率×1000)）
+		// DANGER ZONE 模式下达成率已显示在红条右侧白框内，不再重复绘制 AR 数字。
+		if !danger {
+			rate := rs.RateTenths[k]
+			if rate < 0 {
+				rate = 0
+			} else if rate > 1000 {
+				rate = 1000
+			}
+			h.sprite(c, "rf/cl_gauge_ars_as_white_"+pad2(rate%10), 611, 975, 1)
+			rate /= 10
+			for i, ax := range [3]struct{ x, y float64 }{{595, 973}, {583, 973}, {573, 973}} {
+				if i > 1 && rate == 0 {
+					break
+				}
+				h.sprite(c, "rf/cl_gauge_ar_as_white_"+pad2(rate%10), ax.x, ax.y, 1)
+				rate /= 10
+			}
+			h.sprite(c, "rf/cl_gauge_ar_per_white", 614, 975, 1)
+		}
+	}
+}
+
+// drawDemoRFDangerZoneBar 绘制官方 HARD 低达成率时的 DANGER ZONE 红条（替换 CLEAR GAUGE 进度条行 + 达成率数字）。
+// 对齐官方截图：红条 x 134..548（y 963..983），右侧白色边框百分比框 x 553..636 内显示达成率（如 7.5%）。
+func drawDemoRFDangerZoneBar(c *canvas, h demoRfHud6, rs demoRFStats, k int) {
+	if c == nil || c.r == nil {
+		return
+	}
+	y := h.y(963)
+	hh := float32(20 * h.s)
+	lx := h.x(134)
+	barW := float32(414 * h.s)
+	// 红色渐变条（上亮下暗 + 细白边）
+	c.r.FillRect(rect(lx, y, barW, hh), render.Hex(0xd2222a))
+	c.r.FillRect(rect(lx, y, barW, hh*0.46), render.Hex(0xf05240))
+	c.r.FillRect(rect(lx, y+hh*0.74, barW, hh*0.26), render.Hex(0x8d121a))
+	c.r.FillRect(rect(lx, y, barW, float32(1.6*h.s)), render.Hex(0xffd9c0))
+	c.r.FillRect(rect(lx, y+hh-float32(1.6*h.s), barW, float32(1.6*h.s)), render.Hex(0x5a0a10))
+	// 白色衬线 DANGER ZONE（左对齐，离左边约 4px）
+	st := c.textStyle(float32(13.5*h.s), 800, render.Hex(0xfff2ea))
+	st.Align = 0
+	st.VAlign = 1
+	c.r.PushClip(rect(lx, y-1, barW, hh+2))
+	c.text("DANGER ZONE", rect(lx+float32(4*h.s), y-1, barW, hh+2), st)
+	c.r.PopClip()
+	// 右侧百分比框（白底描边 + 深色衬线数字，如 0.0% / 7.5%）
+	bx := h.x(553)
+	bw := float32(83 * h.s)
+	c.r.FillRect(rect(bx, y-1, bw, hh+2), render.Hex(0xf2e8d8))
+	c.r.FillRect(rect(bx+float32(1.8*h.s), y+float32(0.8*h.s), bw-float32(3.6*h.s), hh+float32(0.4*h.s)), render.Hex(0x160c10))
+	rate := rs.RateTenths[k]
+	if rate < 0 {
+		rate = 0
+	}
+	if rate > 1000 {
+		rate = 1000
+	}
+	pct := strconv.Itoa(rate/10) + "." + strconv.Itoa(rate%10) + "%"
+	pst := c.textStyle(float32(16*h.s), 700, render.Hex(0xfff8ee))
+	pst.Align = 1
+	pst.VAlign = 1
+	c.text(pct, rect(bx, y-2, bw-float32(8*h.s), hh+4), pst)
+}
+
 // drawDemoRfHud6Side 画一侧的 6 代官方 HUD（sideIdx 0=本地 YOU / 1=2P 对手 RIVAL）。
 // v3.50：数值改用 6 代原版规则（demoRFStats：6/4/2/1 计分、充能 0..500、达成率十分位、CLEAR GAUGE 曲线）。
 func (a *App) drawDemoRfHud6Side(c *canvas, h demoRfHud6, rs demoRFStats, k int, col string, rival bool) {
@@ -238,71 +358,7 @@ func (a *App) drawDemoRfHud6Side(c *canvas, h demoRfHud6, rs demoRFStats, k int,
 		}
 	}
 
-	// ── CLEAR GAUGE 块（底座 + JR 槽 + 进度条 + 判定计数 + 达成率）──
-	if !rival {
-		h.sprite(c, "rf/cl_gauge_base_you", hudX, gaugeY, 1)
-	} else {
-		h.sprite(c, "rf/cl_gauge_base_rival", hudX, gaugeY, 1)
-	}
-
-	// JustReflec 充能槽：5 段 98×16，中心 x=184+100i，每段 100 点（官方 gauge 0..500）
-	jrAsset := "rf/jr_gauge_tubu_red"
-	if col == "blue" {
-		jrAsset = "rf/jr_gauge_tubu_blue"
-	}
-	for i := 0; i < 5; i++ {
-		segX := hudX - 200.0 + 100.0*float64(i)
-		segFrac := demoClamp01(float64(rs.Charge[k]-100*i) / 100.0)
-		c.r.FillRect(rect(h.x(segX-49), h.y(jrY-8), float32(98*h.s), float32(16*h.s)), rgba(30, 26, 38, 0.62))
-		if segFrac > 0 {
-			h.fillLeft(c, jrAsset, segX-49, 98*segFrac, jrY, 98, 0.85)
-		}
-	}
-
-	// CLEAR GAUGE 进度条：cl_gauge_line 502×20 居中 (384,973)，填充自 x=134 起 420×20（0..10000 映射 0..420px）
-	frac := demoClamp01(float64(rs.ClearBP[k]) / 10000.0)
-	h.sprite(c, "rf/cl_gauge_line", hudX, 973, 0.92)
-	if frac > 0 {
-		h.fillLeft(c, "rf/cl_gauge", 134, 420*frac, 973, 420, 0.78)
-	}
-
-	if !rival {
-		// 判定计数行（JUST/GREAT/GOOD/KEEP/MISS）：标签 x=566/464/364/263/164 y=997；数字右起 618/518/418/317/217，y=996
-		labelNames := [5]string{"just", "great", "good", "keep", "miss"}
-		labelX := [5]float64{566, 464, 364, 263, 164}
-		rightX := [5]float64{618, 518, 418, 317, 217}
-		vals := rs.Judges[k]
-		for i := 0; i < 5; i++ {
-			alpha := float32(1)
-			if vals[i] == 0 {
-				alpha = 0.5
-			}
-			h.sprite(c, "rf/cl_gauge_judge_"+labelNames[i], labelX[i], 997, alpha)
-			v := vals[i]
-			for d := 0; d < 4; d++ {
-				h.sprite(c, "rf/cl_gauge_judge_as_"+pad2(v%10), rightX[i]-9.0*float64(d), 996, alpha)
-				v /= 10
-			}
-		}
-
-		// 达成率：整数三位（百位仅在 ≥100 时显示）+ 小数一位 + %（官方 achievement_tenths = floor(达成率×1000)）
-		rate := rs.RateTenths[k]
-		if rate < 0 {
-			rate = 0
-		} else if rate > 1000 {
-			rate = 1000
-		}
-		h.sprite(c, "rf/cl_gauge_ars_as_white_"+pad2(rate%10), 611, 975, 1)
-		rate /= 10
-		for i, ax := range [3]struct{ x, y float64 }{{595, 973}, {583, 973}, {573, 973}} {
-			if i > 1 && rate == 0 {
-				break
-			}
-			h.sprite(c, "rf/cl_gauge_ar_as_white_"+pad2(rate%10), ax.x, ax.y, 1)
-			rate /= 10
-		}
-		h.sprite(c, "rf/cl_gauge_ar_per_white", 614, 975, 1)
-	}
+	a.drawDemoRfGaugeBlock(c, h, rs, k, col, rival, jrY, gaugeY, false)
 }
 
 // drawDemoRfOfficialHud6 是悠久（6 代）皮肤官方对局 HUD（取代旧 .so 布局混合版）。
@@ -327,16 +383,10 @@ func (a *App) drawDemoRfOfficialHud6(c *canvas, L demoLayout) {
 		a.drawDemoRFDangerOverlay(c, h, L, rs)
 		return
 	}
-	localCol := "red"
-	if !d.hasRed && d.hasBlue {
-		localCol = "blue"
-	}
+	// v3.77：与框体一致，YOU 在左用蓝色、RIVAL 在右用红色。
+	localCol, rivalCol := "blue", "red"
 	a.drawDemoRfHud6Side(c, h, rs, 0, localCol, false)
 	if d.two {
-		rivalCol := "blue"
-		if localCol == "blue" {
-			rivalCol = "red"
-		}
 		a.drawDemoRfHud6Side(c, h, rs, 1, rivalCol, true)
 	}
 }

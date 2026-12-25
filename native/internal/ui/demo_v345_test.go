@@ -64,14 +64,14 @@ func TestDemoV345RFUiComplete(t *testing.T) {
 			t.Fatalf("%s 尺寸应为 %dx%d，实际 %dx%d", n, want[0], want[1], got[0], got[1])
 		}
 	}
-	// rf/ 对局素材仍为 618 张，未被本次入库改动。
+	// rf/ 对局素材现为 620 张（v3.77 新增 ready_title_r / ready_title_eady），未被本次入库改动。
 	rf := 0
 	for _, n := range assets.Names() {
 		if strings.HasPrefix(n, "rf/") && strings.HasSuffix(n, ".png") {
 			rf++
 		}
 	}
-	if rf != 618 {
-		t.Fatalf("rf 内嵌 PNG 应保持 618 张，实际 %d", rf)
+	if rf != 620 {
+		t.Fatalf("rf 内嵌 PNG 应保持 620 张，实际 %d", rf)
 	}
 }

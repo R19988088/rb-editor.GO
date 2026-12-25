@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"rbeditor/internal/rb"
 	"rbeditor/internal/render"
 	"rbeditor/internal/win32"
 )
@@ -67,9 +68,9 @@ func (r selectRect) contains(x, y float32) bool {
 var (
 	// v3.72：顶部三张信息卡与好友切换条/页签全部移除，控制移到原版底栏（menu_under_base）。
 	// 底栏按钮热区（逻辑坐标；绘制在木纹底栏 y=1272..1318 内）：
-	selectFolderBtnRect = selectRect{26, 1272, 156, 46}  // 选择歌曲目录（原目录卡按钮位）
-	selectRefreshRect   = selectRect{190, 1272, 104, 46} // 刷新曲库
-	selectTab0Rect      = selectRect{302, 1272, 128, 46} // 子目录递归开关（全部曲目 / 仅当前目录）
+	selectFolderBtnRect = selectRect{24, 1268, 214, 50} // 选择歌曲目录（原版目录条左段）
+	selectRefreshRect   = selectRect{368, 1270, 46, 46} // 刷新曲库（原版目录条右端绿色圆钮）
+	selectTab0Rect      = selectRect{242, 1268, 120, 50} // 子目录递归开关（包含子目录 / 仅当前目录）
 	selectTab1Rect      = selectTab0Rect
 
 	// v3.72：顶部三卡已移除；以下空矩形只让旧的未调用绘制函数保持可编译，命中检测不再引用。
@@ -266,6 +267,18 @@ type selectScanMsg struct {
 	failed  int
 }
 
+// selectLoadResult 是后台解析谱面的结果（v3.77：选曲开始游戏时与 READY 语音并行读取，避免卡顿）。
+type selectLoadResult struct {
+	kind   string // "ply" / "rb"
+	ply    *rb.RbChart
+	pkg    *rb.RbPackage
+	diff   int
+	title  string
+	path   string
+	lastD  string
+	err    error
+}
+
 type selectState struct {
 	active bool
 
@@ -291,6 +304,20 @@ type selectState struct {
 	coverOpen bool
 	coverAnim float32
 	starting  bool // 「开始游戏」后等待音频解码应用完成，期间保持选曲画面并屏蔽输入
+
+	// v3.77：ARE YOU READY? 启动页 —— 点击开始后立刻铺满暗底 READY 标志并播放 GAME READY 语音；
+	// 谱面在后台 goroutine 解析（.ply ParseRbff / .rb LoadRbPackage），语音结束且谱面+音频就绪才真正开局。
+	ready      bool
+	readyT     float64 // 毫秒，自语音起播计时
+	readyCh    chan selectLoadResult
+	readyErr   string
+	readyPly   *rb.RbChart
+	readyPkg   *rb.RbPackage
+	readyDiff  int
+	readyKind  string // "ply" / "rb"
+	readyPath  string
+	readyTitle string
+	readyErrAt bool // 已收到后台结果（无论成败）
 
 	// v3.68：悠久 GMVS 准备画面（点「游玩此乐曲」后进入，按「プレーを始める」才真正载入演奏）。
 	vsOpen       bool
@@ -458,6 +485,12 @@ func (a *App) openSelectScreen() {
 	s.pressCard = -1
 	s.dragging = false
 	s.starting = false
+	s.ready = false
+	s.readyCh = nil
+	s.readyErr = ""
+	s.readyErrAt = false
+	s.readyPly = nil
+	s.readyPkg = nil
 	// v3.66：入场过渡动画复位（整页上滑 + 全屏淡入）与两侧信息卡资料。
 	s.enterT = 0
 	s.mainAnim = 1
@@ -600,6 +633,17 @@ func (a *App) startSelectScan() {
 	}()
 }
 
+// selectReadyVoiceMS 是 ARE YOU READY? 启动页的语音时长（sys_vox_gameready1 语音约 2.0s 结束，取 2.05s 收尾）。
+const selectReadyVoiceMS = 2050.0
+
+// isSelectReadyAudioDone 判断异步载入的歌曲音频是否已完成解码应用（无音频则视为就绪）。
+func (a *App) isSelectReadyAudioDone() bool {
+	if len(a.project.audioBytes) == 0 {
+		return true
+	}
+	return a.audioLoadedEpoch == a.audioEpoch
+}
+
 // selectTick 由 App.Tick 在选曲画面激活时调用。
 func (a *App) selectTick() bool {
 	s := a.selectUI
@@ -613,6 +657,68 @@ func (a *App) selectTick() bool {
 	if a.consumeAudioResult() {
 		dirty = true
 	}
+	// v3.77：ARE YOU READY? 启动页（语音与后台谱面解析并行，语音结束后再开局）。
+	if s.ready {
+		s.readyT += 1000.0 / 60.0
+		if s.readyCh != nil {
+			select {
+			case res := <-s.readyCh:
+				s.readyCh = nil
+				s.readyErrAt = true
+				if res.err != nil {
+					s.readyErr = res.err.Error()
+				} else if res.kind == "ply" {
+					if err := a.applyParsedPly(res.ply, res.title, res.diff); err != nil {
+						s.readyErr = err.Error()
+					} else {
+						a.project.lastDir = filepath.Dir(res.path)
+						a.project.lastRuby = res.path
+					}
+				} else {
+					if err := a.applyRbPackage(res.pkg); err != nil {
+						s.readyErr = err.Error()
+					} else {
+						if so := s.activeSong(); so != nil && so.Has[res.diff] {
+							if want := selectDiffs[res.diff]; a.State.Difficulty != want {
+								a.switchDifficulty(want)
+							}
+						}
+						a.project.lastDir = filepath.Dir(res.path)
+						a.project.lastRuby = res.path
+					}
+				}
+			default:
+			}
+		}
+		if s.readyErr != "" {
+			errMsg := s.readyErr
+			s.ready = false
+			s.readyCh = nil
+			s.readyErr = ""
+			s.readyErrAt = false
+			s.readyPly = nil
+			s.readyPkg = nil
+			s.status = "无法打开：" + errMsg
+			a.selectSE("sys_common_cancel", 0.6)
+			a.selectPlaySelectBGM()
+			a.selectRequestPreview()
+			return true
+		}
+		// 等待：①后台解析完成 ②音频解码就绪（若有）③语音播完（约 2.05s）。
+		if s.readyErrAt && a.isSelectReadyAudioDone() && s.readyT >= selectReadyVoiceMS {
+			s.ready = false
+			s.readyCh = nil
+			s.readyErrAt = false
+			s.readyPly = nil
+			s.readyPkg = nil
+			s.active = false
+			a.readyVoicePlayed = true // enterDemo 不再重播语音/内置 READY 动画
+			a.selectLeaveAudio()
+			a.enterDemo()
+			return true
+		}
+		return true
+	}
 	if s.starting {
 		if a.pendingDemoStart && a.audioLoadedEpoch == a.audioEpoch {
 			a.pendingDemoStart = false
@@ -624,21 +730,11 @@ func (a *App) selectTick() bool {
 		return true
 	}
 	// v3.68：GMVS 准备画面持续推进（60fps 脉冲光 + 入场动画）。
+	// v3.77：GMVS 准备画面不再自动倒计时（对照官方 VS/READY 画面，倒计时暂停），需按「开始游玩」才进入游戏。
 	if s.vsOpen {
 		s.vsT += 1.0 / 60.0
 		selectAdvanceAnim(&s.vsAnim, 1, 1.0/12.0)
-		// v3.69：顶部菜单倒计时球（原版 GMVS 公共菜单框右上 timer）。
-		if s.vsTimeLeft > 0 {
-			s.vsTimeLeft -= 1.0 / 60.0
-			if s.vsTimeLeft < 0 {
-				s.vsTimeLeft = 0
-			}
-		}
 		dirty = true
-		if s.vsTimeLeft <= 0 && s.vsAnim >= 1 {
-			a.selectStartGame()
-			return true
-		}
 	}
 	for {
 		select {
@@ -1138,6 +1234,8 @@ func (a *App) openSelectSong(so *selectSong, diff int) error {
 }
 
 // selectStartGame 从选曲画面点「开始游戏」/「游玩此乐曲」：载入歌曲并直接用悠久皮肤进入演奏演示。
+// v3.77：对照官方 6 代流程——点击后立刻切到 ARE YOU READY? 暗底启动页并播放 GAME READY 语音；
+// 谱面读取/解析放到后台 goroutine 与语音并行（不卡界面），语音播完且谱面与音频就绪后才真正开局。
 func (a *App) selectStartGame() {
 	so := a.selectActiveSong()
 	if so == nil {
@@ -1145,6 +1243,78 @@ func (a *App) selectStartGame() {
 		return
 	}
 	s := a.selectUI
+	if s == nil {
+		return
+	}
+	// 异步路径：支持 .ply 与 .rb；无音频引擎（单元测试）或其它格式走原同步流程。
+	if (so.Kind == "ply" || so.Kind == "rb") && a.r != nil && a.engine != nil && !s.ready {
+		diff := so.curDiff
+		if diff < 0 || diff > 3 || !so.Has[diff] {
+			diff = pickInitialDiff(so.Has)
+		}
+		path := so.Path
+		if so.Kind == "ply" {
+			if path = so.PlyPaths[diff]; path == "" {
+				for i := 0; i < 4; i++ {
+					if so.PlyPaths[i] != "" {
+						path = so.PlyPaths[i]
+						diff = i
+						break
+					}
+				}
+			}
+		}
+		if path != "" {
+			if !a.confirmDiscard() {
+				return
+			}
+			s.coverOpen = false
+			s.sortOpen = false
+			s.genreOpen = false
+			s.vsOpen = false
+			s.vsHover = vsHoverNone
+			a.editorSkin = demoSkinReflesia
+			a.pendingDemoStart = false
+			if s.vsSpeedTenth >= float32(demoSpeedMin*10) && s.vsSpeedTenth <= float32(demoSpeedMax*10) {
+				a.pendingDemoSpeed = float64(s.vsSpeedTenth) / 10
+			}
+			s.returnToSelect = true
+			// 停选曲 BGM/预览，立刻进入暗底 READY 启动页并播放语音。
+			s.preGen++
+			s.preTarget = ""
+			s.preBusy = false
+			if b := a.demoSE; b != nil {
+				b.StopLoop()
+				b.StopPreview()
+			}
+			s.ready = true
+			s.readyT = 0
+			s.readyErr = ""
+			s.readyErrAt = false
+			s.readyPly = nil
+			s.readyPkg = nil
+			s.readyKind = so.Kind
+			s.readyDiff = diff
+			s.readyPath = path
+			s.readyTitle = so.Title
+			ch := make(chan selectLoadResult, 1)
+			s.readyCh = ch
+			a.selectSE("sys_vox_gameready1", 0.72)
+			go func(kind, path, title string, diff int) {
+				res := selectLoadResult{kind: kind, diff: diff, title: title, path: path}
+				data, err := os.ReadFile(path)
+				if err != nil {
+					res.err = err
+				} else if kind == "ply" {
+					res.ply, res.err = rb.ParseRbff(data)
+				} else {
+					res.pkg, res.err = rb.LoadRbPackage(data)
+				}
+				ch <- res
+			}(so.Kind, path, so.Title, diff)
+			return
+		}
+	}
 	if err := a.openSelectSong(so, so.curDiff); err != nil {
 		if err.Error() != "已取消" {
 			s.status = "无法打开：" + err.Error()
@@ -1776,7 +1946,7 @@ func (a *App) selectClosePopups(sound bool) {
 
 func (a *App) selectMouseDownWin(x, y float32) {
 	s := a.ensureSelectState()
-	if a.r == nil || s.starting {
+	if a.r == nil || s.starting || s.ready {
 		return
 	}
 	lx, ly, ok := selectLogicalAt(newCanvas(a, a.r), x, y)
@@ -2035,7 +2205,7 @@ func (a *App) selectMouseUpWin(x, y float32) {
 
 func (a *App) selectWheel(delta int) bool {
 	s := a.selectUI
-	if s == nil || !s.active || delta == 0 || len(s.order) == 0 || s.starting {
+	if s == nil || !s.active || delta == 0 || len(s.order) == 0 || s.starting || s.ready {
 		return false
 	}
 	if s.sortOpen || s.genreOpen {
@@ -2062,7 +2232,7 @@ func (a *App) selectWheel(delta int) bool {
 
 func (a *App) selectKeyDown(vk uint32, mods uint32) bool {
 	s := a.ensureSelectState()
-	if s.starting {
+	if s.starting || s.ready {
 		return true
 	}
 	if s.vsOpen {

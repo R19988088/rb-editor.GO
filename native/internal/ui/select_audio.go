@@ -83,7 +83,7 @@ func (a *App) selectStopPreviewAudio() {
 // 需等约 220ms 防抖；仅 .rb 包有 pre，.ply/.rbproj 没有预览则保持安静。
 func (a *App) selectRequestPreview() {
 	s := a.selectUI
-	if s == nil || !s.active || s.starting {
+	if s == nil || !s.active || s.starting || s.ready {
 		return
 	}
 	want := ""
@@ -135,7 +135,7 @@ func (a *App) selectTickPreview() {
 				continue
 			}
 			s.preCachePath, s.preCachePCM, s.preCacheRate = m.path, m.pcm, m.rate
-			if m.path == s.preTarget && !s.starting {
+			if m.path == s.preTarget && !s.starting && !s.ready {
 				if b := a.demoSE; b != nil {
 					b.PlayPreviewMono(m.pcm, m.rate, 0.58)
 				}
@@ -145,7 +145,7 @@ func (a *App) selectTickPreview() {
 		}
 	}
 drained:
-	if s.starting || s.preTarget == "" || s.preBusy {
+	if s.starting || s.ready || s.preTarget == "" || s.preBusy {
 		return
 	}
 	if s.preCachePath == s.preTarget && len(s.preCachePCM) > 0 {
