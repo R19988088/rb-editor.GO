@@ -96,3 +96,4 @@ internal/ui            canvas/UI/演奏逻辑，继续跨平台复用
   - 发现 `demoPrebakeStep` 在 `demo.active` 期间仍继续按帧烘焙，单个大精灵的 CPU 烘焙超过帧预算，导致演奏开场阶段连续卡顿（实测 105 个 >20ms 慢帧）；改为演奏进行中不启动新烘焙，仅保留选曲/编辑器空闲帧预烘焙与预热。
   - 复测（400 帧，含选曲→演奏）：关闭 vsync 时 avg 8.44ms / p50 8.32ms / p95 8.89ms / p99 11.21ms / max 33.19ms（仅 3 个 >20ms 慢帧，修复前同条件 18 个、p99 34ms）；开启 vsync 时 avg 16.69ms / p50 16.64ms / p95 17.64ms / p99 20.65ms / max 44.62ms，纹理上传总耗时从约 539ms 降至约 179ms。
   - `go test ./internal/render/...`、`go test ./internal/audio`、旧 `cmd/rbeditor` 编译均通过。
+- 触摸输入：SDL3 入口接入 `EventFingerDown/Motion/Up/Canceled`，将单指触摸映射为 UI 主指针并关闭触摸合成鼠标，启动页与选曲/编辑器可直接触控操作（多指演奏输入待阶段 4 与真实安卓/iOS 打包时接入）。

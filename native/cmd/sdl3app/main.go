@@ -137,6 +137,14 @@ func main() {
 		enterMode(screenMode)
 	}
 
+	// 使用 SDL 触摸事件统一映射为单指主指针，关闭触摸合成鼠标避免桌面触屏双触发。
+	_ = sdl.SetHint(sdl.HintTouchMouseEvents, "0")
+	var touchID sdl.FingerID
+	touchActive := false
+	touchCSS := func(e sdl.TouchFingerEvent) (float32, float32) {
+		w, h := r.Size()
+		return e.X * w, e.Y * h
+	}
 	// SDL 窗口坐标 → 逻辑 CSS 坐标的比例
 	coordScale := func() (float32, float32) {
 		var w, h int32
@@ -252,6 +260,48 @@ func main() {
 				if app != nil {
 					drop := ev.Drop()
 					app.DropFiles([]string{drop.Data()})
+				}
+			case sdl.EventFingerDown:
+				e := ev.TFinger()
+				if touchActive {
+					break
+				}
+				touchID = e.FingerID
+				touchActive = true
+				x, y := touchCSS(e)
+				if app != nil {
+					app.MouseMove(x, y)
+					app.MouseDown(x, y, 0, 0)
+				} else if screenMode == "launcher" {
+					w, h := r.Size()
+					launcherHover = ui.LauncherHit(x, y, w, h)
+					if hit := ui.LauncherHit(x, y, w, h); hit == 0 {
+						enterMode("select")
+					} else if hit == 1 {
+						enterMode("editor")
+					}
+				}
+			case sdl.EventFingerMotion:
+				e := ev.TFinger()
+				if !touchActive || e.FingerID != touchID {
+					break
+				}
+				x, y := touchCSS(e)
+				if app != nil {
+					app.MouseMove(x, y)
+				} else if screenMode == "launcher" {
+					w, h := r.Size()
+					launcherHover = ui.LauncherHit(x, y, w, h)
+				}
+			case sdl.EventFingerUp, sdl.EventFingerCanceled:
+				e := ev.TFinger()
+				if !touchActive || e.FingerID != touchID {
+					break
+				}
+				touchActive = false
+				if app != nil {
+					x, y := touchCSS(e)
+					app.MouseUp(x, y, 0, 0)
 				}
 			}
 		}
