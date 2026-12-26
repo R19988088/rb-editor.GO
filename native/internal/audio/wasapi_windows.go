@@ -63,6 +63,14 @@ type wasapiHandle struct {
 	once    sync.Once
 }
 
+func (h *wasapiHandle) start() {
+	select {
+	case <-h.startCh:
+	default:
+		close(h.startCh)
+	}
+}
+
 func (h *wasapiHandle) stop() {
 	h.once.Do(func() { close(h.stopCh) })
 	<-h.doneCh

@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"runtime"
+	"runtime/pprof"
 	"sort"
 	"time"
 
@@ -34,6 +35,8 @@ func main() {
 	shotAt := flag.Int("shotframe", 0, "第几帧抓取截图（0 起）")
 	testCard := flag.Bool("testcard", false, "绘制渲染器自检卡")
 	force96 := flag.Bool("force96", false, "强制 96 DPI（用于 1:1 像素视觉回归）")
+	noVSync := flag.Bool("novsync", false, "关闭垂直同步（用于测量 CPU 渲染成本）")
+	cpuProfile := flag.String("cpuprofile", "", "写入 CPU profile 路径（性能分析）")
 	screen := flag.String("screen", "launcher", "launcher | select | editor | testcard")
 	playDemo := flag.Bool("playdemo", false, "选曲界面自动按两次 Enter 进入演奏（用于 SDL3 演奏渲染烟测）")
 	flag.Parse()
@@ -63,7 +66,11 @@ func main() {
 	}
 	defer sdl.DestroyRenderer(sr)
 	defer sdl.DestroyWindow(win)
-	_ = sdl.SetRenderVSync(sr, 1)
+	if *noVSync {
+		_ = sdl.SetRenderVSync(sr, 0)
+	} else {
+		_ = sdl.SetRenderVSync(sr, 1)
+	}
 	_ = sdl.SetRenderDrawBlendMode(sr, sdl.BlendModeBlend)
 
 	r := sdl3r.New(win, sr)
@@ -84,7 +91,7 @@ func main() {
 	if *screen == "select" || *screen == "editor" {
 		app = ui.New(r)
 		app.LoadSettings()
-		eng = audio.NewEngine()
+		eng = audio.NewEngineSDL()
 		app.AttachEngine(eng)
 		defer eng.Close()
 		app.SetHostCallbacks(func() error { return nil }, func() { running = false })
@@ -118,8 +125,16 @@ func main() {
 		return out
 	}
 
+	startRun := time.Now()
 	var frameMs []float64
 	loops := 0
+	var pprofFile *os.File
+	if *cpuProfile != "" {
+		if f, err := os.Create(*cpuProfile); err == nil {
+			pprofFile = f
+			_ = pprof.StartCPUProfile(f)
+		}
+	}
 	for running {
 		var ev sdl.Event
 		for sdl.PollEvent(&ev) {
@@ -222,6 +237,14 @@ func main() {
 				fmt.Println("截图已保存:", *shot)
 			}
 		}
+		if eng != nil && loops == 0 {
+			as := eng.State()
+			if as.DeviceErr != nil {
+				fmt.Fprintf(os.Stderr, "audio device err: %v\n", as.DeviceErr)
+			} else {
+				fmt.Printf("audio device=sdl3 rate=%d Hz\n", as.DeviceRate)
+			}
+		}
 		r.End()
 		dt := float64(time.Since(t0).Microseconds()) / 1000
 		if loops > 2 {
@@ -232,6 +255,15 @@ func main() {
 			break
 		}
 	}
+	if pprofFile != nil {
+		pprof.StopCPUProfile()
+		_ = pprofFile.Close()
+	}
+	if eng != nil {
+		fmt.Printf("audio renderedFrames=%d wall=%.2fs (real=%d)\n", eng.RenderedFrames(), time.Since(startRun).Seconds(), int64(time.Since(startRun).Seconds()*48000))
+	}
+	st := r.Stats()
+	fmt.Printf("stats frames=%d flushes=%d verts=%d texSwitch=%d uploads=%d uploadMs=%.1f atlasPages=%d\n", st.Frames, st.Flushes, st.Verts, st.TexSwitches, st.Uploads, st.UploadMs, st.AtlasPages)
 	if len(frameMs) > 0 {
 		sorted := append([]float64(nil), frameMs...)
 		sort.Float64s(sorted)

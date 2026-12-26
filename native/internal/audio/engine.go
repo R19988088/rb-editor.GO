@@ -63,6 +63,12 @@ type EngineState struct {
 	DeviceErr  error
 }
 
+// outputDevice 是平台音频输出设备的统一生命周期接口（WASAPI / SDL3 / 移动端原生后端）。
+type outputDevice interface {
+	start()
+	stop()
+}
+
 type activeClick struct {
 	samples    []float32
 	startFrame int64
@@ -95,7 +101,7 @@ type Engine struct {
 	devChannels int
 	renderFrame int64 // 已提交给设备的输出帧总数（ctx.currentTime 的帧表示）
 	deviceErr   error
-	dev         *wasapiHandle
+	dev         outputDevice
 
 	bgmActive      bool
 	anchorFrame    int64 // 播放/调度时钟起点帧（offsetRef 对应的输出帧；负 offset 预卷时早于 bgmStartFrame）
@@ -164,11 +170,12 @@ func (e *Engine) rebuildClicksLocked() {
 	e.clickSupp = ClickBuffer(chart.SoundSupplement, e.devRate)
 }
 
-// NewEngine 创建引擎并打开默认音频输出设备（WASAPI 共享模式，设备混音格式）。
+// NewEngine 创建引擎并使用当前平台默认的音频输出后端。
+// Windows 桌面保留 WASAPI（共享模式，设备混音格式）；其他桌面平台走 SDL3 音频。
 // 设备打开失败不会阻止引擎创建，错误可通过 State().DeviceErr 查询。
 func NewEngine() *Engine {
 	e := newEngineCore(defaultDevRate)
-	h, err := startWASAPI(
+	h, f, err := openPlatformAudioDevice(
 		func(out []float32, frames int) { e.mixInto(out, frames) },
 		func(err error) { e.setDeviceErr(err) },
 	)
@@ -178,15 +185,37 @@ func NewEngine() *Engine {
 		e.mu.Unlock()
 		return e
 	}
+	e.attachDevice(h, f)
+	return e
+}
+
+// NewEngineSDL 使用 SDL3 音频输出（Windows 为 WASAPI，Android 为 AAudio/Oboe，iOS 为 CoreAudio）。
+// 这是跨平台统一入口：SDL3 负责设备/格式转换/低延迟缓冲，混音逻辑保持纯 Go 共用。
+func NewEngineSDL() *Engine {
+	e := newEngineCore(defaultDevRate)
+	h, f, err := openSDL3AudioDevice(
+		func(out []float32, frames int) { e.mixInto(out, frames) },
+		func(err error) { e.setDeviceErr(err) },
+	)
+	if err != nil {
+		e.mu.Lock()
+		e.deviceErr = err
+		e.mu.Unlock()
+		return e
+	}
+	e.attachDevice(h, f)
+	return e
+}
+
+func (e *Engine) attachDevice(h outputDevice, f deviceFormat) {
 	e.mu.Lock()
 	e.dev = h
-	e.devRate = h.format.SampleRate
-	e.devChannels = h.format.Channels
+	e.devRate = f.SampleRate
+	e.devChannels = f.Channels
 	e.renderFrame = 0
 	e.rebuildClicksLocked()
 	e.mu.Unlock()
-	close(h.startCh)
-	return e
+	h.start()
 }
 
 // Close 停止输出设备并释放资源。

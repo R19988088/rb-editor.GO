@@ -73,3 +73,16 @@ internal/ui            canvas/UI/演奏逻辑，继续跨平台复用
 - 输入延迟：触摸事件时间戳到判定处理 < 1 帧；音频输出延迟 Android ≤ ~15ms、iOS ≤ ~8ms。
 - 画面一致性：同一谱面关键帧与 D3D11 版对比，音符位置/透明度/文字一致。
 - 性能：包体/内存/纹理内存可接受，低端机稳定 60fps。
+### 阶段 2 性能优化：运行时统一图集（2026-12-26 完成）
+- 新增 `internal/render/sdl3/atlas.go`：把静态小图/中等图（单边 ≤1024）、全部字形与纯白采样点打包进统一 4096² RGBA 纹理页（天空线 bottom-left 打包），纯色/渐变几何体也改为采样图集页 0 的白色像素，与字形/图片共享纹理。图集页不常驻 CPU 像素副本（只保留可复用的最大单块暂存缓冲）。
+- 实测（`sdl3app -screen select -playdemo -force96 -novsync -frames 320`）：
+  - 优化前（每图一纹理 + 独立字形图集）：39160 flush / 320 帧（122/帧），纹理切换 38410。
+  - 图集 2048² 三页：约 12369 flush / 320 帧，仍受多页交替影响。
+  - 图集 4096² 单页：7326 flush / 320 帧（约 23/帧），纹理切换 5008（剩余切换主要来自加色混合状态切换与少量动态流式纹理）。
+  - 演奏稳态 CPU probe：`RenderPresent` 在关闭垂直同步后仍被 DWM 节流到约 6.5ms/帧；实际 `ui.App.Render` 约 2.2ms/帧（617 帧 profile），首帧 187–227ms 为 PNG 解码 + 音频解码 + 首次图集上传的加载期一次性开销。p99 已从 58ms 降到 ~18ms（vsync 开启，p50 16.6ms）。
+- 注意：4096² RGBA 纹理页占约 64MB 显存；移动端阶段将按设备最大纹理尺寸/显存预算切换为 2048 或自适应尺寸。
+
+### 阶段 3：SDL3 统一低延迟音频（桌面完成，移动端待接入）
+- `internal/audio` 抽出 `outputDevice` 接口（`start/stop`）：Windows `NewEngine` 继续使用原 WASAPI 共享模式；新增跨平台 `NewEngineSDL()`，通过 SDL3 `OpenAudioDeviceStream` 输出 48kHz 浮点立体声，回调中直接调用共用 Go 混音器，SDL 自动完成设备原生格式/采样率转换。设备缓冲请求 256 帧（48kHz 约 5.3ms），后端不支持时自动回退 512 帧。
+- `cmd/sdl3app` 已切换 `audio.NewEngineSDL()`：实测设备打开 48000Hz 无错误，回调持续产出真实时钟（276000 帧 / 5.74s ≈ 48000Hz），选曲 BGM 与演奏音效走同一 SDL3 音频路径。`go test ./internal/audio`、`./internal/render/...` 与旧 `cmd/rbeditor` 编译均通过。
+- 移动端：Android 由 SDL3 后端走 AAudio/Oboe，iOS 走 CoreAudio；当前 purego 不支持移动端，阶段 4 改用 cgo 静态链接 SDL3 时复用同一 `NewEngineSDL()`/混音器接口（`device_stub.go` 暂为移动端占位）。

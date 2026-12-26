@@ -5,7 +5,7 @@ import (
 	"image/draw"
 	"math"
 	"strings"
-	"unsafe"
+	"time"
 
 	"github.com/jupiterrider/purego-sdl3/sdl"
 	"golang.org/x/image/font"
@@ -13,11 +13,6 @@ import (
 	"golang.org/x/image/math/fixed"
 	"rbeditor/internal/assets"
 	"rbeditor/internal/render"
-)
-
-// 字形图集：2048×2048 RGBA32（白底透明，alpha 为字形覆盖率）。
-const (
-	atlasSize = 2048
 )
 
 type faceKey struct {
@@ -40,13 +35,13 @@ type glyphKey struct {
 }
 
 type glyphInfo struct {
-	u0, v0, u1, v1    float32
-	xoff, yoff        float32
-	w, h              int
-	adv               float32
-	missing           bool
-	drawn             bool // 是否已写入图集
-	atlasGen          uint32
+	u0, v0, u1, v1 float32
+	xoff, yoff     float32
+	w, h           int
+	adv            float32
+	missing        bool
+	drawn          bool // 是否已写入图集
+	tex            *sdl.Texture
 }
 
 func canonicalFont(family string) (key, file string) {
@@ -133,24 +128,6 @@ func (r *Renderer) faceEntry(fontKey string, sizeQ int32) *fontFace {
 	return ff
 }
 
-func (r *Renderer) ensureAtlas() {
-	if r.atlasTex != nil {
-		return
-	}
-	r.atlasW = atlasSize
-	r.atlasH = atlasSize
-	r.atlasPix = make([]byte, r.atlasW*r.atlasH*4)
-	r.atlasX = 1
-	r.atlasY = 1
-	r.atlasRow = 0
-	tex := sdl.CreateTexture(r.sr, sdl.PixelFormatRGBA32, sdl.TextureAccessStreaming, int32(r.atlasW), int32(r.atlasH))
-	if tex != nil {
-		_ = sdl.SetTextureBlendMode(tex, sdl.BlendModeBlend)
-		_ = sdl.SetTextureScaleMode(tex, sdl.ScaleModeLinear)
-	}
-	r.atlasTex = tex
-}
-
 // rasterGlyph 把单个字形光栅化成 alpha 覆盖率数组。
 func rasterGlyph(face font.Face, ch rune) (w, h int, xoff, yoff, adv float32, alpha []byte, ok bool) {
 	if face == nil {
@@ -197,51 +174,32 @@ func (r *Renderer) glyphFor(fontKey string, sizeQ int32, ch rune) glyphInfo {
 	}
 	g := glyphInfo{xoff: xoff, yoff: yoff, w: w, h: h, adv: adv, drawn: true}
 	if w > 0 && h > 0 {
-		r.ensureAtlas()
-		if r.atlasTex == nil {
-			g.w, g.h = 0, 0
-			r.glyphs[k] = g
-			return g
-		}
-		if r.atlasX+w+1 > r.atlasW {
-			r.atlasX = 1
-			r.atlasY += r.atlasRow + 1
-			r.atlasRow = 0
-		}
-		if r.atlasY+h+1 > r.atlasH {
-			// 图集耗尽（极少数超长多语言场景）：放弃该字形绘制，避免中途重置导致旧批次串图。
+		tu := time.Now()
+		reg := r.atlasAdd(w, h, func(dst []byte, stride int) {
+			for y := 0; y < h; y++ {
+				src := alpha[y*w : (y+1)*w]
+				row := dst[y*stride : y*stride+w*4]
+				for x := 0; x < w; x++ {
+					if a := src[x]; a != 0 {
+						row[x*4+0] = 255
+						row[x*4+1] = 255
+						row[x*4+2] = 255
+						row[x*4+3] = a
+					}
+				}
+			}
+		})
+		if reg == nil {
 			g.missing = true
 			g.drawn = false
 			g.w, g.h = 0, 0
 			r.glyphs[k] = g
 			return g
 		}
-		ax, ay := r.atlasX, r.atlasY
-		r.atlasX += w + 1
-		if h > r.atlasRow {
-			r.atlasRow = h
-		}
-		aw := r.atlasW
-		for y := 0; y < h; y++ {
-			src := alpha[y*w : (y+1)*w]
-			dstOff := ((ay+y)*aw + ax) * 4
-			for x := 0; x < w; x++ {
-				a := src[x]
-				if a != 0 {
-					r.atlasPix[dstOff+x*4+0] = 255
-					r.atlasPix[dstOff+x*4+1] = 255
-					r.atlasPix[dstOff+x*4+2] = 255
-					r.atlasPix[dstOff+x*4+3] = a
-				}
-			}
-		}
-		rc := sdl.Rect{X: int32(ax), Y: int32(ay), W: int32(w), H: int32(h)}
-		ptr := unsafe.Add(unsafe.Pointer(&r.atlasPix[0]), ((ay*aw+ax)*4))
-		sdl.UpdateTexture(r.atlasTex, &rc, ptr, int32(aw*4))
-		g.u0 = float32(ax) / float32(aw)
-		g.v0 = float32(ay) / float32(r.atlasH)
-		g.u1 = float32(ax+w) / float32(aw)
-		g.v1 = float32(ay+h) / float32(r.atlasH)
+		g.tex = reg.page.tex
+		g.u0, g.v0, g.u1, g.v1 = reg.u0, reg.v0, reg.u1, reg.v1
+		r.statUploads++
+		r.statUploadNs += time.Since(tu).Nanoseconds()
 	}
 	r.glyphs[k] = g
 	return g
@@ -410,7 +368,7 @@ func (r *Renderer) Measure(text string, st render.TextStyle) (float32, float32) 
 }
 
 func (r *Renderer) drawTextLine(line string, x, baseline float32, col render.Color, primary string, sizeQ int32) {
-	if line == "" || r.atlasTex == nil {
+	if line == "" {
 		return
 	}
 	penX := x
@@ -423,7 +381,7 @@ func (r *Renderer) drawTextLine(line string, x, baseline float32, col render.Col
 			y0 := baseline + g.yoff
 			x1 := x0 + float32(g.w)
 			y1 := y0 + float32(g.h)
-			r.addQuad(r.atlasTex,
+			r.addQuad(g.tex,
 				r.vertex(x0, y0, col, g.u0, g.v0),
 				r.vertex(x1, y0, col, g.u1, g.v0),
 				r.vertex(x1, y1, col, g.u1, g.v1),

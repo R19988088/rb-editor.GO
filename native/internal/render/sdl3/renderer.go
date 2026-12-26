@@ -33,6 +33,7 @@ type imageEntry struct {
 	w, h      int
 	rgba      []byte // 直通 alpha RGBA
 	tex       *sdl.Texture
+	atlas     *atlasRegion // 小图打包进统一图集后的位置；与 tex 互斥
 	streaming bool
 	dirty     bool
 }
@@ -60,8 +61,8 @@ type Renderer struct {
 	additive bool
 
 	// 顶点批处理
-	verts    []sdl.Vertex
-	indices  []int32
+	verts         []sdl.Vertex
+	indices       []int32
 	batchTex      *sdl.Texture
 	batchSet      bool
 	batchAdditive bool
@@ -78,21 +79,28 @@ type Renderer struct {
 	ttf      map[string]*opentype.Font
 	faces    map[faceKey]*fontFace
 	glyphs   map[glyphKey]glyphInfo
-	atlasTex *sdl.Texture
-	atlasPix []byte
-	atlasW   int
-	atlasH   int
-	atlasX   int
-	atlasY   int
-	atlasRow int
+
+	// 统一图集（图片 + 字形 + 纯色白点共享纹理页）
+	atlasPages []*atlasPage
+	atlasStage []byte
+	whiteReady bool
+	whiteT     *sdl.Texture
+	whiteU     float32
+	whiteV     float32
 
 	// 统计
-	linearCreates  int
-	radialCreates  int
-	layoutCreates  int
-	layoutEvicts   int
-	linearCacheCnt int
-	radialCacheCnt int
+	statFrames      int
+	statFlushes     int
+	statVerts       int
+	statTexSwitches int
+	statUploads     int
+	statUploadNs    int64
+	linearCreates   int
+	radialCreates   int
+	layoutCreates   int
+	layoutEvicts    int
+	linearCacheCnt  int
+	radialCacheCnt  int
 }
 
 // New 包装已创建的 SDL 窗口与渲染器。窗口/渲染器生命周期由调用方管理，Close 只释放本后端资源。
@@ -143,10 +151,15 @@ func (r *Renderer) Close() {
 	r.images = make(map[string]*imageEntry)
 	r.mu.Unlock()
 	r.fontMu.Lock()
-	if r.atlasTex != nil {
-		sdl.DestroyTexture(r.atlasTex)
-		r.atlasTex = nil
+	for _, p := range r.atlasPages {
+		if p.tex != nil {
+			sdl.DestroyTexture(p.tex)
+			p.tex = nil
+		}
 	}
+	r.atlasPages = nil
+	r.whiteReady = false
+	r.whiteT = nil
 	for _, f := range r.faces {
 		if f != nil && f.face != nil {
 			_ = f.face.Close()
@@ -195,6 +208,7 @@ func (r *Renderer) Begin(canvas render.Color) bool {
 		return false
 	}
 	r.flush()
+	r.statFrames++
 	r.canvas = canvas
 	r.mat = [6]float32{1, 0, 0, 1, 0, 0}
 	r.clipSt = r.clipSt[:0]
@@ -250,6 +264,7 @@ func (r *Renderer) useTexture(tex *sdl.Texture) {
 		return
 	}
 	r.flush()
+	r.statTexSwitches++
 	r.batchTex = tex
 	r.batchSet = true
 	r.batchAdditive = r.additive
@@ -271,6 +286,8 @@ func (r *Renderer) flush() {
 		r.indices = r.indices[:0]
 		return
 	}
+	r.statFlushes++
+	r.statVerts += len(r.verts)
 	sdl.RenderGeometry(r.sr, r.batchTex, r.verts, r.indices)
 	r.verts = r.verts[:0]
 	r.indices = r.indices[:0]
@@ -304,10 +321,20 @@ func (r *Renderer) addQuad(tex *sdl.Texture, a, b, c, d sdl.Vertex) {
 	r.indices = append(r.indices, base, base+1, base+2, base, base+2, base+3)
 }
 
-// addColoredTri 绘制纯色三角形（不走纹理，顶点色直接输出）。
-func (r *Renderer) addColoredTri(a, b, c sdl.Vertex) { r.addTri(nil, a, b, c) }
+// addColoredTri/addColoredQuad 用图集页 0 的纯白像素采样，让纯色几何与字形/小图
+// 共享同一张纹理，避免在图片与纯色图形之间来回切换渲染状态。
+func (r *Renderer) addColoredTri(a, b, c sdl.Vertex) {
+	tex, u, v := r.whiteInfo()
+	a.TexCoord = sdl.FPoint{X: u, Y: v}
+	b.TexCoord = sdl.FPoint{X: u, Y: v}
+	c.TexCoord = sdl.FPoint{X: u, Y: v}
+	r.addTri(tex, a, b, c)
+}
 func (r *Renderer) addColoredQuad(a, b, c, d sdl.Vertex) {
-	r.addQuad(nil, a, b, c, d)
+	tex, u, v := r.whiteInfo()
+	uv := sdl.FPoint{X: u, Y: v}
+	a.TexCoord, b.TexCoord, c.TexCoord, d.TexCoord = uv, uv, uv, uv
+	r.addQuad(tex, a, b, c, d)
 }
 
 // localQuad 把逻辑坐标矩形拆为两个三角形（纯色，无纹理）。
@@ -1004,6 +1031,20 @@ func (r *Renderer) FillEllipseRadialGradient(cx, cy, rx, ry, ox, oy, gradR float
 	}
 }
 
+// Stats 返回本后端累计的批处理 / 纹理切换 / 上传统计，供性能验收使用。
+type Stats struct {
+	Frames, Flushes, Verts, TexSwitches, Uploads, AtlasPages int
+	UploadMs                                                 float64
+}
+
+func (r *Renderer) Stats() Stats {
+	return Stats{
+		Frames: r.statFrames, Flushes: r.statFlushes, Verts: r.statVerts,
+		TexSwitches: r.statTexSwitches, Uploads: r.statUploads,
+		AtlasPages: len(r.atlasPages), UploadMs: float64(r.statUploadNs) / 1e6,
+	}
+}
+
 func (r *Renderer) CacheStats() (radial, radialCreates, radialEvicts, linear, linearCreates, linearEvicts, layouts, layoutEvicts int) {
 	return r.radialCacheCnt, r.radialCreates, 0, r.linearCacheCnt, r.linearCreates, 0, r.layoutCreates, r.layoutEvicts
 }
@@ -1064,6 +1105,10 @@ func (r *Renderer) putImageRGBA(name string, w, h int, rgba []byte, streaming bo
 	}
 	e.w, e.h = w, h
 	copy(e.rgba, rgba[:w*h*4])
+	// 动态流式图（波形、视频帧等）必须保留独立纹理，不可打包进静态图集。
+	if e.atlas != nil || (streaming && e.tex == nil) {
+		e.atlas = nil
+	}
 	e.streaming = streaming
 	e.dirty = true
 	r.mu.Unlock()
@@ -1126,24 +1171,52 @@ func (r *Renderer) ensureImageTex(name string) *imageEntry {
 		r.mu.Unlock()
 		return nil
 	}
-	if e.tex == nil {
-		acc := sdl.TextureAccessStatic
-		if e.streaming {
-			acc = sdl.TextureAccessStreaming
-		}
-		tex := sdl.CreateTexture(r.sr, sdl.PixelFormatRGBA32, acc, int32(e.w), int32(e.h))
-		if tex != nil {
-			_ = sdl.SetTextureBlendMode(tex, sdl.BlendModeBlend)
-			_ = sdl.SetTextureScaleMode(tex, sdl.ScaleModeLinear)
-			if len(e.rgba) >= e.w*e.h*4 {
-				sdl.UpdateTexture(tex, nil, unsafe.Pointer(&e.rgba[0]), int32(e.w*4))
-			}
-			e.tex = tex
+	if e.atlas != nil || e.tex != nil {
+		if e.tex != nil && e.dirty && e.streaming && len(e.rgba) >= e.w*e.h*4 {
+			tu := time.Now()
+			sdl.UpdateTexture(e.tex, nil, unsafe.Pointer(&e.rgba[0]), int32(e.w*4))
 			e.dirty = false
+			r.statUploads++
+			r.statUploadNs += time.Since(tu).Nanoseconds()
 		}
-	} else if e.dirty && e.streaming && len(e.rgba) >= e.w*e.h*4 {
-		sdl.UpdateTexture(e.tex, nil, unsafe.Pointer(&e.rgba[0]), int32(e.w*4))
+		r.mu.Unlock()
+		return e
+	}
+	w, h := e.w, e.h
+	// 静态小图优先打包进统一图集，与字形/纯色几何共享纹理以合并 RenderGeometry 批次。
+	if !e.streaming && w > 0 && h > 0 && w <= maxAtlasImgDim && h <= maxAtlasImgDim && len(e.rgba) >= w*h*4 {
+		tu := time.Now()
+		src := e.rgba
+		reg := r.atlasAdd(w, h, func(dst []byte, stride int) {
+			for y := 0; y < h; y++ {
+				copy(dst[y*stride:y*stride+w*4], src[y*w*4:(y+1)*w*4])
+			}
+		})
+		if reg != nil {
+			e.atlas = reg
+			e.dirty = false
+			r.statUploads++
+			r.statUploadNs += time.Since(tu).Nanoseconds()
+			r.mu.Unlock()
+			return e
+		}
+	}
+	acc := sdl.TextureAccessStatic
+	if e.streaming {
+		acc = sdl.TextureAccessStreaming
+	}
+	tex := sdl.CreateTexture(r.sr, sdl.PixelFormatRGBA32, acc, int32(e.w), int32(e.h))
+	if tex != nil {
+		tu := time.Now()
+		_ = sdl.SetTextureBlendMode(tex, sdl.BlendModeBlend)
+		_ = sdl.SetTextureScaleMode(tex, sdl.ScaleModeLinear)
+		if len(e.rgba) >= e.w*e.h*4 {
+			sdl.UpdateTexture(tex, nil, unsafe.Pointer(&e.rgba[0]), int32(e.w*4))
+		}
+		e.tex = tex
 		e.dirty = false
+		r.statUploads++
+		r.statUploadNs += time.Since(tu).Nanoseconds()
 	}
 	r.mu.Unlock()
 	return e
@@ -1163,15 +1236,24 @@ func (r *Renderer) drawImage(name string, dst render.Rect, opacity float32) {
 		return
 	}
 	e := r.ensureImageTex(name)
-	if e == nil || e.tex == nil {
+	if e == nil {
 		return
 	}
-	tex := e.tex
+	var tex *sdl.Texture
+	var u0, v0, u1, v1 float32 = 0, 0, 1, 1
+	if e.atlas != nil {
+		tex = e.atlas.page.tex
+		u0, v0, u1, v1 = e.atlas.u0, e.atlas.v0, e.atlas.u1, e.atlas.v1
+	} else if e.tex != nil {
+		tex = e.tex
+	} else {
+		return
+	}
 	c := render.Color{R: 1, G: 1, B: 1, A: opacity}
-	a := r.vertex(dst.L, dst.T, c, 0, 0)
-	b := r.vertex(dst.R, dst.T, c, 1, 0)
-	cc := r.vertex(dst.R, dst.B, c, 1, 1)
-	d := r.vertex(dst.L, dst.B, c, 0, 1)
+	a := r.vertex(dst.L, dst.T, c, u0, v0)
+	b := r.vertex(dst.R, dst.T, c, u1, v0)
+	cc := r.vertex(dst.R, dst.B, c, u1, v1)
+	d := r.vertex(dst.L, dst.B, c, u0, v1)
 	r.addQuad(tex, a, b, cc, d)
 }
 
