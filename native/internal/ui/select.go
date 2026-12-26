@@ -14,7 +14,7 @@ import (
 
 	"rbeditor/internal/rb"
 	"rbeditor/internal/render"
-	"rbeditor/internal/win32"
+	"rbeditor/internal/platform"
 )
 
 // v3.72：顶部三张信息卡（歌曲目录 / 玩家 / 对手）整体移除，原位置交给原版 menu_up_base 顶栏
@@ -563,7 +563,7 @@ func (a *App) selectChooseFolder() {
 	if initial == "" && a.project.lastRuby != "" {
 		initial = filepath.Dir(a.project.lastRuby)
 	}
-	dir, ok := win32.PickFolderDialog(a.hwnd, "选择歌曲目录（支持 .rb / .rbproj / .ply）", initial)
+	dir, ok := platform.PickFolderDialog(a.hwnd, "选择歌曲目录（支持 .rb / .rbproj / .ply）", initial)
 	if !ok || dir == "" {
 		return
 	}
@@ -2208,7 +2208,7 @@ func (a *App) selectKeyDown(vk uint32, mods uint32) bool {
 	}
 	if s.sortOpen || s.genreOpen {
 		switch vk {
-		case win32.VK_ESCAPE:
+		case platform.VKEscape:
 			a.selectClosePopups(true)
 		case vkReturn:
 			if s.sortOpen && s.hoverSortOpt >= 0 {
@@ -2253,7 +2253,7 @@ func (a *App) selectKeyDown(vk uint32, mods uint32) bool {
 	}
 	if s.coverOpen {
 		switch vk {
-		case win32.VK_ESCAPE:
+		case platform.VKEscape:
 			s.coverOpen = false
 			a.selectSE("sys_common_cancel", 0.55)
 		case vkReturn:
@@ -2266,7 +2266,7 @@ func (a *App) selectKeyDown(vk uint32, mods uint32) bool {
 		return true
 	}
 	switch vk {
-	case win32.VK_ESCAPE:
+	case platform.VKEscape:
 		a.exitSelectScreen()
 	case vkReturn:
 		a.selectOpenVS()
@@ -2274,9 +2274,9 @@ func (a *App) selectKeyDown(vk uint32, mods uint32) bool {
 		a.selectEditChart()
 	case ' ':
 		a.selectToggleCover()
-	case win32.VK_LEFT:
+	case platform.VKLeft:
 		a.selectMoveSlot(s.sel - selectGridCols)
-	case win32.VK_RIGHT:
+	case platform.VKRight:
 		a.selectMoveSlot(s.sel + selectGridCols)
 	case 0x26:
 		if s.sel%selectGridCols > 0 {

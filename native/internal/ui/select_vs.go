@@ -5,7 +5,7 @@ import (
 	"math"
 
 	"rbeditor/internal/render"
-	"rbeditor/internal/win32"
+	"rbeditor/internal/platform"
 )
 
 // v3.68：悠久 GMVS（VS/准备）画面。
@@ -181,16 +181,16 @@ func (a *App) selectVSKeyDown(vk uint32) bool {
 		return false
 	}
 	switch vk {
-	case win32.VK_ESCAPE:
+	case platform.VKEscape:
 		a.selectCloseVS()
 	case vkReturn, ' ':
 		a.selectStartGame()
-	case win32.VK_LEFT:
+	case platform.VKLeft:
 		if s.vsColor > 0 {
 			s.vsColor--
 			a.selectSE("sys_common_cursor", 0.55)
 		}
-	case win32.VK_RIGHT:
+	case platform.VKRight:
 		if s.vsColor < 2 {
 			s.vsColor++
 			a.selectSE("sys_common_cursor", 0.55)

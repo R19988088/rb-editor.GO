@@ -8,7 +8,7 @@ import (
 
 	"rbeditor/internal/chart"
 	"rbeditor/internal/render"
-	"rbeditor/internal/win32"
+	"rbeditor/internal/platform"
 )
 
 // ── 小节线与拍号（原生版新增）─────────────────────────────────────────────
@@ -222,7 +222,7 @@ func (a *App) meterKeyDown(vk uint32, mods uint32) bool {
 	idx := a.meterFocus - 1
 	in := a.meterInputs[idx]
 	switch vk {
-	case vkReturn, win32.VK_ESCAPE:
+	case vkReturn, platform.VKEscape:
 		a.meterBlur()
 		return true
 	case 0x09: // Tab：在分子/分母间切换

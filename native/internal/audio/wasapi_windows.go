@@ -46,14 +46,6 @@ const (
 	audclntStreamFlags0 = 0
 )
 
-// deviceFormat 是设备混音格式（GetMixFormat 的结果）。
-type deviceFormat struct {
-	SampleRate int
-	Channels   int
-	Bits       int
-	IsFloat    bool
-}
-
 // wasapiHandle 持有一个在专用线程上运行的 WASAPI 渲染流。
 type wasapiHandle struct {
 	format  deviceFormat

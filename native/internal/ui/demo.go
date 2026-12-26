@@ -16,7 +16,7 @@ import (
 	"rbeditor/internal/gameskin"
 	"rbeditor/internal/rb"
 	"rbeditor/internal/render"
-	"rbeditor/internal/win32"
+	"rbeditor/internal/platform"
 )
 
 // ── 游戏演示模式（自动演奏）────────────────────────────────────────────────
@@ -2853,17 +2853,17 @@ func (a *App) demoKeyDown(vk uint32, mods uint32) bool {
 	}
 	if d.howtoPage > 0 {
 		switch vk {
-		case win32.VK_ESCAPE, 'H':
+		case platform.VKEscape, 'H':
 			a.closeDemoHowto()
-		case win32.VK_LEFT:
+		case platform.VKLeft:
 			a.demoHowtoStep(-1)
-		case win32.VK_RIGHT:
+		case platform.VKRight:
 			a.demoHowtoStep(1)
 		}
 		return true
 	}
 	switch vk {
-	case win32.VK_ESCAPE:
+	case platform.VKEscape:
 		if d.ctrlOpen {
 			d.ctrlOpen = false
 			return true
@@ -2879,7 +2879,7 @@ func (a *App) demoKeyDown(vk uint32, mods uint32) bool {
 		if a.demoLayoutNow().official {
 			d.ctrlOpen = !d.ctrlOpen
 		}
-	case win32.VK_RETURN:
+	case platform.VKReturn:
 		if d.phase == demoFinished && d.isReflesia() {
 			nowMS := float64(time.Now().UnixMilli())
 			if a.demoRFClearShowActiveAt(nowMS) {
@@ -2891,9 +2891,9 @@ func (a *App) demoKeyDown(vk uint32, mods uint32) bool {
 				a.exitDemo()
 			}
 		}
-	case win32.VK_LEFT:
+	case platform.VKLeft:
 		a.demoSeek(d.now - 2000)
-	case win32.VK_RIGHT:
+	case platform.VKRight:
 		a.demoSeek(d.now + 2000)
 	}
 	return true

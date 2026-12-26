@@ -7,7 +7,7 @@ import (
 
 	"rbeditor/internal/chart"
 	"rbeditor/internal/render"
-	"rbeditor/internal/win32"
+	"rbeditor/internal/platform"
 )
 
 // ── 右侧信息栏（原生版新增）──────────────────────────────────────────────
@@ -544,7 +544,7 @@ func (a *App) rpMouseDown(x, y float32, mods uint32) bool {
 		return false
 	}
 	g := a.rpLayout(c)
-	shift := mods&win32.MK_SHIFT != 0
+	shift := mods&platform.ModShift != 0
 	for i := 0; i < rpInputCount; i++ {
 		box := g.boxes[i]
 		// 标签 + 输入框整块可点（与弹窗一致）
@@ -603,7 +603,7 @@ func (a *App) rpKeyDown(vk uint32, mods uint32) bool {
 			a.rpCommitFocus()
 		}
 		return true
-	case win32.VK_ESCAPE:
+	case platform.VKEscape:
 		// 取消本次编辑：还原为工程当前值并失焦（偏移补偿恢复为聚焦前的值）
 		idx := a.rpFocus
 		a.rpFocus = -1
@@ -615,7 +615,7 @@ func (a *App) rpKeyDown(vk uint32, mods uint32) bool {
 		return true
 	case 0x09: // Tab：在可编辑字段间切换
 		dir := 1
-		if mods&win32.MK_SHIFT != 0 {
+		if mods&platform.ModShift != 0 {
 			dir = -1
 		}
 		cur := a.rpFocus

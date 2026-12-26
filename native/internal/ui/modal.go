@@ -7,7 +7,7 @@ import (
 	"rbeditor/internal/chart"
 	"rbeditor/internal/rb"
 	"rbeditor/internal/render"
-	"rbeditor/internal/win32"
+	"rbeditor/internal/platform"
 )
 
 // ── P6 模态弹窗框架 ──────────────────────────────────────────────────────
@@ -23,7 +23,7 @@ const (
 	modalExport
 )
 
-const win32MKShift = win32.MK_SHIFT
+const win32MKShift = platform.ModShift
 
 type mBtn struct {
 	id       string
@@ -522,7 +522,7 @@ func (a *App) modalKeyDown(vk uint32, mods uint32) bool {
 	if m == nil {
 		return false
 	}
-	if vk == win32.VK_ESCAPE {
+	if vk == platform.VKEscape {
 		if m.suggestOpen {
 			m.suggestOpen = false
 		}

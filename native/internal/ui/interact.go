@@ -7,7 +7,7 @@ import (
 
 	"rbeditor/internal/chart"
 	"rbeditor/internal/render"
-	"rbeditor/internal/win32"
+	"rbeditor/internal/platform"
 )
 
 type pt struct{ x, y float32 }
@@ -370,14 +370,14 @@ func (a *App) fieldMouseDown(g stageGeom, mx, my float32, mods uint32) {
 		a.beginFieldScrub(my)
 		return
 	}
-	shift := mods&win32.MK_SHIFT != 0
+	shift := mods&platform.ModShift != 0
 	tool := a.State.Tool
 	// 小节线：Ctrl+按住拖拽 = 拉伸小节并重算 BPM；点击 = 选中该小节（左侧出现拍号卡）。
 	// 若鼠标正好压在已有音符上，仍交给当前工具处理，避免抢占音符操作。
 	if bar := a.barLineAt(g, mx, my); bar > 0 {
 		v := a.newNoteView(g)
 		id, _ := a.noteAt(v, mx, my)
-		if mods&win32.MK_CONTROL != 0 {
+		if mods&platform.ModControl != 0 {
 			if bar >= 2 {
 				a.startBarDrag(g, bar)
 				return
@@ -872,7 +872,7 @@ func (a *App) finishDrag() {
 			if msg == "" {
 				msg = "chain 不合法"
 			}
-			win32.MessageBox(0, msg, "RB谱面编辑器", win32.MB_OK|win32.MB_ICONWARNING)
+			platform.MessageBox(0, msg, "RB谱面编辑器", platform.MBOK|platform.MBIconWarning)
 			return
 		}
 		a.addChain(plan.Group, plan.Relane)
@@ -1008,7 +1008,7 @@ func (a *App) KeyDown(vk uint32, mods uint32) bool {
 		return a.selectKeyDown(vk, mods)
 	}
 	// Ctrl+M：打开选曲画面
-	if vk == 'M' && mods&win32.MK_CONTROL != 0 && a.prompt == nil && a.modal == nil {
+	if vk == 'M' && mods&platform.ModControl != 0 && a.prompt == nil && a.modal == nil {
 		a.openSelectEntry()
 		return true
 	}
@@ -1016,7 +1016,7 @@ func (a *App) KeyDown(vk uint32, mods uint32) bool {
 		switch vk {
 		case vkReturn:
 			a.promptConfirm()
-		case win32.VK_ESCAPE:
+		case platform.VKEscape:
 			a.promptCancel()
 		case vkBack:
 			if a.prompt.selAll {
@@ -1037,7 +1037,7 @@ func (a *App) KeyDown(vk uint32, mods uint32) bool {
 	if in, _ := a.rpActiveInput(); in != nil {
 		return a.rpKeyDown(vk, mods)
 	}
-	if a.barDrag != nil && vk == win32.VK_ESCAPE {
+	if a.barDrag != nil && vk == platform.VKEscape {
 		a.cancelBarDrag()
 		return true
 	}
@@ -1054,14 +1054,14 @@ func (a *App) KeyDown(vk uint32, mods uint32) bool {
 		return true
 	}
 	if a.menuOpen >= 0 {
-		if vk == win32.VK_ESCAPE {
+		if vk == platform.VKEscape {
 			a.menuOpen = -1
 			a.menuHoverItm = -1
 			return true
 		}
 	}
-	ctrl := mods&win32.MK_CONTROL != 0
-	shift := mods&win32.MK_SHIFT != 0
+	ctrl := mods&platform.ModControl != 0
+	shift := mods&platform.ModShift != 0
 	if ctrl {
 		switch vk {
 		case 'Z':
@@ -1115,7 +1115,7 @@ func (a *App) KeyDown(vk uint32, mods uint32) bool {
 			return true
 		}
 		return false
-	case win32.VK_ESCAPE:
+	case platform.VKEscape:
 		if a.selBar >= 0 {
 			a.clearBarSel()
 			return true
@@ -1197,7 +1197,7 @@ func (a *App) Wheel(delta int, x, y float32, mods uint32) bool {
 	}
 	g := a.geom()
 	if x >= g.fieldL && x < g.fieldRScreen && y >= g.fieldT && y < g.fieldBScreen {
-		if mods&win32.MK_CONTROL != 0 {
+		if mods&platform.ModControl != 0 {
 			// Win32 滚轮向上为正；浏览器 deltaY 向上为负，所以向上放大、向下缩小
 			dir := 1
 			if delta < 0 {

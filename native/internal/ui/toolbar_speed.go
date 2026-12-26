@@ -7,7 +7,7 @@ import (
 
 	"rbeditor/internal/chart"
 	"rbeditor/internal/render"
-	"rbeditor/internal/win32"
+	"rbeditor/internal/platform"
 )
 
 // ── 左栏「下落速度」控件（分子输入 + 分音下拉）────────────────────────────
@@ -117,7 +117,7 @@ func (a *App) speedKey(vk uint32, mods uint32) bool {
 	case vkReturn:
 		a.speedEdit = false
 		return true
-	case win32.VK_ESCAPE:
+	case platform.VKEscape:
 		a.speedEdit = false
 		return true
 	case vkBack:
@@ -129,7 +129,7 @@ func (a *App) speedKey(vk uint32, mods uint32) bool {
 	case vkLeft, vkRight, 0x24, 0x23:
 		return true
 	}
-	if mods&win32.MK_CONTROL != 0 && vk == 'A' {
+	if mods&platform.ModControl != 0 && vk == 'A' {
 		a.speedText = ""
 		return true
 	}

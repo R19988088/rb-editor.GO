@@ -5,7 +5,7 @@ import (
 
 	"rbeditor/internal/rb"
 	"rbeditor/internal/render"
-	"rbeditor/internal/win32"
+	"rbeditor/internal/platform"
 )
 
 // ── 导出 .rb 弹窗（对应 Dialogs.tsx 的 ExportDialog）─────────────────────
@@ -118,22 +118,22 @@ func (a *App) doExport() {
 	}
 	raw := a.rawForExport()
 	if len(raw.Keys) == 0 && len(a.project.audioBytes) == 0 {
-		msgBox(a.hwnd, "导出需要音频或一个原始 .rb 包", win32.MB_OK|win32.MB_ICONERROR)
+		msgBox(a.hwnd, "导出需要音频或一个原始 .rb 包", platform.MBOK|platform.MBIconError)
 		return
 	}
 	bytes, err := a.buildExportBytes()
 	if err != nil {
-		msgBox(a.hwnd, "导出失败："+err.Error(), win32.MB_OK|win32.MB_ICONERROR)
+		msgBox(a.hwnd, "导出失败："+err.Error(), platform.MBOK|platform.MBIconError)
 		return
 	}
-	path, ok := win32.SaveFileDialog(a.hwnd, "导出 .rb 谱面", [][2]string{
+	path, ok := platform.SaveFileDialog(a.hwnd, "导出 .rb 谱面", [][2]string{
 		{"RB 谱面 (*.rb)", "*.rb"},
 	}, a.songName()+".rb", "rb", a.project.lastDir)
 	if !ok {
 		return
 	}
 	if err := writeFileAtomic(path, bytes); err != nil {
-		msgBox(a.hwnd, "导出失败："+err.Error(), win32.MB_OK|win32.MB_ICONERROR)
+		msgBox(a.hwnd, "导出失败："+err.Error(), platform.MBOK|platform.MBIconError)
 		return
 	}
 	a.project.lastDir = filepath.Dir(path)

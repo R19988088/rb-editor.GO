@@ -1,12 +1,9 @@
 package ui
 
 import (
-	"syscall"
-	"unsafe"
-
 	"rbeditor/internal/chart"
+	"rbeditor/internal/platform"
 	"rbeditor/internal/render"
-	"rbeditor/internal/win32"
 )
 
 type uiRect struct {
@@ -375,13 +372,9 @@ func (a *App) execMenuCommand(cmd string) {
 
 const githubURL = "https://github.com/LingFeng-bbben/rb-editor"
 
-var procShellExecuteW = syscall.NewLazyDLL("shell32.dll").NewProc("ShellExecuteW")
-
 // openGithub 用系统默认浏览器打开项目仓库。
 func (a *App) openGithub() {
-	verb, _ := syscall.UTF16PtrFromString("open")
-	file, _ := syscall.UTF16PtrFromString(githubURL)
-	if r, _, _ := procShellExecuteW.Call(0, uintptr(unsafe.Pointer(verb)), uintptr(unsafe.Pointer(file)), 0, 0, 1); r <= 32 {
-		win32.MessageBox(0, "无法打开浏览器："+githubURL, "RB谱面编辑器", 0x00000030)
+	if !platform.OpenURL(githubURL) {
+		platform.MessageBox(0, "无法打开浏览器："+githubURL, "RB谱面编辑器", 0x00000030)
 	}
 }

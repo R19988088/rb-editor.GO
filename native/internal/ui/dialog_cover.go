@@ -6,7 +6,7 @@ import (
 	"os"
 
 	"rbeditor/internal/render"
-	"rbeditor/internal/win32"
+	"rbeditor/internal/platform"
 )
 
 // ── 设置封面弹窗（对应 Dialogs.tsx 的 CoverDialog + styles.css .dropzone）──
@@ -136,7 +136,7 @@ func (a *App) coverMouseDown(m *modalState, x, y float32) {
 	if !inRect(x, y, z.L, z.T, z.W(), z.H()) {
 		return
 	}
-	path, ok := win32.OpenFileDialog(a.hwnd, "选择封面图片", [][2]string{
+	path, ok := platform.OpenFileDialog(a.hwnd, "选择封面图片", [][2]string{
 		{"图片 (*.png;*.jpg;*.jpeg)", "*.png;*.jpg;*.jpeg"},
 		{"所有文件 (*.*)", "*.*"},
 	}, a.project.lastDir)

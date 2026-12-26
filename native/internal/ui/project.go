@@ -16,7 +16,7 @@ import (
 	"rbeditor/internal/chart"
 	"rbeditor/internal/rb"
 	"rbeditor/internal/render"
-	"rbeditor/internal/win32"
+	"rbeditor/internal/platform"
 )
 
 // ── P7 文件外壳：新建 / 导入 .rb / 打开工程 / 保存工程 / 导出 .rb / 设置持久化 ──
@@ -756,7 +756,7 @@ func (a *App) buildExportBytes() ([]byte, error) {
 // ── 原生对话框流程 ──────────────────────────────────────────────────────
 
 func msgBox(owner uintptr, text string, flags uint32) int {
-	return win32.MessageBox(owner, text, appTitle, flags|win32.MB_SETFOREGROUND)
+	return platform.MessageBox(owner, text, appTitle, flags|platform.MBSetForeground)
 }
 
 // confirmDiscard 有未保存修改时询问是否继续（对应 confirmDiscard）。
@@ -765,7 +765,7 @@ func (a *App) confirmDiscard() bool {
 		return true
 	}
 	return msgBox(a.hwnd, "当前工程有未保存的修改，继续会丢失。确定继续？",
-		win32.MB_OKCANCEL|win32.MB_ICONWARNING) == win32.IDOK
+		platform.MBOKCancel|platform.MBIconWarning) == platform.IDOK
 }
 
 // ConfirmClose 窗口关闭前确认（未保存时弹原生确认框，对应旧桌面外壳）。
@@ -775,7 +775,7 @@ func (a *App) ConfirmClose() bool {
 		return true
 	}
 	return msgBox(a.hwnd, "当前工程有未保存的修改，确定要退出吗？",
-		win32.MB_OKCANCEL|win32.MB_ICONWARNING) == win32.IDOK
+		platform.MBOKCancel|platform.MBIconWarning) == platform.IDOK
 }
 
 func (a *App) cmdNew() {
@@ -789,7 +789,7 @@ func (a *App) cmdImport() {
 	if !a.confirmDiscard() {
 		return
 	}
-	p, ok := win32.OpenFileDialog(a.hwnd, "导入 .rb 谱面", [][2]string{
+	p, ok := platform.OpenFileDialog(a.hwnd, "导入 .rb 谱面", [][2]string{
 		{"RB 谱面 (*.rb;*.ply)", "*.rb;*.ply"},
 		{"所有文件 (*.*)", "*.*"},
 	}, a.project.lastDir)
@@ -798,11 +798,11 @@ func (a *App) cmdImport() {
 	}
 	data, err := os.ReadFile(p)
 	if err != nil {
-		msgBox(a.hwnd, "导入失败："+err.Error(), win32.MB_OK|win32.MB_ICONERROR)
+		msgBox(a.hwnd, "导入失败："+err.Error(), platform.MBOK|platform.MBIconError)
 		return
 	}
 	if err := a.importRBBytes(data); err != nil {
-		msgBox(a.hwnd, "导入失败："+err.Error(), win32.MB_OK|win32.MB_ICONERROR)
+		msgBox(a.hwnd, "导入失败："+err.Error(), platform.MBOK|platform.MBIconError)
 		return
 	}
 	a.project.lastDir = filepath.Dir(p)
@@ -812,7 +812,7 @@ func (a *App) cmdOpenProject() {
 	if !a.confirmDiscard() {
 		return
 	}
-	p, ok := win32.OpenFileDialog(a.hwnd, "打开工程", [][2]string{
+	p, ok := platform.OpenFileDialog(a.hwnd, "打开工程", [][2]string{
 		{"RB 工程 (*.rbproj)", "*.rbproj"},
 		{"所有文件 (*.*)", "*.*"},
 	}, a.project.lastDir)
@@ -821,11 +821,11 @@ func (a *App) cmdOpenProject() {
 	}
 	data, err := os.ReadFile(p)
 	if err != nil {
-		msgBox(a.hwnd, "打开工程失败："+err.Error(), win32.MB_OK|win32.MB_ICONERROR)
+		msgBox(a.hwnd, "打开工程失败："+err.Error(), platform.MBOK|platform.MBIconError)
 		return
 	}
 	if err := a.openProjectBytes(data); err != nil {
-		msgBox(a.hwnd, "打开工程失败："+err.Error(), win32.MB_OK|win32.MB_ICONERROR)
+		msgBox(a.hwnd, "打开工程失败："+err.Error(), platform.MBOK|platform.MBIconError)
 		return
 	}
 	a.project.lastDir = filepath.Dir(p)
@@ -851,11 +851,11 @@ func (a *App) cmdSaveProject() {
 	if path := a.project.projPath; path != "" {
 		bytes, err := a.buildProjectBytes()
 		if err != nil {
-			msgBox(a.hwnd, "保存失败："+err.Error(), win32.MB_OK|win32.MB_ICONERROR)
+			msgBox(a.hwnd, "保存失败："+err.Error(), platform.MBOK|platform.MBIconError)
 			return
 		}
 		if err := writeFileAtomic(path, bytes); err != nil {
-			msgBox(a.hwnd, "保存失败："+err.Error(), win32.MB_OK|win32.MB_ICONERROR)
+			msgBox(a.hwnd, "保存失败："+err.Error(), platform.MBOK|platform.MBIconError)
 			return
 		}
 		a.project.lastDir = filepath.Dir(path)
@@ -866,17 +866,17 @@ func (a *App) cmdSaveProject() {
 	}
 	bytes, err := a.buildProjectBytes()
 	if err != nil {
-		msgBox(a.hwnd, "保存失败："+err.Error(), win32.MB_OK|win32.MB_ICONERROR)
+		msgBox(a.hwnd, "保存失败："+err.Error(), platform.MBOK|platform.MBIconError)
 		return
 	}
-	path, ok := win32.SaveFileDialog(a.hwnd, "保存工程", [][2]string{
+	path, ok := platform.SaveFileDialog(a.hwnd, "保存工程", [][2]string{
 		{"RB 工程 (*.rbproj)", "*.rbproj"},
 	}, a.songName()+".rbproj", "rbproj", a.project.lastDir)
 	if !ok {
 		return
 	}
 	if err := writeFileAtomic(path, bytes); err != nil {
-		msgBox(a.hwnd, "保存失败："+err.Error(), win32.MB_OK|win32.MB_ICONERROR)
+		msgBox(a.hwnd, "保存失败："+err.Error(), platform.MBOK|platform.MBIconError)
 		return
 	}
 	a.project.lastDir = filepath.Dir(path)

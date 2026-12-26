@@ -86,3 +86,13 @@ internal/ui            canvas/UI/演奏逻辑，继续跨平台复用
 - `internal/audio` 抽出 `outputDevice` 接口（`start/stop`）：Windows `NewEngine` 继续使用原 WASAPI 共享模式；新增跨平台 `NewEngineSDL()`，通过 SDL3 `OpenAudioDeviceStream` 输出 48kHz 浮点立体声，回调中直接调用共用 Go 混音器，SDL 自动完成设备原生格式/采样率转换。设备缓冲请求 256 帧（48kHz 约 5.3ms），后端不支持时自动回退 512 帧。
 - `cmd/sdl3app` 已切换 `audio.NewEngineSDL()`：实测设备打开 48000Hz 无错误，回调持续产出真实时钟（276000 帧 / 5.74s ≈ 48000Hz），选曲 BGM 与演奏音效走同一 SDL3 音频路径。`go test ./internal/audio`、`./internal/render/...` 与旧 `cmd/rbeditor` 编译均通过。
 - 移动端：Android 由 SDL3 后端走 AAudio/Oboe，iOS 走 CoreAudio；当前 purego 不支持移动端，阶段 4 改用 cgo 静态链接 SDL3 时复用同一 `NewEngineSDL()`/混音器接口（`device_stub.go` 暂为移动端占位）。
+
+### 阶段 3.5：输入/宿主平台抽象与演奏卡顿修复（2026-12-26）
+- 新增 `internal/platform`（Windows 委托 `internal/win32`，其它平台提供占位/系统默认实现），`internal/ui` 的 14 个非测试文件移除对 `win32` 的直接依赖；Windows 构建与 `GOOS=darwin GOARCH=arm64 CGO_ENABLED=0` 交叉编译 `./internal/ui`、`./cmd/sdl3app` 均通过。
+- `cmd/sdl3app`：
+  - 启动页可直接交互（实测命中“开始游戏/编辑谱面”后延迟创建 `ui.App` 并初始化 SDL3 音频引擎；进入选曲自动调整为 768×1360 并居中）。
+  - 接入 SDL3 文本输入（`StartTextInput` / 每帧按 `App.CaretRect()` 更新 `SetTextInputArea`）以及 SDL 宿主钩子（剪贴板读取、原生消息框）。
+- 演奏性能修复：
+  - 发现 `demoPrebakeStep` 在 `demo.active` 期间仍继续按帧烘焙，单个大精灵的 CPU 烘焙超过帧预算，导致演奏开场阶段连续卡顿（实测 105 个 >20ms 慢帧）；改为演奏进行中不启动新烘焙，仅保留选曲/编辑器空闲帧预烘焙与预热。
+  - 复测（400 帧，含选曲→演奏）：关闭 vsync 时 avg 8.44ms / p50 8.32ms / p95 8.89ms / p99 11.21ms / max 33.19ms（仅 3 个 >20ms 慢帧，修复前同条件 18 个、p99 34ms）；开启 vsync 时 avg 16.69ms / p50 16.64ms / p95 17.64ms / p99 20.65ms / max 44.62ms，纹理上传总耗时从约 539ms 降至约 179ms。
+  - `go test ./internal/render/...`、`go test ./internal/audio`、旧 `cmd/rbeditor` 编译均通过。

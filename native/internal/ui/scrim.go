@@ -4,7 +4,7 @@ import (
 	"math"
 
 	"rbeditor/internal/render"
-	"rbeditor/internal/win32"
+	"rbeditor/internal/platform"
 )
 
 // captureScrimBackdrop 抓取当前窗口客户区并做低分辨率盒式模糊，近似网页 .scrim 的
@@ -14,12 +14,12 @@ func (a *App) captureScrimBackdrop() {
 	if a.hwnd == 0 {
 		return
 	}
-	rgba, w, h, ok := win32.CaptureClientRGBA(a.hwnd)
+	rgba, w, h, ok := platform.CaptureClientRGBA(a.hwnd)
 	if !ok || w < 8 || h < 8 {
 		return
 	}
 	// 抽稀到 CSS 像素宽度（等价一次面积平均），再做半径 1 的盒式模糊 ≈ blur(3px)。
-	targetW := int(math.Round(float64(w) * 96 / float64(win32.WindowDPI(a.hwnd))))
+	targetW := int(math.Round(float64(w) * 96 / float64(platform.WindowDPI(a.hwnd))))
 	if targetW < 32 {
 		targetW = 32
 	}

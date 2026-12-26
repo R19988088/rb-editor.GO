@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"rbeditor/internal/render"
-	"rbeditor/internal/win32"
+	"rbeditor/internal/platform"
 )
 
 // ── 自绘单行文本输入控件（P6）────────────────────────────────────────────
@@ -333,8 +333,8 @@ func (a *App) inputKey(in *textInput, vk uint32, mods uint32) (handled bool, cha
 	if in == nil {
 		return false, false
 	}
-	ctrl := mods&win32.MK_CONTROL != 0
-	shift := mods&win32.MK_SHIFT != 0
+	ctrl := mods&platform.ModControl != 0
+	shift := mods&platform.ModShift != 0
 	if ctrl {
 		switch vk {
 		case 'A':
@@ -343,19 +343,19 @@ func (a *App) inputKey(in *textInput, vk uint32, mods uint32) (handled bool, cha
 		case 'C':
 			if in.hasSel() {
 				s, e := in.selRange()
-				win32.SetClipboardText(string(in.text[s:e]))
+				platform.SetClipboardText(string(in.text[s:e]))
 			}
 			return true, false
 		case 'X':
 			if !in.readonly && in.hasSel() {
 				s, e := in.selRange()
-				win32.SetClipboardText(string(in.text[s:e]))
+				platform.SetClipboardText(string(in.text[s:e]))
 				changed = in.deleteSel()
 			}
 			return true, changed
 		case 'V':
 			if !in.readonly {
-				changed = in.insertText(win32.ClipboardText())
+				changed = in.insertText(platform.ClipboardText())
 			}
 			return true, changed
 		}

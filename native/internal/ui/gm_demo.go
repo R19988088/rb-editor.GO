@@ -283,6 +283,10 @@ func (a *App) demoPrebakeStep(budget time.Duration) {
 	if a == nil || a.r == nil {
 		return
 	}
+	// 演奏进行中绝不烘焙新精灵：单个大精灵的 CPU 烘焙会超过帧预算，造成可感知卡顿。
+	if a.demo != nil && a.demo.active {
+		return
+	}
 	sk := a.gmSkinIfReady()
 	if sk == nil {
 		return

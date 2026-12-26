@@ -15,6 +15,7 @@ import (
 
 	"github.com/jupiterrider/purego-sdl3/sdl"
 	"rbeditor/internal/audio"
+	"rbeditor/internal/platform"
 	"rbeditor/internal/render"
 	sdl3r "rbeditor/internal/render/sdl3"
 	"rbeditor/internal/ui"
@@ -85,20 +86,55 @@ func main() {
 	fmt.Printf("renderer=%s logical=%.1fx%.1f pixel=%dx%d window=%dx%d dpi=%.1f\n",
 		sdl.GetRendererName(sr), lw, lh, pw, ph, ww, wh, r.DPI())
 
+	_ = sdl.StartTextInput(win)
+	platform.SetHostHooks(platform.HostHooks{
+		ClipboardText: func() string { return sdl.GetClipboardText() },
+		MessageBox: func(owner uintptr, text, caption string, flags uint32) int {
+			var f sdl.MessageBoxFlags
+			switch {
+			case flags&platform.MBIconError != 0:
+				f |= sdl.MessageBoxError
+			case flags&platform.MBIconWarning != 0:
+				f |= sdl.MessageBoxWarning
+			default:
+				f |= sdl.MessageBoxInformation
+			}
+			sdl.ShowSimpleMessageBox(f, caption, text, win)
+			return platform.IDOK
+		},
+	})
+
+	screenMode := *screen
+	launcherHover := *hover
 	var app *ui.App
 	running := true
 	var eng *audio.Engine
-	if *screen == "select" || *screen == "editor" {
+	defer func() {
+		if eng != nil {
+			eng.Close()
+		}
+	}()
+	enterMode := func(mode string) {
+		if app != nil {
+			return
+		}
+		screenMode = mode
+		launcherHover = -1
 		app = ui.New(r)
 		app.LoadSettings()
 		eng = audio.NewEngineSDL()
 		app.AttachEngine(eng)
-		defer eng.Close()
 		app.SetHostCallbacks(func() error { return nil }, func() { running = false })
-		if *screen == "select" {
+		if mode == "select" {
 			app.EnableStandaloneGameWindow()
+			app.PreloadGameSkins()
+			sdl.SetWindowSize(win, 768, 1360)
+			sdl.SetWindowPosition(win, int32(sdl.WindowPosCentered), int32(sdl.WindowPosCentered))
 			app.OpenSelectHome()
 		}
+	}
+	if screenMode == "select" || screenMode == "editor" {
+		enterMode(screenMode)
 	}
 
 	// SDL 窗口坐标 → 逻辑 CSS 坐标的比例
@@ -150,21 +186,31 @@ func main() {
 					r.SetDPI(96)
 				}
 			case sdl.EventMouseMotion:
+				e := ev.Motion()
+				sx, sy := coordScale()
 				if app != nil {
-					e := ev.Motion()
-					sx, sy := coordScale()
 					app.MouseMove(e.X*sx, e.Y*sy)
+				} else if screenMode == "launcher" {
+					w, h := r.Size()
+					launcherHover = ui.LauncherHit(e.X*sx, e.Y*sy, w, h)
 				}
 			case sdl.EventMouseButtonDown:
+				e := ev.Button()
+				sx, sy := coordScale()
 				if app != nil {
-					e := ev.Button()
-					sx, sy := coordScale()
 					mods := getMods(sdl.GetModState())
 					btn := int(e.Button) - 1
 					if btn < 0 {
 						btn = 0
 					}
 					app.MouseDown(e.X*sx, e.Y*sy, btn, mods)
+				} else if screenMode == "launcher" && e.Button == uint8(sdl.ButtonLeft) {
+					w, h := r.Size()
+					if hit := ui.LauncherHit(e.X*sx, e.Y*sy, w, h); hit == 0 {
+						enterMode("select")
+					} else if hit == 1 {
+						enterMode("editor")
+					}
 				}
 			case sdl.EventMouseButtonUp:
 				if app != nil {
@@ -222,13 +268,26 @@ func main() {
 			// 保持与 Win32 定时器一致的 60fps 重绘
 		}
 		r.Begin(render.Hex(0x070a0f))
-		switch *screen {
+		switch screenMode {
 		case "testcard":
 			drawTestCard(r)
 		case "select", "editor":
-			app.Render()
+			if app != nil {
+				app.Render()
+			}
 		default:
-			ui.DrawLauncher(r, *hover)
+			ui.DrawLauncher(r, launcherHover)
+		}
+		// 输入法候选窗跟随文本光标（SDL3 IME 需要窗口坐标区域）。
+		if app != nil {
+			if cx, cy, cw, ch, ok := app.CaretRect(); ok {
+				rx, ry := coordScale()
+				rect := sdl.Rect{
+					X: int32(cx / rx), Y: int32(cy / ry),
+					W: int32(max(1, cw/rx)), H: int32(max(1, ch/ry)),
+				}
+				sdl.SetTextInputArea(win, &rect, 0)
+			}
 		}
 		if *shot != "" && loops == *shotAt {
 			if err := r.CapturePNG(*shot); err != nil {
