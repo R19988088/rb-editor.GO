@@ -1,4 +1,4 @@
-//go:build android || ios || js || wasip1
+//go:build ios || js || wasip1
 
 package audio
 

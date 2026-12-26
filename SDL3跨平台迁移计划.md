@@ -97,3 +97,15 @@ internal/ui            canvas/UI/演奏逻辑，继续跨平台复用
   - 复测（400 帧，含选曲→演奏）：关闭 vsync 时 avg 8.44ms / p50 8.32ms / p95 8.89ms / p99 11.21ms / max 33.19ms（仅 3 个 >20ms 慢帧，修复前同条件 18 个、p99 34ms）；开启 vsync 时 avg 16.69ms / p50 16.64ms / p95 17.64ms / p99 20.65ms / max 44.62ms，纹理上传总耗时从约 539ms 降至约 179ms。
   - `go test ./internal/render/...`、`go test ./internal/audio`、旧 `cmd/rbeditor` 编译均通过。
 - 触摸输入：SDL3 入口接入 `EventFingerDown/Motion/Up/Canceled`，将单指触摸映射为 UI 主指针并关闭触摸合成鼠标，启动页与选曲/编辑器可直接触控操作（多指演奏输入待阶段 4 与真实安卓/iOS 打包时接入）。
+
+### 阶段 4：Android 构建链（2026-12-26 起步）
+- 依赖修补：`native/thirdparty/purego-sdl3` 为 purego-sdl3 本地 fork（go.mod `replace`），在 `sdl/init.go` 增加 `android -> libSDL3.so` 动态加载分支；桌面构建与 macOS 交叉编译保持通过。
+- Go 入口改造：
+  - `cmd/sdl3app/main.go` 抽为 `run(argv) int`；Android 下 `main()` 阻塞保持 Go 运行时，由 `cmd/sdl3app/android_main.go` 导出 `SDL_main` 在 SDLActivity 的 SDLThread 上执行（`runtime.LockOSThread`），默认 `-screen select -frames 0` 直接进选曲。
+  - 以 `GOOS=android GOARCH=arm64 CGO_ENABLED=1 go build -buildmode=c-shared` 产出 `libmain.so`（NEEDED 仅 libc/libdl/liblog；已验证导出符号 `SDL_main`）。
+  - Android 音频启用 SDL3 路径（`device_sdl3.go` 与默认提供器放开 android，`device_stub.go` 仅保留 ios/js/wasip1）。
+  - Android 启动设置 `HOME=SDL_GetPrefPath` 落应用私有目录；曲库目录按 `/sdcard/rb` → `/storage/emulated/0/rb` → `Android/data/com.rbeditor.sdl/files/rb` 顺序探测可读目录，最后自动创建应用外部回退目录。
+- Android 工程与打包：
+  - `native/android/` 包含 SDL3 官方 Android Java 壳（`org.libsdl.app.SDLActivity` 等）、图标/主题资源与定制清单（包名 `com.rbeditor.sdl`、竖屏、MANAGE_EXTERNAL_STORAGE / READ_EXTERNAL_STORAGE(max 32)）。
+  - `native/scripts/build_android_apk.ps1`：无需 Gradle/AndroidX，自动用 NDK CMake 构建 SDL3（16KB 页对齐链接参数）、Go c-shared、aapt2/javac/d8/zipalign/apksigner 打包签名；输出 `native/build/android/RBEditor-android-<abi>.apk`（当前已产出 arm64-v8a 与 x86_64）。`native/third_party/`、`native/build/` 与 debug.keystore 均不入库。
+  - 本机未连接 Android 设备，模拟器因未安装 hypervisor 驱动无法启动，APK 尚未做真机运行验证；下一步需要真机安装确认 Go c-shared 加载、SDL3 初始化、音画输出与存储权限。

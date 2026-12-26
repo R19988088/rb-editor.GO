@@ -6,11 +6,13 @@ package main
 import (
 	"flag"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"runtime"
 	"runtime/pprof"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/jupiterrider/purego-sdl3/sdl"
@@ -27,27 +29,76 @@ const (
 )
 
 func main() {
+	// Android 由 SDLActivity 的 SDLThread 通过导出函数 SDL_main 启动；Go 运行时主 goroutine 阻塞即可。
+	if runtime.GOOS == "android" {
+		runtime.LockOSThread()
+		select {}
+	}
+	os.Exit(run(os.Args[1:]))
+}
+
+func run(argv []string) int {
 	runtime.LockOSThread()
-	frames := flag.Int("frames", 30, "运行帧数后退出（0=直到关闭窗口）")
-	width := flag.Int("w", 560, "窗口宽（像素）")
-	height := flag.Int("h", 640, "窗口高")
-	hover := flag.Int("hover", -1, "启动弹窗悬停按钮下标（-1 无）")
-	shot := flag.String("shot", "", "截图输出 PNG 路径")
-	shotAt := flag.Int("shotframe", 0, "第几帧抓取截图（0 起）")
-	testCard := flag.Bool("testcard", false, "绘制渲染器自检卡")
-	force96 := flag.Bool("force96", false, "强制 96 DPI（用于 1:1 像素视觉回归）")
-	noVSync := flag.Bool("novsync", false, "关闭垂直同步（用于测量 CPU 渲染成本）")
-	cpuProfile := flag.String("cpuprofile", "", "写入 CPU profile 路径（性能分析）")
-	screen := flag.String("screen", "launcher", "launcher | select | editor | testcard")
-	playDemo := flag.Bool("playdemo", false, "选曲界面自动按两次 Enter 进入演奏（用于 SDL3 演奏渲染烟测）")
-	flag.Parse()
+	fs := flag.NewFlagSet("sdl3app", flag.ContinueOnError)
+	frames := fs.Int("frames", 30, "运行帧数后退出（0=直到关闭窗口）")
+	width := fs.Int("w", 560, "窗口宽（像素）")
+	height := fs.Int("h", 640, "窗口高")
+	hover := fs.Int("hover", -1, "启动弹窗悬停按钮下标（-1 无）")
+	shot := fs.String("shot", "", "截图输出 PNG 路径")
+	shotAt := fs.Int("shotframe", 0, "第几帧抓取截图（0 起）")
+	testCard := fs.Bool("testcard", false, "绘制渲染器自检卡")
+	force96 := fs.Bool("force96", false, "强制 96 DPI（用于 1:1 像素视觉回归）")
+	noVSync := fs.Bool("novsync", false, "关闭垂直同步（用于测量 CPU 渲染成本）")
+	cpuProfile := fs.String("cpuprofile", "", "写入 CPU profile 路径（性能分析）")
+	screen := fs.String("screen", "launcher", "launcher | select | editor | testcard")
+	playDemo := fs.Bool("playdemo", false, "选曲界面自动按两次 Enter 进入演奏（用于 SDL3 演奏渲染烟测）")
+	if err := fs.Parse(argv); err != nil {
+		return 2
+	}
 
 	_ = sdl.SetHint(sdl.HintRenderVSync, "1")
 	if !sdl.Init(sdl.InitVideo | sdl.InitEvents) {
 		fmt.Fprintln(os.Stderr, "SDL_Init 失败:", sdl.GetError())
-		os.Exit(1)
+		return 1
 	}
 	defer sdl.Quit()
+
+	if runtime.GOOS == "android" {
+		// 设置持久化目录落到应用私有目录；默认曲库优先 /sdcard/rb（与旧改包曲库一致），
+		// 其次应用外部目录 Android/data/<pkg>/files/rb。
+		if pref := sdl.GetPrefPath("R19988088", "RBEditor"); pref != "" {
+			_ = os.MkdirAll(pref, 0o755)
+			_ = os.Setenv("HOME", strings.TrimRight(pref, "/\\"))
+		}
+		if os.Getenv("RB_SELECT_DIR") == "" {
+			candidates := []string{"/sdcard/rb", "/storage/emulated/0/rb", "/storage/emulated/0/Android/data/com.rbeditor.sdl/files/rb"}
+			fallback := candidates[len(candidates)-1]
+			chosen := ""
+			for _, d := range candidates {
+				if st, err := os.Stat(d); err != nil || !st.IsDir() {
+					continue
+				}
+				f, err := os.Open(d)
+				if err != nil {
+					continue
+				}
+				_, rerr := f.Readdirnames(1)
+				_ = f.Close()
+				if rerr == nil || rerr == io.EOF {
+					chosen = d
+					break
+				}
+			}
+			if chosen == "" {
+				if err := os.MkdirAll(fallback, 0o755); err == nil {
+					chosen = fallback
+				}
+			}
+			if chosen != "" {
+				_ = os.Setenv("RB_SELECT_DIR", chosen)
+			}
+		}
+	}
 
 	if *testCard {
 		*screen = "testcard"
@@ -63,7 +114,7 @@ func main() {
 	if !sdl.CreateWindowAndRenderer(title, int32(*width), int32(*height),
 		sdl.WindowResizable|sdl.WindowHighPixelDensity, &win, &sr) {
 		fmt.Fprintln(os.Stderr, "创建窗口/渲染器失败:", sdl.GetError())
-		os.Exit(1)
+		return 1
 	}
 	defer sdl.DestroyRenderer(sr)
 	defer sdl.DestroyWindow(win)
@@ -128,8 +179,10 @@ func main() {
 		if mode == "select" {
 			app.EnableStandaloneGameWindow()
 			app.PreloadGameSkins()
-			sdl.SetWindowSize(win, 768, 1360)
-			sdl.SetWindowPosition(win, int32(sdl.WindowPosCentered), int32(sdl.WindowPosCentered))
+			if runtime.GOOS != "android" {
+				sdl.SetWindowSize(win, 768, 1360)
+				sdl.SetWindowPosition(win, int32(sdl.WindowPosCentered), int32(sdl.WindowPosCentered))
+			}
 			app.OpenSelectHome()
 		}
 	}
@@ -384,6 +437,7 @@ func main() {
 		fmt.Printf("frames=%d avg=%.3fms p50=%.3fms p95=%.3fms p99=%.3fms max=%.3fms\n",
 			len(frameMs), sum/float64(len(frameMs)), pick(0.5), pick(0.95), pick(0.99), pick(1))
 	}
+	return 0
 }
 
 // vkFromScancode 把 SDL 物理键位映射为 Win32 VK 码（ui.App 输入层沿用 VK 码）。
