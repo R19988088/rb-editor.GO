@@ -12,9 +12,9 @@ import (
 	"strings"
 	"time"
 
+	"rbeditor/internal/platform"
 	"rbeditor/internal/rb"
 	"rbeditor/internal/render"
-	"rbeditor/internal/platform"
 )
 
 // v3.72：顶部三张信息卡（歌曲目录 / 玩家 / 对手）整体移除，原位置交给原版 menu_up_base 顶栏
@@ -68,8 +68,8 @@ func (r selectRect) contains(x, y float32) bool {
 var (
 	// v3.72：顶部三张信息卡与好友切换条/页签全部移除，控制移到原版底栏（menu_under_base）。
 	// 底栏按钮热区（逻辑坐标；绘制在木纹底栏 y=1272..1318 内）：
-	selectFolderBtnRect = selectRect{24, 1268, 214, 50} // 选择歌曲目录（原版目录条左段）
-	selectRefreshRect   = selectRect{368, 1270, 46, 46} // 刷新曲库（原版目录条右端绿色圆钮）
+	selectFolderBtnRect = selectRect{24, 1268, 214, 50}  // 选择歌曲目录（原版目录条左段）
+	selectRefreshRect   = selectRect{368, 1270, 46, 46}  // 刷新曲库（原版目录条右端绿色圆钮）
 	selectTab0Rect      = selectRect{242, 1268, 120, 50} // 子目录递归开关（包含子目录 / 仅当前目录）
 	selectTab1Rect      = selectTab0Rect
 
@@ -269,14 +269,14 @@ type selectScanMsg struct {
 
 // selectLoadResult 是后台解析谱面的结果（v3.77：选曲开始游戏时与 READY 语音并行读取，避免卡顿）。
 type selectLoadResult struct {
-	kind   string // "ply" / "rb"
-	ply    *rb.RbChart
-	pkg    *rb.RbPackage
-	diff   int
-	title  string
-	path   string
-	lastD  string
-	err    error
+	kind  string // "ply" / "rb"
+	ply   *rb.RbChart
+	pkg   *rb.RbPackage
+	diff  int
+	title string
+	path  string
+	lastD string
+	err   error
 }
 
 type selectState struct {
@@ -574,6 +574,29 @@ func (a *App) selectChooseFolder() {
 	a.selectRecursiveSaved = s.recursive
 	a.startSelectScan()
 	a.saveSettingsIfEnabled()
+}
+
+// SelectFolderPath 由宿主直接指定选曲根目录（Android 通过系统目录探测/权限恢复后调用），
+// 复用正常选目录后的扫描与设置保存流程。
+func (a *App) SelectFolderPath(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	st, err := os.Stat(dir)
+	if err != nil || !st.IsDir() {
+		return false
+	}
+	s := a.ensureSelectState()
+	if s.root == dir && (len(s.songs) > 0 || s.scanning) {
+		return true
+	}
+	s.root = dir
+	s.status = ""
+	a.selectRootSaved = dir
+	s.recursive = a.selectRecursiveSaved
+	a.startSelectScan()
+	a.saveSettingsIfEnabled()
+	return true
 }
 
 func (a *App) startSelectScan() {

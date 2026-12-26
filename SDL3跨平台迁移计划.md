@@ -108,4 +108,11 @@ internal/ui            canvas/UI/演奏逻辑，继续跨平台复用
 - Android 工程与打包：
   - `native/android/` 包含 SDL3 官方 Android Java 壳（`org.libsdl.app.SDLActivity` 等）、图标/主题资源与定制清单（包名 `com.rbeditor.sdl`、竖屏、MANAGE_EXTERNAL_STORAGE / READ_EXTERNAL_STORAGE(max 32)）。
   - `native/scripts/build_android_apk.ps1`：无需 Gradle/AndroidX，自动用 NDK CMake 构建 SDL3（16KB 页对齐链接参数）、Go c-shared、aapt2/javac/d8/zipalign/apksigner 打包签名；输出 `native/build/android/RBEditor-android-<abi>.apk`（当前已产出 arm64-v8a 与 x86_64）。`native/third_party/`、`native/build/` 与 debug.keystore 均不入库。
-  - 本机未连接 Android 设备，模拟器因未安装 hypervisor 驱动无法启动，APK 尚未做真机运行验证；下一步需要真机安装确认 Go c-shared 加载、SDL3 初始化、音画输出与存储权限。
+- 真机验证（Xiaomi 24031PN0DC / Android 17 / arm64-v8a，无线 adb `192.168.2.170:45535`）：
+  - `RBEditor-android-arm64-v8a.apk` 安装启动成功，选曲界面正常渲染，单指触摸可选曲并进入演奏；演奏画面、连按音符、长按、分数与 AAudio 48kHz 立体声音频（piid 5175，48000Hz stereo）均正常。
+  - 授予所有文件访问权限后自动扫描 `/sdcard/rb` 共 79 首曲目，封面/标题/难度卡片正常；模拟器因本机缺 hypervisor 驱动无法启动，x86_64 APK 仅完成构建与签名校验。
+- 首次启动与曲库回退（真机实测）：
+  - 新增 `native/android/java/com/rbeditor/sdl/MainActivity.java`（继承 `SDLActivity`，清单改为 `com.rbeditor.sdl.MainActivity`）：`onCreate` 先 `mkdirs()` 创建应用外部回退目录 `Android/data/com.rbeditor.sdl/files/rb`；首帧渲染后（`onResume` 延迟 1.2s）若尚未获得所有文件访问权限，用 `SharedPreferences asked_storage` 只弹一次 `ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION`（避免在 `onCreate` 抢先跳转导致返回时表面未就绪黑屏）；使用 `WindowInsetsController` 隐藏状态栏/导航栏并启用滑动临时呼出。
+  - `internal/ui/select.go` 暴露 `App.SelectFolderPath(dir)`：复用正常选目录的 `root` 设置、`startSelectScan()` 与设置保存流程。
+  - `cmd/sdl3app/main.go`：`androidPickSongDir()` 按 `/sdcard/rb`、`/storage/emulated/0/rb`、应用外部回退目录顺序探测可读目录，全部不可读时创建回退目录；`PickFolderDialog` 的 Android 钩子返回该目录；主循环每 700ms 轮询一次（并保留 `EventWindowFocusGained` 路径），发现 `/sdcard/rb` 变为可读（用户授权返回前台）就自动调用 `SelectFolderPath("/sdcard/rb")` 重新扫描 79 首曲库。
+  - 真机验证：无权限首次启动自动弹出系统“所有文件访问权限”页；授权返回后自动切换 `/sdcard/rb` 并扫出 79 首；拒绝权限时回退目录可用（0 首空库可进入选曲界面，授权后无需重启即可自动切换）；系统状态栏/导航栏已隐藏（20:9 屏上下为系统圆角留白）。

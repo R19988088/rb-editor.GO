@@ -30,7 +30,7 @@
         android:theme="@style/AppTheme"
         android:enableOnBackInvokedCallback="false"
         android:hardwareAccelerated="true" >
-        <activity android:name="org.libsdl.app.SDLActivity"
+        <activity android:name="com.rbeditor.sdl.MainActivity"
             android:label="@string/app_name"
             android:screenOrientation="sensorPortrait"
             android:alwaysRetainTaskState="true"

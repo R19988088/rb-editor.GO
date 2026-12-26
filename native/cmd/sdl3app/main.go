@@ -28,6 +28,35 @@ const (
 	mkControl = 0x0008
 )
 
+const androidFallbackSongDir = "/storage/emulated/0/Android/data/com.rbeditor.sdl/files/rb"
+
+func androidDirReadable(d string) bool {
+	st, err := os.Stat(d)
+	if err != nil || !st.IsDir() {
+		return false
+	}
+	f, err := os.Open(d)
+	if err != nil {
+		return false
+	}
+	_, rerr := f.Readdirnames(1)
+	_ = f.Close()
+	return rerr == nil || rerr == io.EOF
+}
+
+// androidPickSongDir 依次探测可读曲库目录，全部不可读时创建应用外部回退目录。
+func androidPickSongDir() string {
+	candidates := []string{"/sdcard/rb", "/storage/emulated/0/rb", androidFallbackSongDir}
+	for _, d := range candidates {
+		if androidDirReadable(d) {
+			return d
+		}
+	}
+	if err := os.MkdirAll(androidFallbackSongDir, 0o755); err == nil && androidDirReadable(androidFallbackSongDir) {
+		return androidFallbackSongDir
+	}
+	return ""
+}
 func main() {
 	// Android 由 SDLActivity 的 SDLThread 通过导出函数 SDL_main 启动；Go 运行时主 goroutine 阻塞即可。
 	if runtime.GOOS == "android" {
@@ -71,30 +100,7 @@ func run(argv []string) int {
 			_ = os.Setenv("HOME", strings.TrimRight(pref, "/\\"))
 		}
 		if os.Getenv("RB_SELECT_DIR") == "" {
-			candidates := []string{"/sdcard/rb", "/storage/emulated/0/rb", "/storage/emulated/0/Android/data/com.rbeditor.sdl/files/rb"}
-			fallback := candidates[len(candidates)-1]
-			chosen := ""
-			for _, d := range candidates {
-				if st, err := os.Stat(d); err != nil || !st.IsDir() {
-					continue
-				}
-				f, err := os.Open(d)
-				if err != nil {
-					continue
-				}
-				_, rerr := f.Readdirnames(1)
-				_ = f.Close()
-				if rerr == nil || rerr == io.EOF {
-					chosen = d
-					break
-				}
-			}
-			if chosen == "" {
-				if err := os.MkdirAll(fallback, 0o755); err == nil {
-					chosen = fallback
-				}
-			}
-			if chosen != "" {
+			if chosen := androidPickSongDir(); chosen != "" {
 				_ = os.Setenv("RB_SELECT_DIR", chosen)
 			}
 		}
@@ -138,7 +144,7 @@ func run(argv []string) int {
 		sdl.GetRendererName(sr), lw, lh, pw, ph, ww, wh, r.DPI())
 
 	_ = sdl.StartTextInput(win)
-	platform.SetHostHooks(platform.HostHooks{
+	hooks := platform.HostHooks{
 		ClipboardText: func() string { return sdl.GetClipboardText() },
 		MessageBox: func(owner uintptr, text, caption string, flags uint32) int {
 			var f sdl.MessageBoxFlags
@@ -153,7 +159,16 @@ func run(argv []string) int {
 			sdl.ShowSimpleMessageBox(f, caption, text, win)
 			return platform.IDOK
 		},
-	})
+	}
+	if runtime.GOOS == "android" {
+		hooks.PickFolderDialog = func(owner uintptr, title, initialDir string) (string, bool) {
+			if d := androidPickSongDir(); d != "" {
+				return d, true
+			}
+			return "", false
+		}
+	}
+	platform.SetHostHooks(hooks)
 
 	screenMode := *screen
 	launcherHover := *hover
@@ -194,6 +209,7 @@ func run(argv []string) int {
 	_ = sdl.SetHint(sdl.HintTouchMouseEvents, "0")
 	var touchID sdl.FingerID
 	touchActive := false
+	androidRootChecked := false
 	touchCSS := func(e sdl.TouchFingerEvent) (float32, float32) {
 		w, h := r.Size()
 		return e.X * w, e.Y * h
@@ -232,7 +248,20 @@ func run(argv []string) int {
 			_ = pprof.StartCPUProfile(f)
 		}
 	}
+	var lastAndroidRootPoll time.Time
 	for running {
+		// Android 从系统“所有文件访问权限”页返回后不一定有焦点事件；定期检查一次，权限可用就自动切到 /sdcard/rb。
+		if runtime.GOOS == "android" && app != nil && !androidRootChecked && time.Since(lastAndroidRootPoll) > 700*time.Millisecond {
+			lastAndroidRootPoll = time.Now()
+			if androidDirReadable("/sdcard/rb") {
+				androidRootChecked = true
+				if os.Getenv("RB_SELECT_DIR") != "/sdcard/rb" {
+					if app.SelectFolderPath("/sdcard/rb") {
+						_ = os.Setenv("RB_SELECT_DIR", "/sdcard/rb")
+					}
+				}
+			}
+		}
 		var ev sdl.Event
 		for sdl.PollEvent(&ev) {
 			switch ev.Type() {
@@ -307,6 +336,16 @@ func run(argv []string) int {
 					ti := ev.Text()
 					for _, ch := range ti.Text() {
 						app.Char(ch)
+					}
+				}
+			case sdl.EventWindowFocusGained:
+				// Android 首次启动申请所有文件访问权限后回到前台：自动切到 /sdcard/rb 曲库。
+				if runtime.GOOS == "android" && app != nil && !androidRootChecked && androidDirReadable("/sdcard/rb") {
+					androidRootChecked = true
+					if os.Getenv("RB_SELECT_DIR") != "/sdcard/rb" {
+						if app.SelectFolderPath("/sdcard/rb") {
+							_ = os.Setenv("RB_SELECT_DIR", "/sdcard/rb")
+						}
 					}
 				}
 			case sdl.EventDropFile:
