@@ -299,26 +299,7 @@ func chartDataOfSnapshot(s chartSnapshot) *chart.ChartData {
 
 // chartFromRbChart 把解析出的 RBFF 谱面转成编辑器模型（对应 App.tsx loadPackage）。
 func chartFromRbChart(c *rb.RbChart, seed int) *chart.ChartData {
-	notes := rb.ChartToNotes(c, seed)
-	bpms := make([]chart.BpmEvent, 0, len(c.Bpms))
-	for _, b := range c.Bpms {
-		bpms = append(bpms, chart.BpmEvent{Time: float64(b.Time), Bpm: b.Bpm})
-	}
-	out := &chart.ChartData{
-		Notes:     notes,
-		Chains:    rb.ChartChains(c),
-		BpmEvents: chart.BpmEventsFromChart(c.Bpm, bpms),
-		Links:     rb.ChartLinks(c),
-		Version:   float64(c.Version),
-		FlyTime:   chart.CommonFly(notes, 2400),
-	}
-	// 6 代（v20）谱面的时间直接对应音频时间：原版包没有 5 代客户端固定 1500ms 前导，
-	// 默认 offset 必须为 0，否则悠久谱面音频会比谱面早约 1.5 秒。
-	if c.Version == 20 {
-		zero := 0.0
-		out.OffsetMS = &zero
-	}
-	return out
+	return rb.ChartDataFromRb(c, seed)
 }
 
 // clearEditTransients 清理编辑中的瞬时状态（选择/拖拽/粘贴预览/菜单等）。

@@ -178,7 +178,9 @@ func titleFromFile(path string) string {
 func scanSelectDir(root string, recursive bool, abort func() bool, emit func(selectScanMsg), done func(selectScanMsg)) {
 	const (
 		maxDepth = 6
-		maxFiles = 1500
+		// 曲库根目录下目前已有 2700+ 个谱包；缓存生效后首次扫描之外几乎不再解析，
+		// 不再用 1500 的上限静默截断后续目录（如 悠久Special / 悠久还原）。
+		maxFiles = 20000
 	)
 	isAborted := func() bool { return abort != nil && abort() }
 
@@ -272,6 +274,64 @@ func scanSelectDir(root string, recursive bool, abort func() bool, emit func(sel
 
 	total := len(files) + len(groupKeys)
 	done(selectScanMsg{kind: selectMsgBegin, total: total})
+
+	// v3.82：磁盘扫描缓存。未变化的文件直接复用上次解析结果，只解析新增/变化的文件。
+	cachePath := selectScanCachePath()
+	cache := loadSelectScanCache(cachePath)
+	updates := map[string]selectScanCacheEntry{}
+
+	cachedLookup := func(path, kind string) (selectScanCacheEntry, []byte, bool) {
+		fi, err := os.Stat(path)
+		if err != nil {
+			return selectScanCacheEntry{}, nil, false
+		}
+		e, ok := cache[path]
+		if !ok || e.Kind != kind || e.Size != fi.Size() || e.ModTime != fi.ModTime().UnixNano() {
+			return selectScanCacheEntry{}, nil, false
+		}
+		cover, ok := readSelectScanCover(cachePath, e.Cover)
+		if !ok {
+			return selectScanCacheEntry{}, nil, false
+		}
+		return e, cover, true
+	}
+	storeEntry := func(path, kind string, s *selectSong) selectScanCacheEntry {
+		e := selectScanCacheEntry{Kind: kind}
+		if fi, err := os.Stat(path); err == nil {
+			e.Size = fi.Size()
+			e.ModTime = fi.ModTime().UnixNano()
+		}
+		if s == nil {
+			e.Failed = true
+		} else {
+			e.Title, e.Artist, e.Bpm = s.Title, s.Artist, s.Bpm
+			e.Levels, e.Has, e.Known, e.Genre = s.Levels, s.Has, s.Known, s.Genre
+			if len(s.Cover) > 0 && isPNG(s.Cover) {
+				name := selectScanCoverName(path, e.Size, e.ModTime)
+				writeSelectScanCover(cachePath, name, s.Cover)
+				e.Cover = name
+			}
+		}
+		updates[path] = e
+		return e
+	}
+	songFromEntry := func(path, kind string, e selectScanCacheEntry, cover []byte) *selectSong {
+		s := &selectSong{
+			Path: path, Kind: kind, Title: e.Title, Artist: e.Artist, Bpm: e.Bpm,
+			Levels: e.Levels, Has: e.Has, Known: e.Known, Genre: e.Genre,
+		}
+		if len(cover) > 0 && isPNG(cover) {
+			s.Cover = cover
+		}
+		switch kind {
+		case "ply":
+			s.curDiff = 2
+			s.PlyPaths[2] = path
+		default:
+			s.curDiff = pickInitialDiff(s.Has)
+		}
+		return s
+	}
 
 	scanned, failed := 0, 0
 	parseOne := func(path string) *selectSong {
@@ -384,7 +444,26 @@ func scanSelectDir(root string, recursive bool, abort func() bool, emit func(sel
 			break
 		}
 		scanned++
-		if s := parseOne(path); s != nil {
+		kind := "rb"
+		if ext := strings.ToLower(filepath.Ext(path)); ext == ".rbproj" {
+			kind = "rbproj"
+		} else if ext == ".ply" {
+			kind = "ply"
+		}
+		if e, cover, ok := cachedLookup(path, kind); ok {
+			if !e.Failed {
+				emit(selectScanMsg{kind: selectMsgSong, song: songFromEntry(path, kind, e, cover), scanned: scanned})
+			} else {
+				failed++
+			}
+			continue
+		}
+		if selectScanParseHook != nil {
+			selectScanParseHook(path)
+		}
+		s := parseOne(path)
+		storeEntry(path, kind, s)
+		if s != nil {
 			emit(selectScanMsg{kind: selectMsgSong, song: s, scanned: scanned})
 		} else {
 			failed++
@@ -404,16 +483,35 @@ func scanSelectDir(root string, recursive bool, abort func() bool, emit func(sel
 			if g.paths[i] == "" {
 				continue
 			}
-			data, err := os.ReadFile(g.paths[i])
+			path := g.paths[i]
+			if e, _, ok := cachedLookup(path, "plypart"); ok {
+				if e.Failed {
+					continue
+				}
+				s.Has[i] = true
+				s.PlyPaths[i] = path
+				if fbBpm <= 0 && e.Bpm > 0 {
+					fbBpm = float64(e.Bpm)
+				}
+				continue
+			}
+			if selectScanParseHook != nil {
+				selectScanParseHook(path)
+			}
+			data, err := os.ReadFile(path)
 			if err != nil {
+				storeEntry(path, "plypart", nil)
 				continue
 			}
 			c, err := rb.ParseRbff(data)
 			if err != nil {
+				storeEntry(path, "plypart", nil)
 				continue
 			}
+			// 分难度 .ply 只需 BPM；缓存时复用 selectSong 承载 Bpm 字段。
+			storeEntry(path, "plypart", &selectSong{Bpm: int(c.Bpm + 0.5)})
 			s.Has[i] = true
-			s.PlyPaths[i] = g.paths[i]
+			s.PlyPaths[i] = path
 			if fbBpm <= 0 {
 				fbBpm = c.Bpm
 			}
@@ -439,5 +537,6 @@ func scanSelectDir(root string, recursive bool, abort func() bool, emit func(sel
 		emit(selectScanMsg{kind: selectMsgSong, song: s, scanned: scanned})
 	}
 
+	saveSelectScanCacheMerged(cachePath, updates)
 	done(selectScanMsg{kind: selectMsgDone, total: total, scanned: scanned, failed: failed})
 }

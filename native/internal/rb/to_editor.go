@@ -223,3 +223,27 @@ func ChartLinks(c *RbChart) []chart.Link {
 	}
 	return out
 }
+
+// ChartDataFromRb 把解析出的 RBFF 谱面转成编辑器模型（导入 .rb/.ply 与格式转换共用）。
+func ChartDataFromRb(c *RbChart, seed int) *chart.ChartData {
+	notes := ChartToNotes(c, seed)
+	bpms := make([]chart.BpmEvent, 0, len(c.Bpms))
+	for _, b := range c.Bpms {
+		bpms = append(bpms, chart.BpmEvent{Time: float64(b.Time), Bpm: b.Bpm})
+	}
+	out := &chart.ChartData{
+		Notes:     notes,
+		Chains:    ChartChains(c),
+		BpmEvents: chart.BpmEventsFromChart(c.Bpm, bpms),
+		Links:     ChartLinks(c),
+		Version:   float64(c.Version),
+		FlyTime:   chart.CommonFly(notes, 2400),
+	}
+	// 6 代（v20）谱面的时间直接对应音频时间：原版包没有 5 代客户端固定 1500ms 前导，
+	// 默认 offset 必须为 0，否则悠久谱面音频会比谱面早约 1.5 秒。
+	if c.Version == 20 {
+		zero := 0.0
+		out.OffsetMS = &zero
+	}
+	return out
+}
