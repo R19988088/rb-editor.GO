@@ -44,6 +44,8 @@ internal/ui            canvas/UI/演奏逻辑，继续跨平台复用
 - 实测（Windows，SDL3 3.4.0，D3D11 renderer）：
   - `sdl3app.exe -screen select -force96 -frames 100 -w 768 -h 1360`：真实悠久选曲界面完整渲染（封面、曲名/艺术家、难度徽章、等级条、底栏、顶部框体文字全部正确）。97 帧 avg 19.36ms / p50 16.48ms / p95 17.70ms / p99 28.41ms / max 301ms（首帧大量图片解码上传；后续需图集化/预上传消除启动与切屏尖峰）。
   - 启动弹窗与自检卡截图验证通过（圆角、渐变、椭圆、径向光晕、路径、中英日混排文字、换行均正常）。
+  - 演奏模式烟测通过：`sdl3app.exe -screen select -playdemo -force96 -frames 320` 自动按两次 Enter 经 GMVS 进入「Diamond Dust」BASIC 演奏，音符/目标/判定特效/连击/分数/玩家框体全部渲染。317 帧 avg 18.41ms / p50 16.54ms / p95 17.96ms / p99 58.68ms（偶发一次）/ max 247ms（首帧资源上传）。
+  - 修复：SDL_RenderGeometry 带纹理时使用纹理自身混合模式；`SetAdditive` 现在会切换纹理 BlendModeAdd，官方黑底 RGB 特效帧（GMVS 按钮光效、演奏光晕/shader）不再出现黑色方块。
 - 待完成（阶段 2 剩余）：
   - 用 SDL3 后端跑演奏模式（音符/判定/特效/音频同步）并做逐屏视觉对比与 900 帧性能验收；当前仍是 60fps vsync 绑定，p99 偶发 28ms 来自逐纹理切换与首帧上传，后续做运行时纹理图集 + 预上传/缓存路径三角化。
   - 输入层抽象：把 `ui` 的 Win32 VK/修饰键/IME/文件拖放依赖抽到平台接口；当前 `sdl3app` 已映射鼠标/键盘/文本/拖放，但编辑器文件对话框、剪贴板、IME 组合输入仍走旧 Win32 实现。

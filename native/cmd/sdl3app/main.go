@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jupiterrider/purego-sdl3/sdl"
+	"rbeditor/internal/audio"
 	"rbeditor/internal/render"
 	sdl3r "rbeditor/internal/render/sdl3"
 	"rbeditor/internal/ui"
@@ -34,6 +35,7 @@ func main() {
 	testCard := flag.Bool("testcard", false, "绘制渲染器自检卡")
 	force96 := flag.Bool("force96", false, "强制 96 DPI（用于 1:1 像素视觉回归）")
 	screen := flag.String("screen", "launcher", "launcher | select | editor | testcard")
+	playDemo := flag.Bool("playdemo", false, "选曲界面自动按两次 Enter 进入演奏（用于 SDL3 演奏渲染烟测）")
 	flag.Parse()
 
 	_ = sdl.SetHint(sdl.HintRenderVSync, "1")
@@ -78,9 +80,13 @@ func main() {
 
 	var app *ui.App
 	running := true
+	var eng *audio.Engine
 	if *screen == "select" || *screen == "editor" {
 		app = ui.New(r)
 		app.LoadSettings()
+		eng = audio.NewEngine()
+		app.AttachEngine(eng)
+		defer eng.Close()
 		app.SetHostCallbacks(func() error { return nil }, func() { running = false })
 		if *screen == "select" {
 			app.EnableStandaloneGameWindow()
@@ -190,6 +196,11 @@ func main() {
 		}
 		if !running {
 			break
+		}
+		if app != nil && *playDemo {
+			if loops == 105 || loops == 124 {
+				app.KeyDown(0x0D, 0)
+			}
 		}
 		t0 := time.Now()
 		if app != nil && app.Tick() {

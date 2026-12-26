@@ -62,8 +62,9 @@ type Renderer struct {
 	// 顶点批处理
 	verts    []sdl.Vertex
 	indices  []int32
-	batchTex *sdl.Texture
-	batchSet bool
+	batchTex      *sdl.Texture
+	batchSet      bool
+	batchAdditive bool
 
 	// 图片
 	mu     sync.Mutex
@@ -245,12 +246,23 @@ func (r *Renderer) CapturePNG(path string) error {
 // ── 批处理 ─────────────────────────────────────────────────────────────
 
 func (r *Renderer) useTexture(tex *sdl.Texture) {
-	if r.batchSet && r.batchTex == tex {
+	if r.batchSet && r.batchTex == tex && r.batchAdditive == r.additive {
 		return
 	}
 	r.flush()
 	r.batchTex = tex
 	r.batchSet = true
+	r.batchAdditive = r.additive
+	// SDL_RenderGeometry 对带纹理的几何体使用纹理自身混合模式（不带纹理时用渲染器
+	// draw blend mode）。加色特效必须切换纹理混合模式，否则官方黑底 RGB 特效帧会被
+	// 当成不透明黑色贴图覆盖到画面上。
+	if tex != nil {
+		var mode sdl.BlendMode = sdl.BlendModeBlend
+		if r.additive {
+			mode = sdl.BlendModeAdd
+		}
+		_ = sdl.SetTextureBlendMode(tex, mode)
+	}
 }
 
 func (r *Renderer) flush() {
