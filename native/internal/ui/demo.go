@@ -14,9 +14,9 @@ import (
 	"rbeditor/internal/assets"
 	"rbeditor/internal/chart"
 	"rbeditor/internal/gameskin"
+	"rbeditor/internal/platform"
 	"rbeditor/internal/rb"
 	"rbeditor/internal/render"
-	"rbeditor/internal/platform"
 )
 
 // ── 游戏演示模式（自动演奏）────────────────────────────────────────────────
@@ -315,7 +315,9 @@ func (d *demoState) isReflesia() bool {
 // demoTraj 是一条 FoldedFlight 轨迹（归一化场地坐标：x/y ∈ [0,1]，y 向下）。
 type demoTraj struct {
 	x0, x1     float64
+	yStart     float64
 	yEnd       float64
+	linear     bool    // 反射子音符：从反射源命中点直线飞向自身目标点（不走 FoldedFlight 折返）
 	c, p       float64 // C 与 P = 1 − 2C
 	u0, u1     float64 // 展开坐标（u1 已含镜像 + lane）
 	baseFly    float64 // 1.0x 时的基础飞行时长（ms），调速只改 start 不改 hit
@@ -360,6 +362,10 @@ type demoObj struct {
 	// ringAng ∈ [0,2π)（x12×2π/3,000,000），ringVar = 0..4（spriteVariant）。
 	ringAng float64
 	ringVar uint32
+
+	// parentPlus1：反射子音符（Links 的 To）指向父音符在 notes 中的下标 +1；0 = 普通音符。
+	// 子音符在父音符判定前不显示，判定后从父音符命中点（对方半场镜像坐标）反弹飞向自身目标点。
+	parentPlus1 int
 }
 
 // demoJudge 是一次判定的结果（对应 .so rbcore::Judgment：0=JUST,1=GREAT,2=GOOD,3=MISS）。
@@ -460,13 +466,17 @@ type demoState struct {
 	manualHold     []bool    // len(notes)：保留字段（长按按住状态）
 	manualHoldT    []float64 // len(notes)：最近有效按住时刻
 	touches        []demoTouch
-	fx     []demoFx
-	jrfx   []demoJrFx       // v3.11：JustReflec 命中后的横滑 + 攻击对方加速球（见 demo_jr.go）
-	bpms   []chart.BpmEvent // v2.6：按时间升序的 BPM 事件（.so 判定线 glowStrength 按拍脉冲）
+	fx             []demoFx
+	jrfx           []demoJrFx       // v3.11：JustReflec 命中后的横滑 + 攻击对方加速球（见 demo_jr.go）
+	bpms           []chart.BpmEvent // v2.6：按时间升序的 BPM 事件（.so 判定线 glowStrength 按拍脉冲）
 
-	combo         int
-	maxCombo      int
-	noteCount     int
+	combo     int
+	maxCombo  int
+	noteCount int
+	// headJudge/headJudgeT：每个音符头部判定状态（0=未判 1=命中 2=MISS）与实际判定时刻（ms）。
+	// 用于反射子音符判定时刻起跳，以及未按到的长按按官方表现钉在判定线回缩淡出。
+	headJudge     []int8
+	headJudgeT    []float64
 	jrCount       int    // v3.22：成功发射（能量 >1 条=≥2 条且有反弹子球）的 JustReflec 次数
 	jrBonus       int    // v3.22：成功发射才结算的 JustReflec 奖励分（每次 +10）
 	jrPts         [2]int // JR 能量槽点数 0..50000（P1/P2；.so ScoreState+0x74，1 格=10000）
@@ -1504,7 +1514,17 @@ func newDemoTrajTopY(x0, x1 float64, lane int, top bool, start, hit, topY float6
 	if top {
 		yEnd = topY
 	}
-	return demoTraj{x0: x0, x1: x1, yEnd: yEnd, c: c, p: p, u0: u0, u1: u1, baseFly: hit - start, start: start, hit: hit}
+	return demoTraj{x0: x0, x1: x1, yStart: demoYStart, yEnd: yEnd, c: c, p: p, u0: u0, u1: u1, baseFly: hit - start, start: start, hit: hit}
+}
+
+// newDemoReflectTraj 构造反射子音符的直线轨迹：从反射源命中点 (x0,y0) 飞向自身目标点 (x1,y1)。
+// 起飞时刻由父音符实际判定时刻决定（见 syncReflectTrajs），这里只固定几何与命中时刻。
+func newDemoReflectTraj(x0, y0, x1, y1, hit float64) demoTraj {
+	start := hit - 300
+	if start > hit-16 {
+		start = hit - 16
+	}
+	return demoTraj{x0: x0, x1: x1, yStart: y0, yEnd: y1, linear: true, baseFly: hit - start, start: start, hit: hit}
 }
 
 // setSpeed 按音符速度倍率重算起飞时刻：命中时刻 hit 与谱面/歌曲时钟不变，
@@ -1557,14 +1577,27 @@ func (t *demoTraj) entryScaleAt(now float64) float32 {
 
 // posAtK 是展开进度 k 处的位置（unclampedPositionAt，§4.4；k 越界夹到端点）。
 func (t *demoTraj) posAtK(k float64) (x, y float64) {
+	if t.linear {
+		if k <= 0 {
+			return t.x0, t.yStart
+		}
+		if k >= 1 || t.hit <= t.start {
+			return t.x1, t.yEnd
+		}
+		return t.x0 + (t.x1-t.x0)*k, t.yStart + (t.yEnd-t.yStart)*k
+	}
+	ys := t.yStart
+	if ys == 0 && t.yEnd != 0 {
+		ys = demoYStart
+	}
 	if k <= 0 {
-		return demoClamp(t.x0, t.c, 1-t.c), demoYStart
+		return demoClamp(t.x0, t.c, 1-t.c), ys
 	}
 	if k >= 1 || t.hit <= t.start {
 		return demoClamp(t.x1, t.c, 1-t.c), t.yEnd
 	}
 	u := t.u0 + (t.u1-t.u0)*k
-	return t.c + t.p*demoFold(u), demoYStart + (t.yEnd-demoYStart)*k
+	return t.c + t.p*demoFold(u), ys + (t.yEnd-ys)*k
 }
 
 // kAt 返回时间 t 对应的展开进度（可 <0 或 >1）。
@@ -1803,6 +1836,9 @@ func (a *App) buildDemo() *demoState {
 		}
 	}
 
+	// 反射子音符（Links.To）：父音符判定后从父命中点（对方半场镜像）反弹飞向自身目标点。
+	d.attachReflectionLinks(st.Links)
+
 	// 链组连线：把 st.Chains 每组按 hitT 升序排成相邻对，存 notes 索引；
 	// 自动演奏时按当前时间算两端位置画 chainBeam(6)（编辑器预览里的绿色/红蓝连线）。
 	if len(st.Chains) > 0 {
@@ -1864,6 +1900,9 @@ func (a *App) buildDemo() *demoState {
 	if d.geoReflesia {
 		for i := range d.notes {
 			o := &d.notes[i]
+			if o.parentPlus1 > 0 {
+				continue // 反射子音符入场由父判定时刻决定，不走普通入场等待拍
+			}
 			bpm := demoBpmAtMS(d.bpms, o.hitT)
 			if bpm > 0 {
 				o.head.setWait(60000.0 / bpm)
@@ -1901,6 +1940,7 @@ func (a *App) buildDemo() *demoState {
 		d.endMS = st.Duration
 	}
 	d.noteCount = len(d.hits)
+	d.ensureHeadState()
 	d.now = d.startMS
 	return d
 }
@@ -2318,7 +2358,7 @@ func (a *App) demoSwitchDifficulty(diff chart.Difficulty) {
 	nd := a.buildDemo()
 	nd.savedNow = saved
 	nd.speed = speed
-	nd.skin = d.skin // v3.28：切换难度保留当前皮肤
+	nd.skin = d.skin     // v3.28：切换难度保留当前皮肤
 	nd.manual = d.manual // 保留手动/自动模式
 	if nd.manual {
 		nd.armManualPending(0)
@@ -2547,6 +2587,9 @@ func (d *demoState) applyNoteSpeed() {
 		return
 	}
 	for i := range d.notes {
+		if d.notes[i].parentPlus1 > 0 {
+			continue // 反射子音符的起飞时刻由父判定决定，不随音符速度缩放
+		}
 		d.notes[i].head.setSpeed(d.speed)
 	}
 }
@@ -2608,7 +2651,10 @@ func (a *App) demoSeek(t float64) {
 	}
 	d.combo, d.maxCombo = combo, maxCombo
 	if d.manual {
+		// armManualPending 会同时按已结算前缀重建 headJudge/headJudgeT。
 		d.armManualPending(d.hitIdx)
+	} else {
+		d.rebuildHeadJudgePrefix(d.hitIdx)
 	}
 	// 倒带到目标时刻时，JR 能量槽与 +10 奖励按同一自动判定顺序重放到 hitIdx：
 	// 只有成功发射（能量 >1 条且有合格反弹子球）的 JustReflec 才计次数/奖励（与 HUD 统计同源）。
@@ -2781,6 +2827,18 @@ func (a *App) demoAdvanceHits() {
 			break
 		}
 		d.hitIdx++
+		// 记录头部实际判定时刻：反射子音符据此起跳，漏按长按据此回缩淡出。
+		if !ev.small && ev.noteIdx >= 0 {
+			d.ensureHeadState()
+			if ev.noteIdx < len(d.headJudge) && d.headJudge[ev.noteIdx] == 0 {
+				if ev.judge == demoJudgeMiss {
+					d.headJudge[ev.noteIdx] = 2
+				} else {
+					d.headJudge[ev.noteIdx] = 1
+				}
+				d.headJudgeT[ev.noteIdx] = ev.t
+			}
+		}
 		if ev.judge == demoJudgeMiss {
 			// v3.23：CPU 判定 MISS —— 断连、不出命中特效、不充能、不发射 JR。
 			// v3.43 更正：官方判定 MISS 仍出专属特效 exp_damage（reflecbeat 0x10153a50→0x10148980→0x10165540
@@ -3631,16 +3689,14 @@ func (a *App) drawDemo(c *canvas) {
 	// 2.4 判定线（.so 元素 5，a63a4–a64d8）：红 y=1 / 蓝 y=0，glowStrength 按拍脉冲。
 	a.drawDemoJudgmentLines(c, L)
 
-	// 3. 音符（不参与震屏：v3.68 起震屏只作用于 HUD 子元素，场景与音符始终固定）
+	// 3. 官方游戏内 HUD（官方 frame.rs 顺序：背景/判定线 → HUD → 全部音符/光带/特效）
+	//    控件与分数层永远在音符之下，所有音符（含长按光带）统一绘制在 HUD 之上。
+	a.drawDemoOfficialHud(c, L)
+	// 3.2 音符（不参与震屏：v3.68 起震屏只作用于 HUD 子元素，场景与音符始终固定）
 	a.drawDemoObjects(c, L)
-	// 3.5 命中特效 / 官方游戏内 HUD（.so FUN_0016d668 CLEAR GAUGE）
+	// 3.5 命中特效（在音符之上、READY 与街机框体之下）
 	a.drawDemoJRFx(c, L)
 	a.drawDemoFx(c, L)
-	a.drawDemoOfficialHud(c, L)
-	// v3.77：悠久皮肤长按光带置顶（盖住 HUD 数字/血条/量表，但位于 READY 与街机框体之下）。
-	if d.isReflesia() {
-		a.drawDemoLongBeamsTop(c, L)
-	}
 
 	// 3.6 v3.53：悠久（6 代）开局 READY 字样（"ARE YOU / READY?" 金字 + 压暗，官方 ready.rs 110 帧动画）
 	// ——压在音符/特效/HUD 之上、街机框体之下（对齐官方 frame.rs：scene → ready → frame）。
@@ -4038,7 +4094,8 @@ func (a *App) drawDemoCourt(c *canvas, L demoLayout, side chart.Side, withBg boo
 		ttop, tbot = tbot, ttop
 	}
 	tw := v.runX() * 0.17
-	topIdxs := demoTopIdxs(L.hard || refSkin)
+	// 难度 1/2（Basic/Medium）只有左右两个绿点；难度 3/4（Hard/Special）才有三个绿点。
+	topIdxs := demoTopIdxs(L.hard)
 	for _, ti := range topIdxs {
 		if refSkin {
 			// v3.32：悠久官方 TOP 轨道无常驻竖柱；绿色光柱 top_assist_bg 只在命中特效里出现（见 drawDemoRfHitFx）。
@@ -4261,6 +4318,7 @@ func (a *App) drawDemoObjects(c *canvas, L demoLayout) {
 	d := a.demo
 	t := d.now
 	refSkin := d.isReflesia()
+	d.syncReflectTrajs()
 	c.r.PushClip(render.Rect{L: 0, T: L.areaTop - 2, R: c.w, B: L.areaBot + 2})
 
 	// 1. slide 光带与节点光球（都在主判定线 court.y = 1 上；shader 输出 alpha=0 → 加法发光）
@@ -4341,14 +4399,12 @@ func (a *App) drawDemoObjects(c *canvas, L demoLayout) {
 	// 上排官方素材无绿色变体，沿用编辑器同款绿线）。
 	a.drawDemoChains(c, L, t)
 
-	// 2. 长按：头—尾连续光带（沿折返轨迹）+ 尾珠（未命中时也画，整条光带拖着头飞）
-	// v3.77：悠久皮肤改为在 HUD 之上单独绘制（见 drawDemoLongBeamsTop），使光带可盖住分数/连击/HP 条等 UI。
-	if !refSkin {
-		for i := range d.notes {
-			o := &d.notes[i]
-			if o.kind == demoObjLong {
-				a.drawDemoHoldBeam(c, L, o, t)
-			}
+	// 2. 长按：头—尾连续光带（沿折返轨迹）+ 尾珠（未命中时也画，整条光带拖着头飞）。
+	//    与其它音符同在 HUD 之上绘制，不再单独置顶层（官方 frame.rs：HUD → 全部音符）。
+	for i := range d.notes {
+		o := &d.notes[i]
+		if o.kind == demoObjLong {
+			a.drawDemoHoldBeam(c, L, i, o, t)
 		}
 	}
 	// 2.2 v3.25 RBFF v20 Switch：黄色 ON/OFF 长条本体（swich_long_body_on/off）；v3.28 仅悠久皮肤显示
@@ -4372,6 +4428,9 @@ func (a *App) drawDemoObjects(c *canvas, L demoLayout) {
 		o := &d.notes[i]
 		if t > o.hitT || t < o.head.spawnAt() {
 			continue
+		}
+		if !d.reflectReady(i) {
+			continue // 反射子音符：父音符判定前隐藏
 		}
 		a.drawDemoFly(c, L, o)
 	}
@@ -4411,10 +4470,20 @@ func (a *App) drawDemoObjects(c *canvas, L demoLayout) {
 		a.gmDrawHoldRing(c, o, sx, sy, sz, 1, true)
 	}
 
-	// 4. 长按保持中：贴在判定点上的音符头（光带由 drawDemoHoldBeam 连着）
+	// 4. 长按保持中：贴在判定点上的音符头（光带由 drawDemoHoldBeam 连着）。
+	//    未按到的长按按官方表现：头部钉在判定线，光带向头部回缩，回缩完后按 7 步淡出。
 	for i := range d.notes {
 		o := &d.notes[i]
-		if o.kind != demoObjLong || o.longMs < 1 || t < o.hitT || t >= o.endT {
+		if o.kind != demoObjLong || o.longMs < 1 || t < o.hitT {
+			continue
+		}
+		if _, alpha, miss := d.longMissState(i, t); miss {
+			if alpha > 0 {
+				a.drawDemoHoldMissed(c, L, o, alpha)
+			}
+			continue
+		}
+		if t >= o.endT {
 			continue
 		}
 		a.drawDemoHold(c, L, o)
@@ -4680,6 +4749,43 @@ func (a *App) drawDemoHold(c *canvas, L demoLayout, o *demoObj) {
 	a.gmDrawHoldRing(c, o, sx, jy, sz, 1, false)
 }
 
+// drawDemoHoldMissed 画未按到的长按在判定线上淡出的头部（不画 KEEP/触点星芒等按住态特效）。
+func (a *App) drawDemoHoldMissed(c *canvas, L demoLayout, o *demoObj, alpha float32) {
+	d := a.demo
+	if d == nil || c == nil || c.r == nil || o == nil || alpha <= 0 {
+		return
+	}
+	v := L.view(o.side)
+	r, g, b := demoRGB(o.side, o.top)
+	sx, jy := v.pt(o.hx, o.hy)
+	ang := demoLongCapDeg(L, o, 1)
+	if d.isReflesia() {
+		rsz := v.rfUnit() * float32(demoRFNoteSizeUX)
+		c.r.SetAdditive(true)
+		c.r.FillEllipseRadialGradient(sx, jy, rsz*0.95, rsz*0.95, sx, jy, rsz*0.95,
+			render.Stop{Pos: 0, Color: rgba(r, g, b, 0.46*alpha)},
+			render.Stop{Pos: 1, Color: rgba(r, g, b, 0)})
+		c.r.SetAdditive(false)
+		if !a.drawDemoRFNoteAlpha(c, o, sx, jy, rsz, ang, alpha) && c.r.HasImage(o.asset) {
+			c.r.DrawImageOpacity(o.asset, rect(sx-rsz/2, jy-rsz/2, rsz, rsz), alpha)
+		}
+		return
+	}
+	hs := L.noteSize(o.side, o.size)
+	c.r.SetAdditive(true)
+	c.r.FillEllipseRadialGradient(sx, jy, hs*0.95, hs*0.95, sx, jy, hs*0.95,
+		render.Stop{Pos: 0, Color: rgba(r, g, b, 0.46*alpha)},
+		render.Stop{Pos: 1, Color: rgba(r, g, b, 0)})
+	c.r.SetAdditive(false)
+	if alpha >= 0.999 {
+		if !a.gmDrawNoteHead(c, o, sx, jy, hs, 1, ang) && c.r.HasImage(o.asset) {
+			c.r.DrawImage(o.asset, rect(sx-hs/2, jy-hs/2, hs, hs))
+		}
+	} else if c.r.HasImage(o.asset) {
+		c.r.DrawImageOpacity(o.asset, rect(sx-hs/2, jy-hs/2, hs, hs), alpha)
+	}
+}
+
 // demoPt 是 court 坐标里的一点。
 type demoPt struct{ x, y float64 }
 
@@ -4712,56 +4818,46 @@ func demoHoldPoints(tr demoTraj, kA, kB float64) []demoPt {
 // 尾 k(t−longMs)（还没起飞时贴在起飞点 k=0，命中后继续沿轨迹滑向判定线）。
 // 因此任意时刻 t ∈ [start, hit+longMs] 都有一条从尾连到头的光带（会随折返拐弯），
 // 到 t = hit+longMs 时尾珠到达判定点与头「两半合一」。
-// drawDemoLongBeamsTop 在悠久的 HUD 之后单独重绘全部长按光带（顶层，可盖住 UI）。
-func (a *App) drawDemoLongBeamsTop(c *canvas, L demoLayout) {
+// 头部未按到时按官方表现：头钉在判定线不动，光带在 longMs 内原地回缩到 0，随后按 7 步淡出。
+func (a *App) drawDemoHoldBeam(c *canvas, L demoLayout, ni int, o *demoObj, t float64) bool {
 	d := a.demo
-	if d == nil || c == nil || c.r == nil {
-		return
-	}
-	t := d.now
-	c.r.PushClip(render.Rect{L: 0, T: L.areaTop - 2, R: c.w, B: L.areaBot + 2})
-	for i := range d.notes {
-		o := &d.notes[i]
-		if o.kind == demoObjLong {
-			if !a.drawDemoHoldBeam(c, L, o, t) {
-				continue
+	alpha := float32(1)
+	var kTail float64
+	var pts []demoPt
+	if d != nil {
+		if scale, al, miss := d.longMissState(ni, t); miss {
+			if al <= 0 || scale <= 0.0001 {
+				return false // 光带已完全回缩或淡出，只剩头部淡出
 			}
-			// v3.81：光带在 HUD 之后重绘，会盖住之前画在 drawDemoObjects 里的长按头，
-			// 露出平直截断边；这里按官方层级把头部（含半圆端帽 long_head_bg_*）重画回光带之上。
-			if t >= o.head.spawnAt() && t <= o.hitT {
-				a.drawDemoFly(c, L, o)
-			}
-			if o.longMs >= 1 && t >= o.hitT && t < o.endT {
-				a.drawDemoHold(c, L, o)
-			}
+			alpha = al
+			kTail = scale
+			pts = longMissPoints(o, scale)
 		}
 	}
-	c.r.PopClip()
-}
-
-func (a *App) drawDemoHoldBeam(c *canvas, L demoLayout, o *demoObj, t float64) bool {
-	if t < o.head.start || t > o.endT {
-		return false
-	}
-	kHead := o.head.kAt(t)
-	if kHead > 1 {
-		kHead = 1
-	}
-	kTail := o.head.kAt(t - o.longMs)
-	if kTail < 0 {
-		kTail = 0
-	}
-	if kHead <= kTail {
-		return false
+	if len(pts) == 0 {
+		if t < o.head.start || t > o.endT {
+			return false
+		}
+		kHead := o.head.kAt(t)
+		if kHead > 1 {
+			kHead = 1
+		}
+		kTail = o.head.kAt(t - o.longMs)
+		if kTail < 0 {
+			kTail = 0
+		}
+		if kHead <= kTail {
+			return false
+		}
+		pts = demoHoldPoints(o.head, kTail, kHead)
 	}
 	v := L.view(o.side)
 	sz := L.noteSize(o.side, o.size)
 	r, g, b := demoRGB(o.side, o.top)
-	pts := demoHoldPoints(o.head, kTail, kHead)
 	n := len(pts) - 1
 	// v3.28：悠久皮肤长按光带 / 尾帽改用 6 代 gmobject 官方 long_body_* / long_tail_* 贴图。
-	if d := a.demo; d != nil && d.isReflesia() && n > 0 {
-		a.drawDemoRFLongBeam(c, L, o, pts, kTail)
+	if d != nil && d.isReflesia() && n > 0 {
+		a.drawDemoRFLongBeamAlpha(c, L, o, pts, kTail, alpha)
 		return true
 	}
 	// v2.0：优先用 shader_2 ribbon() 官方贴图（longHoldBeam：条带 + 两端 116×54 dome；
@@ -4771,7 +4867,7 @@ func (a *App) drawDemoHoldBeam(c *canvas, L demoLayout, o *demoObj, t float64) b
 		c.r.SetAdditive(true)
 	}
 	gmBeam := false
-	if n > 0 && c.r != nil {
+	if n > 0 && c.r != nil && alpha >= 0.999 {
 		blue := o.side == chart.SideBlue
 		bw := sz * 1.20
 		beamEl := gameskin.LongHoldBeam
@@ -4788,7 +4884,7 @@ func (a *App) drawDemoHoldBeam(c *canvas, L demoLayout, o *demoObj, t float64) b
 		for j := 0; j < n; j++ {
 			ax, ay := v.pt(pts[j].x, pts[j].y)
 			bx, by := v.pt(pts[j+1].x, pts[j+1].y)
-			if !a.gmDrawRibbon(c, beamEl, blue, beamVar, ax, ay, bx, by, bw, 1, j == 0, j == n-1) {
+			if !a.gmDrawRibbon(c, beamEl, blue, beamVar, ax, ay, bx, by, bw, alpha, j == 0, j == n-1) {
 				gmBeam = false
 				break
 			}
@@ -4800,9 +4896,9 @@ func (a *App) drawDemoHoldBeam(c *canvas, L demoLayout, o *demoObj, t float64) b
 			f := float32(j+1) / float32(n) // 0 尾 → 1 头
 			ax, ay := v.pt(pts[j].x, pts[j].y)
 			bx, by := v.pt(pts[j+1].x, pts[j+1].y)
-			c.r.DrawLine(ax, ay, bx, by, rgba(r, g, b, 0.05+0.09*f), sz*1.20, render.CapRound, render.DashSolid)
-			c.r.DrawLine(ax, ay, bx, by, rgba(r, g, b, 0.30+0.46*f), sz*0.62, render.CapRound, render.DashSolid)
-			c.r.DrawLine(ax, ay, bx, by, rgba(255, 255, 255, 0.20+0.42*f), sz*0.16, render.CapRound, render.DashSolid)
+			c.r.DrawLine(ax, ay, bx, by, rgba(r, g, b, (0.05+0.09*f)*alpha), sz*1.20, render.CapRound, render.DashSolid)
+			c.r.DrawLine(ax, ay, bx, by, rgba(r, g, b, (0.30+0.46*f)*alpha), sz*0.62, render.CapRound, render.DashSolid)
+			c.r.DrawLine(ax, ay, bx, by, rgba(255, 255, 255, (0.20+0.42*f)*alpha), sz*0.16, render.CapRound, render.DashSolid)
 		}
 	}
 	// 尾端帽：.so helper a9838 在尾点发 longCapBracket(15 variant 1/TOP=3) 拱环，
@@ -4811,14 +4907,24 @@ func (a *App) drawDemoHoldBeam(c *canvas, L demoLayout, o *demoObj, t float64) b
 	sx, sy := v.pt(tx, ty)
 	tsz := sz * 0.74
 	c.r.FillEllipseRadialGradient(sx, sy, tsz*0.88, tsz*0.88, sx, sy, tsz*0.88,
-		render.Stop{Pos: 0, Color: rgba(r, g, b, 0.42)},
+		render.Stop{Pos: 0, Color: rgba(r, g, b, 0.42*alpha)},
 		render.Stop{Pos: 1, Color: rgba(r, g, b, 0)})
 	if c.r != nil {
 		c.r.SetAdditive(false)
 	}
 	tailAng := demoLongCapDeg(L, o, kTail)
-	if !a.gmDrawLongTail(c, o, sx, sy, sz, 1, tailAng) {
-		c.r.DrawImage(o.asset, rect(sx-tsz/2, sy-tsz/2, tsz, tsz))
+	if alpha >= 0.999 {
+		if !a.gmDrawLongTail(c, o, sx, sy, sz, 1, tailAng) {
+			c.r.DrawImage(o.asset, rect(sx-tsz/2, sy-tsz/2, tsz, tsz))
+		}
+	} else if c.r != nil {
+		c.r.SetAdditive(true)
+		if c.r.HasImage(o.asset) {
+			c.r.DrawImageOpacity(o.asset, rect(sx-tsz/2, sy-tsz/2, tsz, tsz), alpha)
+		} else {
+			c.r.FillEllipse(sx, sy, tsz*0.34, tsz*0.34, rgba(r, g, b, 0.85*alpha))
+		}
+		c.r.SetAdditive(false)
 	}
 	return true
 }

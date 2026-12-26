@@ -174,8 +174,16 @@ func (a *App) drawDemoRFDoujiRing(c *canvas, side chart.Side, diagonal bool, cx,
 //     逐段从尾（pts[0]）铺到头（pts[last]）；黑底 RGB 素材走加法混合；
 //   - 尾帽：long_tail_{red,blue} / long_tail_top（有效 72×72u），朝向 = 轨迹尾端切线角。
 func (a *App) drawDemoRFLongBeam(c *canvas, L demoLayout, o *demoObj, pts []demoPt, kTail float64) {
-	if c == nil || c.r == nil || o == nil || len(pts) < 2 {
+	a.drawDemoRFLongBeamAlpha(c, L, o, pts, kTail, 1)
+}
+
+// drawDemoRFLongBeamAlpha 同 drawDemoRFLongBeam，alpha 用于漏按长按回缩后的整体淡出。
+func (a *App) drawDemoRFLongBeamAlpha(c *canvas, L demoLayout, o *demoObj, pts []demoPt, kTail float64, alpha float32) {
+	if c == nil || c.r == nil || o == nil || len(pts) < 2 || alpha <= 0 {
 		return
+	}
+	if alpha > 1 {
+		alpha = 1
 	}
 	v := L.view(o.side)
 	// v3.49：6 代官方逻辑像素（768 宽）→ 屏幕像素；经典测试 view 回退 runX/640。
@@ -205,7 +213,11 @@ func (a *App) drawDemoRFLongBeam(c *canvas, L demoLayout, o *demoObj, pts []demo
 			}
 			deg := float32(math.Atan2(-dx, dy) * 180 / math.Pi)
 			c.pushRotate((ax+bx)/2, (ay+by)/2, deg)
-			c.r.DrawImage(bodyAsset, rect(-bw/2, -length/2, bw, length))
+			if alpha < 0.999 {
+				c.r.DrawImageOpacity(bodyAsset, rect(-bw/2, -length/2, bw, length), alpha)
+			} else {
+				c.r.DrawImage(bodyAsset, rect(-bw/2, -length/2, bw, length))
+			}
 			c.resetTransform()
 		}
 		c.r.SetAdditive(false)
@@ -214,8 +226,8 @@ func (a *App) drawDemoRFLongBeam(c *canvas, L demoLayout, o *demoObj, pts []demo
 		for j := 0; j+1 < len(pts); j++ {
 			ax, ay := v.pt(pts[j].x, pts[j].y)
 			bx, by := v.pt(pts[j+1].x, pts[j+1].y)
-			c.r.DrawLine(ax, ay, bx, by, rgba(r, g, b, 0.55), bw*0.8, render.CapRound, render.DashSolid)
-			c.r.DrawLine(ax, ay, bx, by, rgba(255, 255, 255, 0.55), bw*0.22, render.CapRound, render.DashSolid)
+			c.r.DrawLine(ax, ay, bx, by, rgba(r, g, b, 0.55*alpha), bw*0.8, render.CapRound, render.DashSolid)
+			c.r.DrawLine(ax, ay, bx, by, rgba(255, 255, 255, 0.55*alpha), bw*0.22, render.CapRound, render.DashSolid)
 		}
 	}
 	// 尾帽
@@ -225,25 +237,33 @@ func (a *App) drawDemoRFLongBeam(c *canvas, L demoLayout, o *demoObj, pts []demo
 	tailAng := demoLongCapDeg(L, o, kTail)
 	c.r.SetAdditive(true)
 	c.r.FillEllipseRadialGradient(sx, sy, tsz*0.88, tsz*0.88, sx, sy, tsz*0.88,
-		render.Stop{Pos: 0, Color: rgba(r, g, b, 0.42)},
+		render.Stop{Pos: 0, Color: rgba(r, g, b, 0.42*alpha)},
 		render.Stop{Pos: 1, Color: rgba(r, g, b, 0)})
 	c.r.SetAdditive(false)
 	// 尾帽：DLL 0x1015c560 的长按尾主贴图 + 尾底填充都以加法混合 (3,3) 绘制。
 	c.r.SetAdditive(true)
 	if c.r.HasImage(tailBgAsset) {
 		c.pushRotate(sx, sy, tailAng)
-		c.r.DrawImage(tailBgAsset, rect(-tsz/2, -tsz/2, tsz, tsz))
+		if alpha < 0.999 {
+			c.r.DrawImageOpacity(tailBgAsset, rect(-tsz/2, -tsz/2, tsz, tsz), alpha)
+		} else {
+			c.r.DrawImage(tailBgAsset, rect(-tsz/2, -tsz/2, tsz, tsz))
+		}
 		c.resetTransform()
 	}
 	if c.r.HasImage(tailAsset) {
 		c.pushRotate(sx, sy, tailAng)
-		c.r.DrawImage(tailAsset, rect(-tsz/2, -tsz/2, tsz, tsz))
+		if alpha < 0.999 {
+			c.r.DrawImageOpacity(tailAsset, rect(-tsz/2, -tsz/2, tsz, tsz), alpha)
+		} else {
+			c.r.DrawImage(tailAsset, rect(-tsz/2, -tsz/2, tsz, tsz))
+		}
 		c.resetTransform()
 		c.r.SetAdditive(false)
 		return
 	}
 	c.r.SetAdditive(false)
-	c.circle(sx, sy, tsz*0.34, rgba(r, g, b, 0.85))
+	c.circle(sx, sy, tsz*0.34, rgba(r, g, b, 0.85*alpha))
 }
 
 // drawDemoSkinToggle 画顶栏「经典 / 悠久」两段式皮肤切换（当前皮肤暖金高亮）。

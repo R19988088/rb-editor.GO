@@ -74,6 +74,7 @@ func (d *demoState) armManualPending(from int) {
 		return
 	}
 	d.ensureManualArrays()
+	d.ensureHeadState()
 	for i := range d.manualPend {
 		d.manualPend[i] = false
 	}
@@ -81,6 +82,10 @@ func (d *demoState) armManualPending(from int) {
 		d.manualNoteHead[i] = 0
 		d.manualHold[i] = false
 		d.manualHoldT[i] = 0
+	}
+	for i := range d.headJudge {
+		d.headJudge[i] = 0
+		d.headJudgeT[i] = 0
 	}
 	d.touches = nil
 	if !d.manual {
@@ -94,10 +99,21 @@ func (d *demoState) armManualPending(from int) {
 	}
 	for i := 0; i < from; i++ {
 		ev := &d.hits[i]
-		if ev.cpu || ev.small {
+		if ev.small || ev.noteIdx < 0 || ev.noteIdx >= len(d.manualNoteHead) {
 			continue
 		}
-		if ev.noteIdx >= 0 && ev.noteIdx < len(d.manualNoteHead) && ev.judge != demoJudgeMiss {
+		if ev.judge == demoJudgeMiss {
+			d.headJudge[ev.noteIdx] = 2
+		} else {
+			d.headJudge[ev.noteIdx] = 1
+		}
+		d.headJudgeT[ev.noteIdx] = ev.t
+		if ev.cpu {
+			continue
+		}
+		if ev.judge == demoJudgeMiss {
+			d.manualNoteHead[ev.noteIdx] = 2
+		} else {
 			d.manualNoteHead[ev.noteIdx] = 1
 		}
 	}
@@ -217,6 +233,7 @@ func (a *App) demoManualResolve(j int, grade demoJudge) {
 	}
 	if grade == demoJudgeMiss {
 		d.manualNoteHead[ni] = 2
+		d.setHeadJudge(ni, demoJudgeMiss, d.now)
 		for k := j + 1; k < len(d.hits); k++ {
 			e2 := &d.hits[k]
 			if e2.noteIdx != ni || e2.cpu {
@@ -230,6 +247,7 @@ func (a *App) demoManualResolve(j int, grade demoJudge) {
 		return
 	}
 	d.manualNoteHead[ni] = 1
+	d.setHeadJudge(ni, grade, d.now)
 }
 
 // demoManualPress 处理一次新按下（触屏手指或鼠标左键）：命中最近的待判事件。
@@ -273,6 +291,10 @@ func (a *App) demoManualPress(x, y float32) {
 		} else if d.manualNoteHead[ni] != 0 {
 			continue
 		}
+		if !d.reflectReady(ni) {
+			continue // 反射子音符：父音符未判定前不可见，也不可被点中
+		}
+		d.syncReflectTraj(ni)
 		ex, ey, halfW, halfH := demoManualRect(d, o, ev)
 		v := L.view(ev.side)
 		tx, ty := courtFromScreen(v, x, y)
@@ -469,4 +491,3 @@ func (a *App) drawDemoAutoBtn(c *canvas, r uiRect, hover bool) {
 	}
 	c.text(label, render.Rect{L: r.L, T: r.T, R: r.R, B: r.B}, st)
 }
-
