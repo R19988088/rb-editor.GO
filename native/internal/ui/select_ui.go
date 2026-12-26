@@ -370,41 +370,6 @@ func (p *selectPaint) wrapLines(s string, size, maxW float32, maxLines int) []st
 
 // ── 入口绘制 ───────────────────────────────────────────────────────────────
 
-// drawSelectReady 绘制官方 ARE YOU READY? 启动页（v3.77）：纯暗背景 + 金色 ready_text_all_00/01 标志，
-// 语音播放与后台谱面解析并行，结束后由 selectTick 切入演奏。
-func (a *App) drawSelectReady(c *canvas, box render.Rect, u float32) {
-	s := a.selectUI
-	if s == nil || c == nil || c.r == nil {
-		return
-	}
-	// 全窗暗底（带微弱中心亮晕，模拟官方暗场）。
-	c.linearGrad(0, 0, c.w, c.h, true,
-		render.Stop{Pos: 0, Color: render.Hex(0x0b0a12)},
-		render.Stop{Pos: 0.5, Color: render.Hex(0x06060a)},
-		render.Stop{Pos: 1, Color: render.Hex(0x020203)},
-	)
-	p := &selectPaint{a: a, c: c, box: box, u: u, s: s, alpha: 1}
-	// 入场淡入（约 220ms）。
-	in := demoClamp01F(float32(s.readyT / 220.0))
-	in = selectEaseOutCubic(in)
-	c.r.PushClip(render.Rect{L: box.L, T: box.T, R: box.R, B: box.B})
-	// 中央柔光
-	cx, cy := float32(selectLogicalW/2), float32(610)
-	c.r.FillEllipseRadialGradient(cx*u+box.L, cy*u+box.T, 330*u, 240*u, cx*u+box.L, cy*u+box.T, 330*u,
-		render.Stop{Pos: 0, Color: rgba(255, 214, 130, 0.16*in)},
-		render.Stop{Pos: 1, Color: rgba(255, 214, 130, 0)})
-	dy := (1 - in) * 18
-	// 轻微呼吸缩放感：以中心为锚上下错动
-	p.blitRaw("rf/ready_text_all_00", 162, 404+dy, 444, 152, in)
-	p.blitRaw("rf/ready_text_all_01", 203, 592+dy*1.3, 362, 104, in)
-	// 若解析/音频耗时超过语音（>3s）才提示载入中转圈文字，避免正常流程下破坏官方纯暗场。
-	if s.readyT > 3000 {
-		pulse := float32(0.55 + 0.35*math.Sin(float64(s.readyT)/220.0))
-		p.textBox("正在载入乐曲…", 184, 1010, 400, 34, 18, rgba(255, 232, 168, pulse), 600, 1, 1)
-	}
-	c.r.PopClip()
-}
-
 func (a *App) drawSelectScreen(c *canvas) {
 	s := a.selectUI
 	if s == nil || !s.active {
@@ -412,10 +377,6 @@ func (a *App) drawSelectScreen(c *canvas) {
 	}
 	box, u := selectBoxFor(c)
 	if u <= 0 {
-		return
-	}
-	if s.ready {
-		a.drawSelectReady(c, box, u)
 		return
 	}
 	if s.vsOpen {

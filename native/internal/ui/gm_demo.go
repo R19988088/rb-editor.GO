@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"math"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"rbeditor/internal/chart"
 	"rbeditor/internal/gameskin"
@@ -17,9 +19,10 @@ import (
 // 取缓存并交给 Direct2D GPU 合成，旧的 parts/* 贴图保留为回落。
 
 type gmRuntime struct {
-	once sync.Once
-	skin *gameskin.Skin
-	err  error
+	once  sync.Once
+	skin  *gameskin.Skin
+	err   error
+	ready atomic.Bool
 }
 
 func (a *App) gmSkin() *gameskin.Skin {
@@ -28,6 +31,7 @@ func (a *App) gmSkin() *gameskin.Skin {
 	}
 	a.gmRT.once.Do(func() {
 		a.gmRT.skin, a.gmRT.err = gameskin.LoadClassic()
+		a.gmRT.ready.Store(true)
 	})
 	if a.gmRT.err != nil {
 		return nil
@@ -35,10 +39,292 @@ func (a *App) gmSkin() *gameskin.Skin {
 	return a.gmRT.skin
 }
 
-// gmBakePx 把 CSS 逻辑尺寸换算成物理像素并量化到 4px，控制精灵缓存数量。
+// gmSkinIfReady 非阻塞获取已完成加载的经典皮肤；后台预载尚未完成或失败时返回 nil。
+func (a *App) gmSkinIfReady() *gameskin.Skin {
+	if a.gmRT == nil || !a.gmRT.ready.Load() || a.gmRT.err != nil {
+		return nil
+	}
+	return a.gmRT.skin
+}
+
+// PreloadGameSkins 在启动早期后台预载经典皮肤图集（LoadClassic 解码 5 张图集约 0.3s CPU）。
+// 不预载的话会在演奏中首次绘制 JustReflec / 经典皮肤元素时同步加载，造成一次明显卡顿。
+// 须在窗口开始渲染前于主线程调用一次（先建好 gmRT，再由后台 goroutine 触发 once）。
+func (a *App) PreloadGameSkins() {
+	if a.gmRT == nil {
+		a.gmRT = &gmRuntime{}
+	}
+	go func() { _ = a.gmSkin() }()
+}
+
+// gmPrebakeItem 描述一张演奏中会首次出现的精灵：name 与运行时 gmDraw/gmDrawSpriteRot 的
+// "gmsp/"+key 完全一致，bake 惰性生成 CPU 像素后由 PutImage 上传 GPU。
+type gmPrebakeItem struct {
+	name string
+	bake func(sk *gameskin.Skin) *gameskin.Sprite
+}
+
+func prebakeAdd(list *[]gmPrebakeItem, seen map[string]bool, name string, bake func(sk *gameskin.Skin) *gameskin.Sprite) {
+	if seen[name] {
+		return
+	}
+	seen[name] = true
+	*list = append(*list, gmPrebakeItem{name: name, bake: bake})
+}
+
+// collectPrebakeItems 汇总演奏模式中按帧序列/随机尺寸/首次出现才烘焙的精灵：
+// 经典皮肤普通命中 24 帧爆炸、音符/长按/滑条/判定环/光带、JustReflec 金盘/光弧/星爆/冲击光环等；
+// 按当前窗口与两套场地布局（经典 / 悠久官方）、两套音符尺寸（34 / 36）预先计算全部 bpx 档位，
+// 同名档位自动去重。这样演奏中所有 gmsp 精灵在空闲帧就已烘焙并上传 GPU，不再出现首次出现时的卡顿。
+func (a *App) collectPrebakeItems(c *canvas, sk *gameskin.Skin) []gmPrebakeItem {
+	var list []gmPrebakeItem
+	seen := make(map[string]bool, 512)
+	addPuck := func(el gameskin.Element, blue bool, bi, px int) {
+		bl, p := blue, px
+		name := fmt.Sprintf("gmsp/puck/%d/%d/%d", int(el), bi, p)
+		prebakeAdd(&list, seen, name, func(sk *gameskin.Skin) *gameskin.Sprite { return sk.Puck(el, bl, p) })
+	}
+	addCap := func(el gameskin.Element, blue bool, bi int, variant uint32, px int) {
+		bl, p, va := blue, px, variant
+		name := fmt.Sprintf("gmsp/cap/%d/%d/%d/%d", int(el), bi, va, p)
+		prebakeAdd(&list, seen, name, func(sk *gameskin.Skin) *gameskin.Sprite { return sk.LongCap(el, bl, va, p) })
+	}
+	addTail := func(blue bool, bi int, variant uint32, px int) {
+		bl, p, va := blue, px, variant
+		name := fmt.Sprintf("gmsp/tail/%d/%d/%d", bi, va, p)
+		prebakeAdd(&list, seen, name, func(sk *gameskin.Skin) *gameskin.Sprite {
+			return sk.LongCap(gameskin.LongCapBracket, bl, va, p)
+		})
+	}
+	addEffect := func(name string, el gameskin.Element, blue bool, variant uint32, px int) {
+		bl, p, va := blue, px, variant
+		prebakeAdd(&list, seen, "gmsp/"+name, func(sk *gameskin.Skin) *gameskin.Sprite { return sk.Effect(el, bl, va, p) })
+	}
+	addRibbon := func(el gameskin.Element, blue bool, bi int, variant uint32, w float32, withDome bool) {
+		px := gmBakePx(c, w)
+		if px <= 0 {
+			return
+		}
+		bl, p, va := blue, px, variant
+		name := fmt.Sprintf("gmsp/rb/%d/%d/%d/%d", int(el), bi, va, p)
+		prebakeAdd(&list, seen, name, func(sk *gameskin.Skin) *gameskin.Sprite { return sk.RibbonBody(el, bl, va, p) })
+		if withDome {
+			dname := fmt.Sprintf("gmsp/rbd/%d/%d/%d/%d", int(el), bi, va, p)
+			prebakeAdd(&list, seen, dname, func(sk *gameskin.Skin) *gameskin.Sprite { return sk.RibbonDome(el, bl, va, p) })
+		}
+	}
+	layouts := []demoLayout{
+		demoLayoutAtMode(c, false, false),
+		demoLayoutAtMode(c, true, false),
+		demoLayoutAtMode(c, false, true),
+		demoLayoutAtMode(c, true, true),
+	}
+	for _, L := range layouts {
+		for _, side := range []chart.Side{chart.SideRed, chart.SideBlue} {
+			blue := side == chart.SideBlue
+			bi := b2i(blue)
+			v := L.view(side)
+			runX := v.runX()
+			if runX <= 1 {
+				continue
+			}
+			base := float32(0.058) * runX
+			// 经典皮肤普通命中爆炸：每帧一个独立帧贴图（24 帧 × 2 色 × 普通/小音符）。
+			for _, diam := range []float32{base * 2.6, base * 1.5} {
+				bpx := gmBakePx(c, diam)
+				for frame := 0; frame < 24; frame++ {
+					fr := frame
+					px := bpx
+					name := fmt.Sprintf("gmsp/expl/%d/0/%d/%d", bi, fr, px)
+					bl := blue
+					prebakeAdd(&list, seen, name, func(sk *gameskin.Skin) *gameskin.Sprite {
+						return sk.Explosion(bl, 0, fr, px)
+					})
+				}
+			}
+			// TOP 目标圆盘（topPocket）。
+			if psz := float32(2 * demoPocketRadius * float64(runX)); psz > 0 {
+				if bpx := gmBakePx(c, psz); bpx > 0 {
+					bl, px := blue, bpx
+					name := fmt.Sprintf("gmsp/pocket/%d/%d", bi, px)
+					prebakeAdd(&list, seen, name, func(sk *gameskin.Skin) *gameskin.Sprite { return sk.Pocket(bl, px) })
+				}
+			}
+			// 起飞出生光球 NoteBorn（固定按 grow 上限 0.85 烘焙一档）。
+			if bpx := gmBakePx(c, float32(2*0.85*demoCurve)*runX); bpx > 0 {
+				bl, px := blue, bpx
+				name := fmt.Sprintf("gmsp/born/%d/%d", bi, px)
+				prebakeAdd(&list, seen, name, func(sk *gameskin.Skin) *gameskin.Sprite { return sk.NoteBorn(bl, px) })
+			}
+			// 撞墙星芒 WallSpark variant1（固定按最大半径 0.052 烘焙一档）。
+			if bpx := gmBakePx(c, float32(2*0.052)*runX); bpx > 0 {
+				bl, px := blue, bpx
+				name := fmt.Sprintf("gmsp/fx/%d/%d/1/%d", int(gameskin.WallSpark), bi, px)
+				prebakeAdd(&list, seen, name, func(sk *gameskin.Skin) *gameskin.Sprite {
+					return sk.Effect(gameskin.WallSpark, bl, 1, px)
+				})
+			}
+			// JustReflec 冲击光环 chordSunburst（经典 JustReflec 命中 base*6.2 / JR 命中 base*3.2）。
+			for _, diam := range []float32{base * 6.2, base * 3.2} {
+				bpx := gmBakePx(c, diam)
+				bl, px := blue, bpx
+				name := fmt.Sprintf("gmsp/fx/%d/%d/0/%d", int(gameskin.ChordSunburst), bi, px)
+				prebakeAdd(&list, seen, name, func(sk *gameskin.Skin) *gameskin.Sprite {
+					return sk.Effect(gameskin.ChordSunburst, bl, 0, px)
+				})
+			}
+			// JustReflec 命中星爆（variant0 大星，base*5.6）。
+			if bpx := gmBakePx(c, base*5.6); bpx > 0 {
+				bl, px := blue, bpx
+				name := fmt.Sprintf("gmsp/fx/jrsparkle/%d/0/%d", bi, px)
+				prebakeAdd(&list, seen, name, func(sk *gameskin.Skin) *gameskin.Sprite {
+					return sk.Effect(gameskin.JrSparkle, bl, 0, px)
+				})
+			}
+			// JR 金盘 / 光弧 / 拖尾星芒（尺寸取自 f.side 的 36 号音符尺寸）。
+			puckSz := L.noteSize(side, 36)
+			if puckSz > 0 {
+				// JR 子球体按子音符类型使用任意 puck 元素（gmDrawDemoPuck 的键为 jrpuck/<el>/...）：
+				// 普通尺寸与横滑金盘放大后的 1.10× 尺寸都预烘焙。
+				for _, el := range []gameskin.Element{
+					gameskin.NormalPuck, gameskin.TopPuck, gameskin.GoldPuck,
+					gameskin.VerticalPuck, gameskin.VerticalGoldPuck,
+				} {
+					for _, mult := range []float32{1.0, 1.10} {
+						bpx := gmBakePx(c, puckSz*mult)
+						if bpx <= 0 {
+							continue
+						}
+						bl, px := blue, bpx
+						name := fmt.Sprintf("gmsp/jrpuck/%d/%d/%d", int(el), bi, px)
+						prebakeAdd(&list, seen, name, func(sk *gameskin.Skin) *gameskin.Sprite {
+							return sk.Puck(el, bl, px)
+						})
+					}
+				}
+				if bpx := gmBakePx(c, puckSz*demoJrAttackScale); bpx > 0 {
+					bl, px := blue, bpx
+					name := fmt.Sprintf("gmsp/fx/jrattack/%d/%d", bi, px)
+					prebakeAdd(&list, seen, name, func(sk *gameskin.Skin) *gameskin.Sprite {
+						return sk.Effect(gameskin.JrAttack, bl, 0, px)
+					})
+				}
+				if bpx := gmBakePx(c, puckSz*demoJrSparkleMax); bpx > 0 {
+					for variant := uint32(0); variant < 3; variant++ {
+						bl, px, va := blue, bpx, variant
+						name := fmt.Sprintf("gmsp/fx/jrsparkle/%d/%d/%d", bi, va, px)
+						prebakeAdd(&list, seen, name, func(sk *gameskin.Skin) *gameskin.Sprite {
+							return sk.Effect(gameskin.JrSparkle, bl, va, px)
+						})
+					}
+				}
+			}
+			// 经典演奏使用到的全部音符/长按/slide/判定环/光带精灵（size 34 与 36 两档）。
+			for _, baseSize := range []float32{34, 36} {
+				sz := L.noteSize(side, baseSize)
+				if sz <= 0 {
+					continue
+				}
+				px := gmBakePx(c, sz)
+				// 音符头 / slide 头（Puck 元素）。
+				for _, el := range []gameskin.Element{
+					gameskin.NormalPuck, gameskin.TopPuck, gameskin.GoldPuck, gameskin.VerticalPuck, gameskin.VerticalGoldPuck,
+					gameskin.SlideHeadLeft, gameskin.SlideHeadStraight, gameskin.SlideHeadRight,
+				} {
+					addPuck(el, blue, bi, px)
+				}
+				// 长按头帽（variant0 普通 / 2 TOP / verticalLongCap 0）与尾帽（variant1 / 3 TOP）。
+				addCap(gameskin.LongCapBracket, blue, bi, 0, px)
+				addCap(gameskin.LongCapBracket, blue, bi, 2, px)
+				addCap(gameskin.VerticalLongCap, blue, bi, 0, px)
+				addTail(blue, bi, 1, px)
+				addTail(blue, bi, 3, px)
+				// slideSop 箭头光环（variant 0 直 / 1 左 / 2 右）。
+				for variant := uint32(0); variant < 3; variant++ {
+					addEffect(fmt.Sprintf("fx/%d/%d/%d/%d", int(gameskin.SlideSop), bi, variant, px),
+						gameskin.SlideSop, blue, variant, px)
+				}
+				// 同押（sim）chordSunburst：固定按 bake 上限 1.9×sz 烘焙一档。
+				if sb := gmBakePx(c, sz*1.9); sb > 0 {
+					addEffect(fmt.Sprintf("fx/%d/%d/0/%d", int(gameskin.ChordSunburst), bi, sb),
+						gameskin.ChordSunburst, blue, 0, sb)
+				}
+				// longTailFlare（直径 = sz × 1.6129）。
+				if fb := gmBakePx(c, demoLongTailFlareDiam(sz)); fb > 0 {
+					addEffect(fmt.Sprintf("fx/%d/%d/0/%d", int(gameskin.LongTailFlare), bi, fb),
+						gameskin.LongTailFlare, blue, 0, fb)
+				}
+				// 长按 / slide 按住环（直径 = sz × 1.8125，variant 0..4）。
+				if rb := gmBakePx(c, sz*1.8125); rb > 0 {
+					for _, el := range []gameskin.Element{gameskin.HoldJudgmentRing, gameskin.SlideHoldRing} {
+						for variant := uint32(0); variant <= 4; variant++ {
+							addEffect(fmt.Sprintf("ring/%d/%d/%d/%d", int(el), bi, variant, rb), el, blue, variant, rb)
+						}
+					}
+				}
+				// 光带：link 光束（6）、slide 光带（28）、长按光带（7 / 竖向 33）。
+				addRibbon(gameskin.ChainBeam, blue, bi, 0, sz*0.24, false)
+				addRibbon(gameskin.SlideRibbon, blue, bi, 0, sz*0.55, false)
+				addRibbon(gameskin.SlideRibbon, blue, bi, 1, sz*0.55, true)
+				for _, el := range []gameskin.Element{gameskin.LongHoldBeam, gameskin.VerticalLongBeam} {
+					for _, variant := range []uint32{0, 1} {
+						addRibbon(el, blue, bi, variant, sz*1.20, true)
+					}
+				}
+			}
+		}
+	}
+	return list
+}
+
+// demoPrebakeStep 在选曲/编辑器空闲帧分批烘焙并上传演奏精灵（每帧限时 budget）。
+// 必须在非 demo 帧调用；经典皮肤预载未完成时跳过，完成后自动开始。
+func (a *App) demoPrebakeStep(budget time.Duration) {
+	if a == nil || a.r == nil {
+		return
+	}
+	sk := a.gmSkinIfReady()
+	if sk == nil {
+		return
+	}
+	c := newCanvas(a, a.r)
+	if !a.prebakeInit || a.prebakeW != c.w || a.prebakeH != c.h {
+		a.prebakeInit = true
+		a.prebakeW, a.prebakeH = c.w, c.h
+		a.prebakeIdx = 0
+		a.prebakeItems = a.collectPrebakeItems(c, sk)
+	}
+	if a.prebakeIdx >= len(a.prebakeItems) {
+		return
+	}
+	deadline := time.Now().Add(budget)
+	for a.prebakeIdx < len(a.prebakeItems) {
+		it := a.prebakeItems[a.prebakeIdx]
+		a.prebakeIdx++
+		if !a.r.HasImage(it.name) {
+			if sp := it.bake(sk); sp != nil {
+				a.r.PutImage(it.name, sp.W, sp.H, sp.Pix)
+				a.r.Prewarm(it.name)
+			}
+		} else {
+			a.r.Prewarm(it.name)
+		}
+		if time.Now().After(deadline) {
+			break
+		}
+	}
+}
+
+// gmBakePx 把 CSS 逻辑尺寸换算成物理像素并量化（大尺寸 8px / 中等 4px / 小尺寸 2px），控制精灵缓存与首次烘焙开销。
 func gmBakePx(c *canvas, logical float32) int {
 	px := int(float64(logical*c.scale) + 0.5)
-	q := (px + 3) / 4 * 4
+	step := 2
+	if px >= 96 {
+		step = 8
+	} else if px >= 48 {
+		step = 4
+	}
+	q := (px + step - 1) / step * step
 	if q < 16 {
 		q = 16
 	}
@@ -205,7 +491,9 @@ func (a *App) gmDrawSimBurst(c *canvas, o *demoObj, cx, cy, sz, opacity float32)
 	}
 	factor := 1.55 + 0.1*remaining
 	diam := sz * float32(factor)
-	px := gmBakePx(c, diam)
+	// remaining 随剩余时间连续变化：固定按上限档烘焙一档，按当前 diam 缩放绘制。
+	const burstBakeFactor = 1.9
+	px := gmBakePx(c, sz*burstBakeFactor)
 	blue := o.side == chart.SideBlue
 	sp := sk.Effect(gameskin.ChordSunburst, blue, 0, px)
 	if sp == nil {
@@ -213,7 +501,7 @@ func (a *App) gmDrawSimBurst(c *canvas, o *demoObj, cx, cy, sz, opacity float32)
 	}
 	key := fmt.Sprintf("fx/%d/%d/0/%d", gameskin.ChordSunburst, b2i(blue), px)
 	c.r.SetAdditive(true)
-	ok := a.gmDraw(c, key, sp, rect(cx-diam/2, cy-diam/2, diam, diam), opacity)
+	ok := a.gmDrawSpriteRot(c, key, sp, cx, cy, diam, diam, opacity, 0)
 	c.r.SetAdditive(false)
 	return ok
 }
@@ -222,7 +510,13 @@ func (a *App) gmDrawSimBurst(c *canvas, o *demoObj, cx, cy, sz, opacity float32)
 // .so：起飞后 220ms 内，在轨迹起点 (traj.x0, yStart) 发一个 gmParts2 光球，
 // 半径 = min(0.4·frac+0.45, 0.85)·curve，alpha = (1−frac)·0.42；加法发光。
 func (a *App) gmDrawNoteBorn(c *canvas, o *demoObj, cx, cy, diam, opacity float32) bool {
-	if c == nil || c.r == nil || o == nil || diam <= 0 || opacity <= 0 {
+	return a.gmDrawNoteBornSized(c, o, cx, cy, diam, diam, opacity)
+}
+
+// gmDrawNoteBornSized 以固定 bakeDiam 烘焙（一档尺寸缓存）后按 dstDiam 绘制，
+// 避免 220ms 生长动画每帧新尺寸重复烘焙+上传。
+func (a *App) gmDrawNoteBornSized(c *canvas, o *demoObj, cx, cy, bakeDiam, dstDiam, opacity float32) bool {
+	if c == nil || c.r == nil || o == nil || bakeDiam <= 0 || dstDiam <= 0 || opacity <= 0 {
 		return false
 	}
 	sk := a.gmSkin()
@@ -230,14 +524,14 @@ func (a *App) gmDrawNoteBorn(c *canvas, o *demoObj, cx, cy, diam, opacity float3
 		return false
 	}
 	blue := o.side == chart.SideBlue
-	px := gmBakePx(c, diam)
+	px := gmBakePx(c, bakeDiam)
 	sp := sk.NoteBorn(blue, px)
 	if sp == nil {
 		return false
 	}
 	key := fmt.Sprintf("born/%d/%d", b2i(blue), px)
 	c.r.SetAdditive(true)
-	ok := a.gmDraw(c, key, sp, rect(cx-diam/2, cy-diam/2, diam, diam), opacity)
+	ok := a.gmDrawSpriteRot(c, key, sp, cx, cy, dstDiam, dstDiam, opacity, 0)
 	c.r.SetAdditive(false)
 	return ok
 }
@@ -245,21 +539,26 @@ func (a *App) gmDrawNoteBorn(c *canvas, o *demoObj, cx, cy, diam, opacity float3
 // gmDrawWallSpark 画 wallSpark(12, spriteVariant=1) 撞墙星芒（a7cc4）：
 // shader_2 effect() 默认矩形（5 颗白芯星芒的拱形），输出 .rgb → 加法发光。
 func (a *App) gmDrawWallSpark(c *canvas, blue bool, cx, cy, diam, opacity, deg float32) bool {
-	if c == nil || c.r == nil || diam <= 0 || opacity <= 0 {
+	return a.gmDrawWallSparkSized(c, blue, cx, cy, diam, diam, opacity, deg)
+}
+
+// gmDrawWallSparkSized 固定 bakeDiam 烘焙一档，按 dstDiam 绘制（撞墙星芒 130ms 内半径连续收缩）。
+func (a *App) gmDrawWallSparkSized(c *canvas, blue bool, cx, cy, bakeDiam, dstDiam, opacity, deg float32) bool {
+	if c == nil || c.r == nil || bakeDiam <= 0 || dstDiam <= 0 || opacity <= 0 {
 		return false
 	}
 	sk := a.gmSkin()
 	if sk == nil {
 		return false
 	}
-	px := gmBakePx(c, diam)
+	px := gmBakePx(c, bakeDiam)
 	sp := sk.Effect(gameskin.WallSpark, blue, 1, px)
 	if sp == nil {
 		return false
 	}
 	key := fmt.Sprintf("fx/%d/%d/1/%d", gameskin.WallSpark, b2i(blue), px)
 	c.r.SetAdditive(true)
-	ok := a.gmDrawSpriteRot(c, key, sp, cx, cy, diam, diam, opacity, deg)
+	ok := a.gmDrawSpriteRot(c, key, sp, cx, cy, dstDiam, dstDiam, opacity, deg)
 	c.r.SetAdditive(false)
 	return ok
 }
@@ -429,9 +728,9 @@ func (a *App) gmDrawSpriteRot(c *canvas, key string, sp *gameskin.Sprite, cx, cy
 		dst = rect(cx-w/2, cy-h/2, w, h)
 	}
 	if opacity >= 0.999 {
-		c.r.DrawImage(name, dst)
+		c.r.DrawImageExact(name, dst)
 	} else {
-		c.r.DrawImageOpacity(name, dst, demoClamp01F(opacity))
+		c.r.DrawImageOpacityExact(name, dst, demoClamp01F(opacity))
 	}
 	return true
 }

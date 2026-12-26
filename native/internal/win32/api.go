@@ -272,9 +272,17 @@ func ComMethod(obj uintptr, index int, args ...uintptr) uintptr {
 	}
 	vtbl := *(*uintptr)(addrToPtr(obj))
 	fn := *(*uintptr)(addrToPtr(vtbl + uintptr(index)*unsafe.Sizeof(uintptr(0))))
-	all := make([]uintptr, 0, len(args)+1)
-	all = append(all, obj)
-	all = append(all, args...)
+	// 常见调用参数不超过 10 个：全部走栈上数组，避免每次调用都 make 一个 []uintptr 造成大量堆分配/GC。
+	var buf [11]uintptr
+	n := len(args) + 1
+	var all []uintptr
+	if n <= len(buf) {
+		all = buf[:n]
+	} else {
+		all = make([]uintptr, n)
+	}
+	all[0] = obj
+	copy(all[1:], args)
 	r, _, _ := syscall.SyscallN(fn, all...)
 	return r
 }

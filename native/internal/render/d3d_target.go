@@ -66,6 +66,9 @@ const (
 	d3d11CreateDeviceBGRA     = 0x20
 	dxgiUsageRenderTarget     = 0x20
 	dxgiSwapEffectDiscard     = 0
+	// DXGI_SWAP_EFFECT_FLIP_DISCARD：Win10 翻转模型。旧 Blt 模型（DISCARD）下 Present(1)
+	// 偶尔会被 DWM 重定向阻塞 40~200ms，翻转模型显著降低这类偶发卡顿。
+	dxgiSwapEffectFlipDiscard = 4
 	d2dBitmapOptionsTarget    = 1
 	d2dBitmapOptionCannotDraw = 2
 	dxgiErrorDeviceRemoved    = 0x887A0005
@@ -136,7 +139,7 @@ func (r *Renderer) createDeviceTarget(pw, ph int) error {
 		BufferCount:  dxgiSwapChainBufferCount,
 		OutputWindow: r.hwnd,
 		Windowed:     1,
-		SwapEffect:   dxgiSwapEffectDiscard,
+		SwapEffect:   dxgiSwapEffectFlipDiscard,
 	}
 	var swap, dev, d3dCtx uintptr
 	hr, _, _ := procD3D11CreateDeviceAndSwapChain.Call(

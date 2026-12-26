@@ -111,7 +111,7 @@ func demoRFReadyDim(tick int) float32 {
 // drawDemoRfReady6 画开局 READY 字样（仅悠久皮肤；压在音符/特效之上、街机框体之下，对齐官方 frame.rs 顺序）。
 func (a *App) drawDemoRfReady6(c *canvas, L demoLayout) {
 	d := a.demo
-	if d == nil || c == nil || c.r == nil || !d.isReflesia() || d.skipReady {
+	if d == nil || c == nil || c.r == nil || !d.isReflesia() {
 		return
 	}
 	startMS, endMS, ok := demoRFReadyWindow(d)

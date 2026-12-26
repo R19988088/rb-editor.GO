@@ -174,6 +174,14 @@ type App struct {
 
 	// 游戏模式 classic 皮肤（v2.0，gameskin 懒加载；gm_demo.go）
 	gmRT *gmRuntime
+	// HUD 官方字形文字位图缓存顺序（drawOfficialGlyphText），超上限时释放最旧位图
+	glyphOrder []string
+	// 演奏精灵空闲预烘焙队列（demoPrebakeStep）：在选曲/编辑器空闲帧分批烘焙并上传演奏中首次用到的序列/特效精灵
+	prebakeInit  bool
+	prebakeItems []gmPrebakeItem
+	prebakeIdx   int
+	prebakeW     float32
+	prebakeH     float32
 
 	// 游戏模式声效库（v3.24，内嵌官方 SHOT/SE 解码 + 独立音效队列；demo_se.go）
 	demoSE *demoSEBank
@@ -184,7 +192,6 @@ type App struct {
 	// 选曲「开始游戏」：等新载入的音频解码/应用完成后再进入演示，避免开场无声
 	pendingDemoStart bool
 	pendingDemoSpeed float64 // v3.68：GMVS 画面选择的ハイスピード（0 表示用默认 2.0）
-	readyVoicePlayed bool    // v3.77：READY 启动页已播放 GAME READY 语音，enterDemo 不再重播/不再播内置 READY 动画
 	audioLoadedEpoch int
 	// v3.66：页面切换淡入动画（编辑器/选曲/演示之间）与记住的选曲目录
 	screenFade           float32

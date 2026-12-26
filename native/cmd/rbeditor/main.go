@@ -23,6 +23,9 @@ func main() {
 	// Win32 窗口消息队列、Direct2D 单线程工厂都绑定创建它的 OS 线程，主 goroutine 必须锁定在线程上。
 	runtime.LockOSThread()
 	win32.EnablePerMonitorV2DPIAwareness()
+	// 演奏模式按 8ms 定时器出帧；Windows 默认 15.625ms 定时器粒度会让帧间隔在 15/31ms 间抖动。
+	win32.TimeBeginPeriod(1)
+	defer win32.TimeEndPeriod(1)
 
 	var win *win32.Window
 	var r *render.Renderer
@@ -297,8 +300,10 @@ func main() {
 	app.LoadSettings()
 	eng = audio.NewEngine()
 	app.AttachEngine(eng)
-	// 16ms 定时器：推进播放时钟、收取后台音频解码结果、维护提示条与自动保存设置。
-	w.SetTimer(1, 16)
+	// 启动早期后台预载游戏皮肤图集，避免演奏模式首次用到经典皮肤元素时同步解码造成卡顿。
+	app.PreloadGameSkins()
+	// 8ms 定时器：推进播放时钟（选曲/演奏/特效动画按 60fps 出帧）、维护提示条与自动保存设置。
+	w.SetTimer(1, 8)
 	// 支持命令行 / 文件关联：`RBEditor.exe 谱面.rb` 或 `工程.rbproj`
 	openedFromArg := false
 	for _, arg := range os.Args[1:] {

@@ -206,8 +206,9 @@ func demoHudByte(v float32) byte {
 	return byte(v*255 + 0.5)
 }
 
-// drawOfficialGlyphText 用官方 glyph 图集烘焙一段 HUD 文字并上屏（逻辑坐标 x,y 为左上角）；
-// 返回逻辑宽高。渲染器已有同名位图时直接复用，避免每帧重传纹理。
+// drawOfficialGlyphText 用官方 glyph 图集排版一段 HUD 文字并上屏（逻辑坐标 x,y 为左上角）；
+// 返回逻辑宽高。每个字符按「字符 + 0.05px 量化字号 + 8 位颜色」单独烘焙并缓存，透明度在绘制时
+// 用 DrawImageOpacity 叠加：分数/百分比/连击等数值每次变化都不需要重烘焙整串，演奏中零字形烘焙开销。
 func drawOfficialGlyphText(c *canvas, text string, x, y, charStep, cellH, r, g, b, a float32) (float32, float32) {
 	if c == nil || c.r == nil || text == "" || charStep <= 0 || cellH <= 0 {
 		return 0, 0
@@ -216,18 +217,87 @@ func drawOfficialGlyphText(c *canvas, text string, x, y, charStep, cellH, r, g, 
 	if sc <= 0 {
 		sc = 1
 	}
-	Wpx, Hpx, pix := gameskin.BakeGlyphText(text, charStep*sc, cellH*sc, r, g, b, a, 1)
-	if Wpx <= 0 || Hpx <= 0 || len(pix) == 0 {
-		return 0, 0
+	stepQ := int(math.Round(float64(charStep*sc) * 20))
+	hQ := int(math.Round(float64(cellH*sc) * 20))
+	if stepQ < 1 {
+		stepQ = 1
 	}
-	name := fmt.Sprintf("hudglyph/%s/%.2f/%.2f/%.2f/%.2f/%.2f/%.2f",
-		text, charStep*sc, cellH*sc, r, g, b, a)
-	if !c.r.HasImage(name) {
-		c.r.PutImage(name, Wpx, Hpx, pix)
+	if hQ < 1 {
+		hQ = 1
 	}
-	lw, lh := float32(Wpx)/sc, float32(Hpx)/sc
-	c.r.DrawImage(name, render.Rect{L: x, T: y, R: x + lw, B: y + lh})
-	return lw, lh
+	quant := func(v float32) int {
+		if v <= 0 {
+			return 0
+		}
+		if v >= 1 {
+			return 255
+		}
+		return int(v*255 + 0.5)
+	}
+	rQ, gQ, bQ := quant(r), quant(g), quant(b)
+	stepPx := float32(stepQ) / 20
+	cellPx := float32(hQ) / 20
+	op := a
+	if op < 0 {
+		op = 0
+	} else if op > 1 {
+		op = 1
+	}
+	if op <= 0 {
+		return float32(math.Ceil(float64(gameskin.GlyphMeasure(text)*stepPx))) / sc, float32(math.Ceil(float64(cellPx))) / sc
+	}
+	Hpx := int(math.Ceil(float64(cellPx)))
+	cursor := float32(0)
+	for i := 0; i < len(text); i++ {
+		ch := text[i]
+		adv := gameskin.GlyphAdvance(ch)
+		advPx := adv * stepPx
+		if gameskin.GlyphIndex(ch) >= 0 {
+			// 与 BakeGlyphText 相同的 FUN_0016f680 排版：字形 quad 宽 = step，高 = cellH，
+			// x = cursor + (advPx − step)/2（与整串烘焙时的像素取整一致）。
+			qx0 := int(math.Round(float64(cursor + (advPx-stepPx)*0.5)))
+			qw := int(math.Round(float64(stepPx)))
+			if qw < 1 {
+				qw = 1
+			}
+			name := fmt.Sprintf("hudglyph1/%c/%d/%d/%d/%d/%d", ch, stepQ, hQ, rQ, gQ, bQ)
+			if !c.r.HasImage(name) {
+				Wpx, Hc, pix := gameskin.BakeGlyphCell(ch, stepPx, cellPx, float32(rQ)/255, float32(gQ)/255, float32(bQ)/255)
+				if Wpx > 0 && Hc > 0 && len(pix) > 0 {
+					c.r.PutImage(name, Wpx, Hc, pix)
+					c.trackGlyphImage(name)
+				}
+			}
+			if c.r.HasImage(name) {
+				l := x + float32(qx0)/sc
+				w := float32(qw) / sc
+				h := float32(Hpx) / sc
+				dst := render.Rect{L: l, T: y, R: l + w, B: y + h}
+				if op >= 0.999 {
+					c.r.DrawImage(name, dst)
+				} else {
+					c.r.DrawImageOpacity(name, dst, op)
+				}
+			}
+		}
+		cursor += advPx
+	}
+	return float32(math.Ceil(float64(gameskin.GlyphMeasure(text)*stepPx))) / sc, float32(Hpx) / sc
+}
+
+// trackGlyphImage 记录新建的字形位图；超过 512 张时释放最旧 64 张（含 GPU 位图），防止演奏中无限增长。
+func (c *canvas) trackGlyphImage(name string) {
+	if c == nil || c.App == nil || c.r == nil {
+		return
+	}
+	a := c.App
+	a.glyphOrder = append(a.glyphOrder, name)
+	if len(a.glyphOrder) > 512 {
+		for _, old := range a.glyphOrder[:64] {
+			c.r.RemoveImage(old)
+		}
+		a.glyphOrder = append(a.glyphOrder[:0], a.glyphOrder[64:]...)
+	}
 }
 
 // demoOfficialGaugeGeomFor 计算演示布局下 1P 底部 CLEAR GAUGE 的最终几何（v3.9 用户要求）：

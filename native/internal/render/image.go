@@ -12,6 +12,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"time"
 	"unsafe"
 
 	"rbeditor/internal/win32"
@@ -255,6 +256,11 @@ func (r *Renderer) DrawImageOpacity(name string, dst Rect, opacity float32) {
 	r.drawBitmap(name, dst, opacity, true)
 }
 
+// DrawImageOpacityExact 与 DrawImageExact 相同但不透明，跳过自动 mip 生成。
+func (r *Renderer) DrawImageOpacityExact(name string, dst Rect, opacity float32) {
+	r.drawBitmap(name, dst, opacity, false)
+}
+
 func (r *Renderer) drawBitmap(name string, dst Rect, opacity float32, allowMip bool) {
 	if r.rt == 0 || dst.Empty() {
 		return
@@ -284,4 +290,56 @@ func (r *Renderer) RemoveImage(name string) {
 	}
 	r.dropDerived(name)
 	delete(r.images, name)
+}
+
+// Prewarm 立即为指定命名图片创建 GPU 位图（用于预烘焙精灵在空闲帧同步上传，避免首次绘制时才建纹理）。
+func (r *Renderer) Prewarm(name string) {
+	if r == nil || r.rt == 0 || name == "" {
+		return
+	}
+	if _, ok := r.bitmaps[name]; !ok {
+		if _, ok := r.images[name]; ok {
+			r.ensureBitmap(name)
+		}
+	}
+}
+
+// WarmStep 在给定时间预算内预创建尚未上传 GPU 的命名图片位图（D2D CreateBitmap 上传纹理）。
+// 演奏中大块新贴图（如首次 JustReflec 序列）如果到首次出现才创建上传，会让 Present 等待 GPU 处理出现 100ms 级卡顿；
+// 在选曲/编辑器空闲帧里提前分批上传可把这次卡顿摊平。返回 true 表示还有未预热的图片。
+func (r *Renderer) WarmStep(budget time.Duration) bool {
+	if r == nil || r.rt == 0 {
+		return false
+	}
+	if !r.warmInit {
+		r.warmInit = true
+		r.warmList = r.warmList[:0]
+		// 只预热演奏演示用到的 rf/（悠久 6 代）与 parts/（经典 5 代回落）贴图，避免把选曲/编辑器大图全部常驻 GPU。
+		for name := range r.images {
+			if strings.HasPrefix(name, "rf/") || strings.HasPrefix(name, "parts/") {
+				r.warmList = append(r.warmList, name)
+			}
+		}
+		r.warmIdx = 0
+	}
+	if r.warmIdx >= len(r.warmList) {
+		return false
+	}
+	deadline := time.Now().Add(budget)
+	for r.warmIdx < len(r.warmList) {
+		name := r.warmList[r.warmIdx]
+		r.warmIdx++
+		if _, ok := r.bitmaps[name]; !ok {
+			r.ensureBitmap(name)
+		}
+		if time.Now().After(deadline) {
+			break
+		}
+	}
+	return r.warmIdx < len(r.warmList)
+}
+
+// WarmDone 报告资产位图预热是否已完成。
+func (r *Renderer) WarmDone() bool {
+	return r == nil || r.warmIdx >= len(r.warmList)
 }

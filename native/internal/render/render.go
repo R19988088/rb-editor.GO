@@ -265,8 +265,20 @@ type linearBrushKey struct {
 }
 
 type radialBrushKey struct {
-	cx, cy, ox, oy, rx, ry float32
-	stops                  gradStopsKey
+	ox, oy float32 // 已按半径归一化的渐变原点偏移（相对圆心）
+	stops  gradStopsKey
+}
+
+// quantUnit 把颜色/色标量化到 8 位精度，消除动画浮点噪声造成的缓存失配
+// （同一渐变在不同 alpha/entry 插值下仍能命中同一画刷）。
+func quantUnit(v float32) float32 {
+	if v <= 0 {
+		return 0
+	}
+	if v >= 1 {
+		return 1
+	}
+	return float32(int(v*255+0.5)) / 255
 }
 
 func makeGradStopsKey(stops []Stop) (gradStopsKey, bool) {
@@ -274,9 +286,21 @@ func makeGradStopsKey(stops []Stop) (gradStopsKey, bool) {
 		return gradStopsKey{}, false
 	}
 	k := gradStopsKey{n: len(stops)}
-	copy(k.st[:], stops)
+	for i, s := range stops {
+		st := Stop{Pos: s.Pos, Color: Color{R: quantUnit(s.Color.R), G: quantUnit(s.Color.G), B: quantUnit(s.Color.B), A: quantUnit(s.Color.A)}}
+		if i > 0 && st.Pos < k.st[i-1].Pos {
+			st.Pos = k.st[i-1].Pos
+		}
+		k.st[i] = st
+	}
 	return k, true
 }
+
+// radialBrushCacheLimit 是径向渐变画刷缓存上限；超过后按 FIFO 少量淘汰，避免整表清空造成卡顿。
+const radialBrushCacheLimit = 1536
+
+// linearBrushCacheLimit 是线性渐变画刷缓存上限。
+const linearBrushCacheLimit = 1024
 
 // Renderer 持有 Direct2D / DirectWrite 工厂、窗口渲染目标与各类缓存资源。
 type Renderer struct {
@@ -306,12 +330,26 @@ type Renderer struct {
 	customStrokes map[customStrokeKey]uintptr
 	linearBrushes map[linearBrushKey]uintptr
 	radialBrushes map[radialBrushKey]uintptr
+	linearOrder   []linearBrushKey
+	linearHead    int
+	radialOrder   []radialBrushKey
+	radialHead    int
+	// 调试/基准统计。
+	radialCreates int
+	radialEvicts  int
+	linearCreates int
+	linearEvicts  int
+	layoutEvicts  int
 
 	formats     map[textFormatKey]uintptr
 	layouts     map[textLayoutKey]uintptr
 	layoutOrder []textLayoutKey
 	bitmaps     map[string]uintptr
 	images      map[string]*imageData
+	// 资产位图 GPU 预热队列（WarmStep 逐帧把懒创建的资产位图提前上传，避免演奏中首次出现时 Present 卡顿）。
+	warmList []string
+	warmIdx  int
+	warmInit bool
 
 	// v3.72：DirectWrite5 私有字体（内嵌 TTF）集合；dwrite5 表示工厂支持 Factory5 接口。
 	dwrite5         bool
@@ -791,6 +829,42 @@ func (r *Renderer) releaseGradientBrushes() {
 		win32.ComRelease(&b)
 		delete(r.radialBrushes, k)
 	}
+	r.linearOrder = nil
+	r.linearHead = 0
+	r.radialOrder = nil
+	r.radialHead = 0
+}
+
+func (r *Renderer) evictLinearBrushes() {
+	r.linearEvicts++
+	for n := 0; n < 256 && r.linearHead < len(r.linearOrder); n++ {
+		k := r.linearOrder[r.linearHead]
+		r.linearHead++
+		if b, ok := r.linearBrushes[k]; ok {
+			win32.ComRelease(&b)
+			delete(r.linearBrushes, k)
+		}
+	}
+	if r.linearHead > 2048 && r.linearHead*2 > len(r.linearOrder) {
+		r.linearOrder = append([]linearBrushKey(nil), r.linearOrder[r.linearHead:]...)
+		r.linearHead = 0
+	}
+}
+
+func (r *Renderer) evictRadialBrushes() {
+	r.radialEvicts++
+	for n := 0; n < 256 && r.radialHead < len(r.radialOrder); n++ {
+		k := r.radialOrder[r.radialHead]
+		r.radialHead++
+		if b, ok := r.radialBrushes[k]; ok {
+			win32.ComRelease(&b)
+			delete(r.radialBrushes, k)
+		}
+	}
+	if r.radialHead > 2048 && r.radialHead*2 > len(r.radialOrder) {
+		r.radialOrder = append([]radialBrushKey(nil), r.radialOrder[r.radialHead:]...)
+		r.radialHead = 0
+	}
 }
 
 func (r *Renderer) linearBrush(x1, y1, x2, y2 float32, stops []Stop) uintptr {
@@ -802,10 +876,10 @@ func (r *Renderer) linearBrush(x1, y1, x2, y2 float32, stops []Stop) uintptr {
 	if b, ok := r.linearBrushes[key]; ok {
 		return b
 	}
-	if len(r.linearBrushes)+len(r.radialBrushes) >= 512 {
-		r.releaseGradientBrushes()
+	if len(r.linearBrushes) >= linearBrushCacheLimit {
+		r.evictLinearBrushes()
 	}
-	coll := r.createStops(stops)
+	coll := r.createStops(stopsKey.st[:stopsKey.n])
 	if coll == 0 {
 		return 0
 	}
@@ -821,39 +895,56 @@ func (r *Renderer) linearBrush(x1, y1, x2, y2 float32, stops []Stop) uintptr {
 		r.linearBrushes = make(map[linearBrushKey]uintptr)
 	}
 	r.linearBrushes[key] = brush
+	r.linearOrder = append(r.linearOrder, key)
+	r.linearCreates++
 	return brush
 }
 
+// CacheStats 返回各渲染缓存的当前数量与新建/淘汰计数（基准与诊断用）。
+func (r *Renderer) CacheStats() (radial, radialCreates, radialEvicts, linear, linearCreates, linearEvicts, layouts, layoutEvicts int) {
+	return len(r.radialBrushes), r.radialCreates, r.radialEvicts,
+		len(r.linearBrushes), r.linearCreates, r.linearEvicts,
+		len(r.layouts), r.layoutEvicts
+}
+
+// radialBrush 返回径向渐变画刷。缓存按单位圆（圆心 0,0、半径 1）的色标建立，
+// 实际圆心/半径通过 ID2D1Brush::SetTransform 设置（位置不进缓存 key），
+// 这样飞行动画里每帧移动、缩放的光晕可跨帧复用同一画刷，不再每帧新建 COM 对象。
 func (r *Renderer) radialBrush(cx, cy, ox, oy, rx, ry float32, stops []Stop) uintptr {
 	stopsKey, ok := makeGradStopsKey(stops)
+	if !ok || rx <= 0 || ry <= 0 {
+		return 0
+	}
+	dx := float32(math.Round(float64((ox-cx)/rx)*4096)) / 4096
+	dy := float32(math.Round(float64((oy-cy)/ry)*4096)) / 4096
+	key := radialBrushKey{ox: dx, oy: dy, stops: stopsKey}
+	b, ok := r.radialBrushes[key]
 	if !ok {
-		return 0
+		if len(r.radialBrushes) >= radialBrushCacheLimit {
+			r.evictRadialBrushes()
+		}
+		coll := r.createStops(stopsKey.st[:stopsKey.n])
+		if coll == 0 {
+			return 0
+		}
+		props := radialGradProps{CenterX: 0, CenterY: 0, OffsetX: dx, OffsetY: dy, RadiusX: 1, RadiusY: 1}
+		hr := win32.ComMethod(r.rt, rtCreateRadialGradientBrush,
+			uintptr(unsafe.Pointer(&props)), 0, coll, uintptr(unsafe.Pointer(&b)))
+		win32.ComRelease(&coll)
+		if win32.ComFailed(hr) || b == 0 {
+			return 0
+		}
+		if r.radialBrushes == nil {
+			r.radialBrushes = make(map[radialBrushKey]uintptr)
+		}
+		r.radialBrushes[key] = b
+		r.radialOrder = append(r.radialOrder, key)
+		r.radialCreates++
 	}
-	// 归一化为 D2D GradientOriginOffset（相对圆心偏移向量）。
-	key := radialBrushKey{cx: cx, cy: cy, ox: ox - cx, oy: oy - cy, rx: rx, ry: ry, stops: stopsKey}
-	if b, ok := r.radialBrushes[key]; ok {
-		return b
-	}
-	if len(r.linearBrushes)+len(r.radialBrushes) >= 512 {
-		r.releaseGradientBrushes()
-	}
-	coll := r.createStops(stops)
-	if coll == 0 {
-		return 0
-	}
-	props := radialGradProps{CenterX: cx, CenterY: cy, OffsetX: ox - cx, OffsetY: oy - cy, RadiusX: rx, RadiusY: ry}
-	var brush uintptr
-	hr := win32.ComMethod(r.rt, rtCreateRadialGradientBrush,
-		uintptr(unsafe.Pointer(&props)), 0, coll, uintptr(unsafe.Pointer(&brush)))
-	win32.ComRelease(&coll)
-	if win32.ComFailed(hr) || brush == 0 {
-		return 0
-	}
-	if r.radialBrushes == nil {
-		r.radialBrushes = make(map[radialBrushKey]uintptr)
-	}
-	r.radialBrushes[key] = brush
-	return brush
+	// ID2D1Brush::SetTransform 是 vtable index 6（IUnknown 0-2 / ID2D1Resource 3 / SetOpacity 4 / GetOpacity 5 / SetTransform 6）。
+	m := [6]float32{rx, 0, 0, ry, cx, cy}
+	win32.ComMethod(b, 6, uintptr(unsafe.Pointer(&m)))
+	return b
 }
 
 // gradientDirect 报告该渐变是否绕过固定 8 色标缓存直连绘制（见 FillLinearGradient）。

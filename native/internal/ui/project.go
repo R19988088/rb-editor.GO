@@ -1061,6 +1061,10 @@ func gameAudioName(name string) string {
 // 返回 true 表示需要重绘。
 func (a *App) Tick() bool {
 	dirty := a.tickScreenFade()
+	// 演奏精灵空闲预烘焙：选曲/编辑器空闲帧以及演奏开场阶段继续按预算分批处理（完成后自动停止）。
+	if a.r != nil {
+		a.demoPrebakeStep(2 * time.Millisecond)
+	}
 	// 游戏演示模式：由 demoTick 接管（推进谱面时间、自动命中结算、特效动画）
 	if a.demo != nil && a.demo.active {
 		if a.demoTick() {
@@ -1068,6 +1072,10 @@ func (a *App) Tick() bool {
 		}
 		a.saveSettingsIfEnabled()
 		return dirty
+	}
+	// 选曲/编辑器空闲帧：分批预热资产位图到 GPU，摊平演奏中首次出现大块新贴图（如首次 JustReflec）时的卡顿。
+	if a.r != nil {
+		a.r.WarmStep(2 * time.Millisecond)
 	}
 	// v3.64：选曲画面（后台扫描歌曲目录 + 封面展开/滚动/过渡动画）
 	if a.selectUI != nil && a.selectUI.active {

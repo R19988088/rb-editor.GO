@@ -166,10 +166,15 @@ func (r *Renderer) textLayout(text string, format uintptr, family string, w, h f
 			return 0
 		}
 	}
-	const maxLayouts = 4096
+	const maxLayouts = 8192
 	if len(r.layouts) >= maxLayouts {
-		// 淘汰最早的一半（播放中时间数字每帧变化，不能无限增长）；保留近期热布局。
-		drop := len(r.layoutOrder) / 2
+		r.layoutEvicts++
+		// 达到上限后只淘汰最旧的一小批（而不是一半）：批量 ComRelease 太大时会在一次绘制里
+		// 造成几十毫秒卡顿，小批淘汰把释放成本摊平到多帧。
+		drop := 256
+		if drop > len(r.layoutOrder) {
+			drop = len(r.layoutOrder)
+		}
 		if drop < 1 {
 			drop = 1
 		}
@@ -182,7 +187,7 @@ func (r *Renderer) textLayout(text string, format uintptr, family string, w, h f
 				delete(r.layouts, old)
 			}
 		}
-		r.layoutOrder = append([]textLayoutKey(nil), r.layoutOrder[drop:]...)
+		r.layoutOrder = append(r.layoutOrder[:0], r.layoutOrder[drop:]...)
 	}
 	r.layouts[key] = layout
 	r.layoutOrder = append(r.layoutOrder, key)

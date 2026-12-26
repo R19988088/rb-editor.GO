@@ -432,7 +432,6 @@ type demoState struct {
 	geoReflesia bool              // v3.49：演示轨迹/场地是否按 6 代官方 768×1360 几何构建
 	lanes       demoLaneSet       // v3.49：该演示使用的轨位/上排落点几何
 	danger      demoRFDangerState // v3.60：悠久 HARD DANGER 覆层（20 拍渐入/渐出）
-	skipReady   bool              // v3.77：已由选曲 ARE YOU READY? 启动页播完语音，跳过开局内置 READY 动画/语音
 
 	startMS  float64 // 演示起点（谱面时间 ms）
 	endMS    float64 // 演示结束时间
@@ -2133,10 +2132,6 @@ func (a *App) enterDemo() {
 	a.volDrag = 0
 
 	d := a.buildDemo()
-	// v3.77：从选曲 READY 启动页进入时，语音已播完 → 跳过内置开局语音与 READY 动画，语音结束立刻开演。
-	skipReadyVoice := a.readyVoicePlayed
-	a.readyVoicePlayed = false
-	d.skipReady = skipReadyVoice
 	d.savedNow = a.State.Now
 	d.speed = demoDefaultSpeed
 	if a.pendingDemoSpeed >= demoSpeedMin && a.pendingDemoSpeed <= demoSpeedMax {
@@ -2181,11 +2176,8 @@ func (a *App) enterDemo() {
 	a.demo = d
 	if d.isReflesia() {
 		// 6 代官方 screen_play.Enter 只播「GAME READY」语音（不走经典 se_window_open），
-		// 决定音 sys_decide_music 已由选曲/GMVS 开始动作播放。
-		// v3.77：选曲 READY 启动页已播过语音时不再重播。
-		if !skipReadyVoice {
-			a.demoSE.PlayR6("sys_vox_gameready1", 0.72)
-		}
+		// 决定音 sys_decide_music 已由选曲/GMVS 开始动作播放。完整演奏 UI 上的 ARE YOU READY 动画由 drawDemoRfReady6 播放。
+		a.demoSE.PlayR6("sys_vox_gameready1", 0.72)
 	} else {
 		a.demoSE.Play("se_window_open", 0.40)
 		a.playDemoStartVoice(d, "SD_CV_REFLECBEAT", 0.62, 0)
@@ -4435,7 +4427,9 @@ func (a *App) drawDemoWallFx(c *canvas, L demoLayout, t float64) {
 				diam := float32(2 * grow * o.head.c * float64(v.runX()))
 				x, y := o.head.posAtK(0)
 				sx, sy := v.pt(x, y)
-				a.gmDrawNoteBorn(c, o, sx, sy, diam, float32(alpha))
+				// 固定按最大直径（grow 上限 0.85）烘焙一档，按当前直径缩放绘制。
+				bornBake := float32(2 * 0.85 * o.head.c * float64(v.runX()))
+				a.gmDrawNoteBornSized(c, o, sx, sy, bornBake, diam, float32(alpha))
 			}
 		}
 		// 撞墙星芒（wallSpark variant1）
@@ -4460,7 +4454,9 @@ func (a *App) drawDemoWallFx(c *canvas, L demoLayout, t float64) {
 				deg = -90
 			}
 			diam := float32(2 * rad * float64(v.runX()))
-			a.gmDrawWallSpark(c, blue, sx, sy, diam, float32(alpha), deg)
+			// 固定按最大半径 0.052 烘焙一档，按当前收缩半径缩放绘制。
+			wallBake := float32(2 * 0.052 * float64(v.runX()))
+			a.gmDrawWallSparkSized(c, blue, sx, sy, wallBake, diam, float32(alpha), deg)
 		}
 	}
 }
@@ -4882,11 +4878,13 @@ func (a *App) drawDemoFx(c *canvas, L demoLayout) {
 			ease := float32(1 - (1-p)*(1-p))
 			if sk := a.gmSkin(); sk != nil {
 				diam := base * (2.8 + 3.4*ease)
-				bpx := gmBakePx(c, diam)
+				// 光环最大直径 base*6.2 固定烘焙一次，缩放绘制，避免扩散动画每帧按新尺寸烘焙/上传。
+				bpx := gmBakePx(c, base*6.2)
 				blue := f.side == chart.SideBlue
 				if sp := sk.Effect(gameskin.ChordSunburst, blue, 0, bpx); sp != nil {
 					key := "fx/" + strconv.Itoa(int(gameskin.ChordSunburst)) + "/" + strconv.Itoa(b2i(blue)) + "/0/" + strconv.Itoa(bpx)
-					a.gmDraw(c, key, sp, rect(x-diam/2, y-diam/2, diam, diam), fade)
+					// 用 gmDrawSpriteRot（跳过 mip）：扩散直径小于烘焙直径一半时不再为每档目标尺寸生成 mip 贴图。
+					a.gmDrawSpriteRot(c, key, sp, x, y, diam, diam, fade, 0)
 				}
 			}
 		}

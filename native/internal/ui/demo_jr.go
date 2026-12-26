@@ -583,20 +583,27 @@ func demoJrBallPuckElement(b demoJrBallSpec) gameskin.Element {
 
 // gmDrawJRPuck 画 JustReflec 金色圆盘（goldPuck(10)，按所属侧取红/蓝配色金盘）。
 func (a *App) gmDrawJRPuck(c *canvas, blue bool, cx, cy, sz, opacity float32) bool {
-	return a.gmDrawDemoPuck(c, blue, gameskin.GoldPuck, cx, cy, sz, opacity)
+	// 横滑金盘尺寸在 1.0→1.1 连续放大：固定按上限 1.1 烘焙一档，按当前 sz 缩放绘制。
+	const maxScale = 1.10
+	return a.gmDrawDemoPuckSized(c, blue, gameskin.GoldPuck, cx, cy, sz*maxScale, sz, opacity)
 }
 
 // gmDrawDemoPuck 画任意官方图集音符球体（normalPuck/goldPuck/vertical*），
 // 与 gmDrawNoteHead 一致：蓝方（side==1）整体旋转 180°（.so 实例 angle = π）。
 func (a *App) gmDrawDemoPuck(c *canvas, blue bool, el gameskin.Element, cx, cy, sz, opacity float32) bool {
-	if c == nil || c.r == nil || sz <= 0 || opacity <= 0 {
+	return a.gmDrawDemoPuckSized(c, blue, el, cx, cy, sz, sz, opacity)
+}
+
+// gmDrawDemoPuckSized 以固定 bakeSz 烘焙一档球体位图，按 dstSz 缩放绘制。
+func (a *App) gmDrawDemoPuckSized(c *canvas, blue bool, el gameskin.Element, cx, cy, bakeSz, dstSz, opacity float32) bool {
+	if c == nil || c.r == nil || bakeSz <= 0 || dstSz <= 0 || opacity <= 0 {
 		return false
 	}
 	sk := a.gmSkin()
 	if sk == nil {
 		return false
 	}
-	px := gmBakePx(c, sz)
+	px := gmBakePx(c, bakeSz)
 	sp := sk.Puck(el, blue, px)
 	if sp == nil {
 		return false
@@ -606,7 +613,7 @@ func (a *App) gmDrawDemoPuck(c *canvas, blue bool, el gameskin.Element, cx, cy, 
 		rot = 180
 	}
 	key := fmt.Sprintf("jrpuck/%d/%d/%d", el, b2i(blue), px)
-	return a.gmDrawSpriteRot(c, key, sp, cx, cy, sz, sz, opacity, rot)
+	return a.gmDrawSpriteRot(c, key, sp, cx, cy, dstSz, dstSz, opacity, rot)
 }
 
 // gmDrawJrAttack 画 jrAttack(11) 弧形光束（加法发光）。
@@ -632,7 +639,12 @@ func (a *App) gmDrawJrAttack(c *canvas, blue bool, cx, cy, diam, opacity, deg fl
 
 // gmDrawJrSparkle 画 jrSparkle(20) 四角星芒（variant 0 大 / 1 中 / 2 小，加法发光）。
 func (a *App) gmDrawJrSparkle(c *canvas, blue bool, variant uint32, cx, cy, diam, opacity, deg float32) bool {
-	if c == nil || c.r == nil || diam <= 0 || opacity <= 0 {
+	return a.gmDrawJrSparkleSized(c, blue, variant, cx, cy, diam, diam, opacity, deg)
+}
+
+// gmDrawJrSparkleSized 以 bakeDiam 烘焙（固定尺寸缓存）后按 dstDiam 绘制，供尺寸随动画连续变化的星爆复用位图。
+func (a *App) gmDrawJrSparkleSized(c *canvas, blue bool, variant uint32, cx, cy, bakeDiam, dstDiam, opacity, deg float32) bool {
+	if c == nil || c.r == nil || bakeDiam <= 0 || dstDiam <= 0 || opacity <= 0 {
 		return false
 	}
 	sk := a.gmSkin()
@@ -642,14 +654,14 @@ func (a *App) gmDrawJrSparkle(c *canvas, blue bool, variant uint32, cx, cy, diam
 	if variant > 2 {
 		variant = 2
 	}
-	px := gmBakePx(c, diam)
+	px := gmBakePx(c, bakeDiam)
 	sp := sk.Effect(gameskin.JrSparkle, blue, variant, px)
 	if sp == nil {
 		return false
 	}
 	key := fmt.Sprintf("fx/jrsparkle/%d/%d/%d", b2i(blue), variant, px)
 	c.r.SetAdditive(true)
-	ok := a.gmDrawSpriteRot(c, key, sp, cx, cy, diam, diam, opacity, deg)
+	ok := a.gmDrawSpriteRot(c, key, sp, cx, cy, dstDiam, dstDiam, opacity, deg)
 	c.r.SetAdditive(false)
 	return ok
 }
@@ -756,12 +768,14 @@ func (a *App) drawDemoJRFx(c *canvas, L demoLayout) {
 			c.r.StrokeEllipse(sx, sy, rr*1.2, rr*1.2, rgba(r, g, b, 0.55*fade), 3.4*(1-u)+0.6, render.DashSolid)
 			if sp := sk.Effect(gameskin.ChordSunburst, blue, 0, gmBakePx(c, base*3.2)); sp != nil {
 				diam := base * (2.4 + 2.6*u)
-				key := fmt.Sprintf("fx/%d/%d/0/%d", gameskin.ChordSunburst, b2i(blue), gmBakePx(c, diam))
+				// 精灵按固定尺寸（base*3.2）烘焙一次复用，随动画放大只改绘制矩形，避免每帧新建位图/上传纹理。
+				key := fmt.Sprintf("fx/%d/%d/0/%d", gameskin.ChordSunburst, b2i(blue), gmBakePx(c, base*3.2))
 				a.gmDraw(c, key, sp, rect(sx-diam/2, sy-diam/2, diam, diam), fade*0.85)
 			}
 			c.r.SetAdditive(false)
 			star := base * (2.2 + 3.4*u)
-			a.gmDrawJrSparkle(c, blue, 0, sx, sy, star, fade, float32(u*90))
+			// 星爆从 base*2.2 扩大到 base*5.6：固定按最大尺寸烘焙一次，绘制时缩放，避免每帧按新尺寸重烘焙。
+			a.gmDrawJrSparkleSized(c, blue, 0, sx, sy, base*5.6, star, fade, float32(u*90))
 		}
 	}
 }
@@ -807,7 +821,8 @@ func (a *App) drawDemoJrBallSparkles(c *canvas, v demoCourtView, f demoJrFx, bal
 		}
 		variant := uint32(h % 3)
 		alpha := float32(demoJrSparkleAlpha * (1 - spAge/life))
-		a.gmDrawJrSparkle(c, blue, variant, px, py, puckSz*float32(fsc), alpha, 0)
+		// fsc 在 0.42..0.56 随机：统一按上限 0.56 烘焙一档，按实际 fsc 缩放绘制。
+		a.gmDrawJrSparkleSized(c, blue, variant, px, py, puckSz*demoJrSparkleMax, puckSz*float32(fsc), alpha, 0)
 	}
 }
 
