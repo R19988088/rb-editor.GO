@@ -4661,15 +4661,25 @@ func (a *App) drawDemoLongBeamsTop(c *canvas, L demoLayout) {
 	for i := range d.notes {
 		o := &d.notes[i]
 		if o.kind == demoObjLong {
-			a.drawDemoHoldBeam(c, L, o, t)
+			if !a.drawDemoHoldBeam(c, L, o, t) {
+				continue
+			}
+			// v3.81：光带在 HUD 之后重绘，会盖住之前画在 drawDemoObjects 里的长按头，
+			// 露出平直截断边；这里按官方层级把头部（含半圆端帽 long_head_bg_*）重画回光带之上。
+			if t >= o.head.spawnAt() && t <= o.hitT {
+				a.drawDemoFly(c, L, o)
+			}
+			if o.longMs >= 1 && t >= o.hitT && t < o.endT {
+				a.drawDemoHold(c, L, o)
+			}
 		}
 	}
 	c.r.PopClip()
 }
 
-func (a *App) drawDemoHoldBeam(c *canvas, L demoLayout, o *demoObj, t float64) {
+func (a *App) drawDemoHoldBeam(c *canvas, L demoLayout, o *demoObj, t float64) bool {
 	if t < o.head.start || t > o.endT {
-		return
+		return false
 	}
 	kHead := o.head.kAt(t)
 	if kHead > 1 {
@@ -4680,7 +4690,7 @@ func (a *App) drawDemoHoldBeam(c *canvas, L demoLayout, o *demoObj, t float64) {
 		kTail = 0
 	}
 	if kHead <= kTail {
-		return
+		return false
 	}
 	v := L.view(o.side)
 	sz := L.noteSize(o.side, o.size)
@@ -4690,7 +4700,7 @@ func (a *App) drawDemoHoldBeam(c *canvas, L demoLayout, o *demoObj, t float64) {
 	// v3.28：悠久皮肤长按光带 / 尾帽改用 6 代 gmobject 官方 long_body_* / long_tail_* 贴图。
 	if d := a.demo; d != nil && d.isReflesia() && n > 0 {
 		a.drawDemoRFLongBeam(c, L, o, pts, kTail)
-		return
+		return true
 	}
 	// v2.0：优先用 shader_2 ribbon() 官方贴图（longHoldBeam：条带 + 两端 116×54 dome；
 	// 长按从尾（A）到头（B），尾端帽在 A 外侧、头端帽在 B 外侧，折返多段时只在最外两端加帽）。
@@ -4748,6 +4758,7 @@ func (a *App) drawDemoHoldBeam(c *canvas, L demoLayout, o *demoObj, t float64) {
 	if !a.gmDrawLongTail(c, o, sx, sy, sz, 1, tailAng) {
 		c.r.DrawImage(o.asset, rect(sx-tsz/2, sy-tsz/2, tsz, tsz))
 	}
+	return true
 }
 
 // drawDemoFx 画命中特效：中心闪光 + 扩散圆环 + JUST 浮字。

@@ -65,14 +65,17 @@ func demoRFNoteAsset(o *demoObj) string {
 	return "rf/obj_normal_" + col
 }
 
-// demoRFLongHeadBgAsset：v3.32 仅匹配分支（红）长按头需要底填充 long_head_bg_*（上排 long_head_bg_top）；
-// 蓝音符走 obj_normal_blue/obj_top_blue 全圆徽章，无底填充。
+// demoRFLongHeadBgAsset：6 代长按头底填充（半圆形端帽），红/蓝/上排都要画：
+// 它盖住光带在音符头处的平直截断边，形成圆弧过渡（RecollectBeat hold.rs 的 parts.fill 始终绘制）。
 func demoRFLongHeadBgAsset(o *demoObj) string {
-	if o == nil || o.kind != demoObjLong || o.side == chart.SideBlue {
+	if o == nil || o.kind != demoObjLong {
 		return ""
 	}
 	if o.top {
 		return "rf/long_head_bg_top"
+	}
+	if o.side == chart.SideBlue {
+		return "rf/long_head_bg_blue"
 	}
 	return "rf/long_head_bg_red"
 }

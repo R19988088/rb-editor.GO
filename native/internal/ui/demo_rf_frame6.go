@@ -171,6 +171,15 @@ func (a *App) drawDemoRfFrame6(c *canvas, L demoLayout) {
 	a.drawDemoRfNames6(c, ox, oy, unit)
 }
 
+// demoRFTitleStyle 是框体顶部金色铭牌内曲名的文本样式（v3.81：使用文渊宋体）。
+func demoRFTitleStyle(c *canvas, size float32, titleHex uint32) render.TextStyle {
+	st := c.textStyle(size, 700, render.Hex(titleHex))
+	st.Family = fontSerif
+	st.Align = 1
+	st.VAlign = 1
+	return st
+}
+
 // drawDemoRfFrameTitle6 在框体顶部金色铭牌内绘制曲名（官方由引擎字体绘制，曲名区域约 x=200..598, y=22..66）。
 func (a *App) drawDemoRfFrameTitle6(c *canvas, ox, oy, unit float64) {
 	d := a.demo
@@ -186,15 +195,11 @@ func (a *App) drawDemoRfFrameTitle6(c *canvas, ox, oy, unit float64) {
 	if demoRFFrameStyleNorm(a.demoFrameStyle) == 5 {
 		titleHex = 0xfff1fb // gmframe05 紫色曲名牌上用亮色字
 	}
-	st := c.textStyle(size, 700, render.Hex(titleHex))
-	st.Align = 1
-	st.VAlign = 1
+	st := demoRFTitleStyle(c, size, titleHex)
 	if w := c.measure(d.title, st); w > plaque.R-plaque.L-8 {
 		if w > 0 {
 			size *= (plaque.R - plaque.L - 8) / w
-			st = c.textStyle(size, 700, render.Hex(titleHex))
-			st.Align = 1
-			st.VAlign = 1
+			st = demoRFTitleStyle(c, size, titleHex)
 		}
 	}
 	c.r.PushClip(plaque)

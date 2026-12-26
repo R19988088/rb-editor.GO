@@ -25,17 +25,22 @@ func TestDemoV330LongNoteFillAssets(t *testing.T) {
 	blueBottom := &demoObj{kind: demoObjLong, side: chart.SideBlue}
 	redTop := &demoObj{kind: demoObjLong, side: chart.SideRed, top: true}
 	blueTop := &demoObj{kind: demoObjLong, side: chart.SideBlue, top: true}
-	// v3.32：单打 1P 红视角——红长按头（匹配分支）叠 long_head_bg_*；蓝长按头（mismatch）走 obj_* 无 bg
+	// v3.81：官方 hold.rs 的 parts.fill（long_head_bg_*）对红/蓝/上排都绘制，
+	// 用来盖住光带在头部处的平直截断边（旧版蓝侧不画导致缺口）。
 	if got := demoRFLongHeadBgAsset(redBottom); got != "rf/long_head_bg_red" {
 		t.Fatalf("红下排长按头底 = %s", got)
 	}
 	if got := demoRFLongHeadBgAsset(redTop); got != "rf/long_head_bg_top" {
 		t.Fatalf("红上排长按头底 = %s", got)
 	}
-	for _, o := range []*demoObj{blueBottom, blueTop} {
-		if got := demoRFLongHeadBgAsset(o); got != "" {
-			t.Fatalf("蓝长按头走 obj_* 徽章不应叠 long_head_bg: %s", got)
-		}
+	if got := demoRFLongHeadBgAsset(blueBottom); got != "rf/long_head_bg_blue" {
+		t.Fatalf("蓝下排长按头底 = %s", got)
+	}
+	if got := demoRFLongHeadBgAsset(blueTop); got != "rf/long_head_bg_top" {
+		t.Fatalf("蓝上排长按头底 = %s", got)
+	}
+	if got := demoRFLongHeadBgAsset(&demoObj{kind: demoObjNote}); got != "" {
+		t.Fatalf("普通音符不应有长按头底: %s", got)
 	}
 	if got := demoRFLongTailBgAsset(redBottom); got != "rf/long_tail_bg_red" {
 		t.Fatalf("红下排长按尾底 = %s", got)
