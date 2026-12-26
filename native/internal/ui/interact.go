@@ -266,6 +266,9 @@ func (a *App) MouseDown(x, y float32, button int, mods uint32) {
 	if a.demo != nil && a.demo.active {
 		if button == 0 {
 			a.demoMouseDown(x, y)
+			if a.demo != nil && a.demo.active {
+				a.demoPointerDown(0, x, y)
+			}
 		}
 		return
 	}
@@ -539,6 +542,7 @@ func (a *App) MouseMove(x, y float32) {
 		return
 	}
 	if a.demo != nil && a.demo.active {
+		a.demoPointerMove(0, x, y)
 		a.demoMouseMove(x, y)
 		return
 	}
@@ -725,6 +729,9 @@ func (a *App) MouseUp(x, y float32, button int, mods uint32) {
 	}
 	if a.demo != nil && a.demo.active {
 		a.demoMouseUp(x, y)
+		if a.demo != nil && a.demo.active {
+			a.demoPointerUp(0, x, y)
+		}
 		return
 	}
 	if a.selectUI != nil && a.selectUI.active {

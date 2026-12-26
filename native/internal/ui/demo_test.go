@@ -124,6 +124,14 @@ func TestDemoButtonEntersAndAutoplays(t *testing.T) {
 	}
 
 	// 逐段渲染（2P 上下分屏：单人场 / 命中特效 / 长按光带 / slide 光带 / 上排飞行）不应崩
+	// 2026-12-26：进入演示默认手动游玩；这里通过菜单开关切到自动演奏，验证自动分支仍全 JUST。
+	if !d.manual {
+		t.Fatalf("进入演示应默认手动模式（自动演奏关闭）")
+	}
+	a.setDemoAutoPlay(true)
+	if d.manual {
+		t.Fatalf("菜单开关应能重新开启自动演奏")
+	}
 	for _, now := range []float64{0, 500, 1000, 1100, 2200, 2600, 3000, 4499} {
 		d.now = now
 		a.demoAdvanceHits()
@@ -910,8 +918,8 @@ func TestDemoSpeedControl(t *testing.T) {
 	if d == nil || !d.active {
 		t.Fatalf("未进入演示")
 	}
-	if demoDefaultSpeed != 2.0 || d.speed != 2.0 {
-		t.Fatalf("默认倍速=%v want 2.0", d.speed)
+	if demoDefaultSpeed != 2.5 || d.speed != 2.5 {
+		t.Fatalf("默认倍速=%v want 2.5", d.speed)
 	}
 	L := demoLayoutAtMode(c, d.two, d.isReflesia())
 	// 滑块在右侧面板：窗口右半区、贴右缘内 padX，且在场地可用区内
@@ -1305,6 +1313,8 @@ func TestDemoJustReflecGoldNote(t *testing.T) {
 	}
 
 	// v3.22：0 能量时 JustReflec 命中不触发 +10/金爆/横滑，按普通 JUST 处理。
+	// 2026-12-26：进入演示默认手动；该测试校验自动分支，先开启自动演奏。
+	a.setDemoAutoPlay(true)
 	d.animT = 1
 	d.now = d.hits[0].t + 0.01
 	a.demoAdvanceHits()

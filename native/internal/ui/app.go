@@ -191,7 +191,7 @@ type App struct {
 	selectBtnHov bool
 	// 选曲「开始游戏」：等新载入的音频解码/应用完成后再进入演示，避免开场无声
 	pendingDemoStart bool
-	pendingDemoSpeed float64 // v3.68：GMVS 画面选择的ハイスピード（0 表示用默认 2.0）
+	pendingDemoSpeed float64 // GMVS 画面选择的ハイスピード（0 表示用默认 2.5）
 	audioLoadedEpoch int
 	// v3.66：页面切换淡入动画（编辑器/选曲/演示之间）与记住的选曲目录
 	screenFade           float32

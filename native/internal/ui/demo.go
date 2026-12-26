@@ -2607,6 +2607,9 @@ func (a *App) demoSeek(t float64) {
 		}
 	}
 	d.combo, d.maxCombo = combo, maxCombo
+	if d.manual {
+		d.armManualPending(d.hitIdx)
+	}
 	// 倒带到目标时刻时，JR 能量槽与 +10 奖励按同一自动判定顺序重放到 hitIdx：
 	// 只有成功发射（能量 >1 条且有合格反弹子球）的 JustReflec 才计次数/奖励（与 HUD 统计同源）。
 	d.jrPts, d.jrCount = demoJRReplay(d.hits, d.hitIdx, d.two, d.diff)
@@ -2759,9 +2762,24 @@ func (a *App) demoAdvanceHits() {
 	if d == nil {
 		return
 	}
+	if d.manual {
+		a.demoManualPoll()
+	}
 	rate := demoJRChargePerJust(d.diff)
-	for d.hitIdx < len(d.hits) && d.hits[d.hitIdx].t <= d.now+0.001 {
+	for d.hitIdx < len(d.hits) {
 		ev := d.hits[d.hitIdx]
+		manualEv := d.manual && !ev.cpu && d.hitIdx < len(d.manualPend)
+		if manualEv {
+			if d.manualPend[d.hitIdx] {
+				break // 等待玩家输入（或超时 MISS）
+			}
+			// 玩家已判定：提前命中的事件立即出特效（触手即反馈）；MISS 仍等到事件时刻再结算。
+			if ev.judge == demoJudgeMiss && ev.t > d.now+0.001 {
+				break
+			}
+		} else if ev.t > d.now+0.001 {
+			break
+		}
 		d.hitIdx++
 		if ev.judge == demoJudgeMiss {
 			// v3.23：CPU 判定 MISS —— 断连、不出命中特效、不充能、不发射 JR。
@@ -2769,13 +2787,15 @@ func (a *App) demoAdvanceHits() {
 			// judge=4 → rec8(side0)/rec12(side1)，gmexp_effect.ifs）；只是不发 gmexp_00 exp1_just 那套普通命中爆炸。
 			// reflesia 标记供经典皮肤过滤（6 代专属）。
 			d.combo = 0
-			if d.isReflesia() && a.demoSE != nil {
+			if !ev.small && d.isReflesia() && a.demoSE != nil {
 				if now := time.Now().UnixMilli(); now-d.rfDamageWallMS >= 50 {
 					a.demoSE.PlayR6("sys_shot_damage", 0.55)
 					d.rfDamageWallMS = now
 				}
 			}
-			d.fx = append(d.fx, demoFx{t0: d.animT, x: ev.x, y: ev.y, side: ev.side, judge: demoJudgeMiss, small: ev.small, top: ev.top, reflesia: true})
+			if !ev.small {
+				d.fx = append(d.fx, demoFx{t0: d.animT, x: ev.x, y: ev.y, side: ev.side, judge: demoJudgeMiss, small: ev.small, top: ev.top, reflesia: true})
+			}
 			continue
 		}
 		// v3.24：官方 SHOT 判定音（玩家取对应判定，CPU 对手用 RIVAL；长按尾/slide 节点 small 不重复播）。

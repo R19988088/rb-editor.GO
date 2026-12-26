@@ -9,8 +9,11 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.view.View;
+import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.view.WindowManager;
 
 import java.io.File;
 
@@ -32,12 +35,16 @@ public class MainActivity extends SDLActivity {
 
         super.onCreate(savedInstanceState);
         hideSystemBars();
+        // 首次布局 / SDLActivity.onCreate 末尾 setWindowStyle(false) 之后各再应用一次，确保整个应用沉浸式全屏。
+        postApplyImmersive(150);
+        postApplyImmersive(600);
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         hideSystemBars();
+        postApplyImmersive(300);
         if (mStoragePromptChecked) {
             return;
         }
@@ -82,16 +89,48 @@ public class MainActivity extends SDLActivity {
         }
     }
 
+    private final Runnable applyImmersive = new Runnable() {
+        @Override
+        public void run() {
+            hideSystemBars();
+        }
+    };
+
+    private void postApplyImmersive(long delayMs) {
+        try {
+            getWindow().getDecorView().postDelayed(applyImmersive, delayMs);
+        } catch (Throwable ignored) {
+        }
+    }
+
     private void hideSystemBars() {
-        if (Build.VERSION.SDK_INT >= 30) {
-            try {
-                WindowInsetsController c = getWindow().getInsetsController();
+        try {
+            Window w = getWindow();
+            w.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+            w.clearFlags(WindowManager.LayoutParams.FLAG_FORCE_NOT_FULLSCREEN);
+            if (Build.VERSION.SDK_INT >= 28) {
+                WindowManager.LayoutParams lp = w.getAttributes();
+                lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                w.setAttributes(lp);
+            }
+            if (Build.VERSION.SDK_INT >= 30) {
+                w.setDecorFitsSystemWindows(false);
+                WindowInsetsController c = w.getInsetsController();
                 if (c != null) {
-                    c.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
+                    c.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars() | WindowInsets.Type.systemBars());
                     c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
                 }
-            } catch (Throwable ignored) {
+            } else {
+                View d = w.getDecorView();
+                d.setSystemUiVisibility(
+                        View.SYSTEM_UI_FLAG_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                        | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                        | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                        | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
             }
+        } catch (Throwable ignored) {
         }
     }
 }

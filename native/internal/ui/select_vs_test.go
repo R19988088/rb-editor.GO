@@ -17,8 +17,8 @@ func TestSelectVSFlow(t *testing.T) {
 	if !s.vsOpen || s.vsAnim != 0 || s.vsT != 0 {
 		t.Fatalf("selectOpenVS 应打开 VS 并重置动画: open=%v anim=%v t=%v", s.vsOpen, s.vsAnim, s.vsT)
 	}
-	if s.vsSpeedTenth != 20 {
-		t.Fatalf("默认速度应 ×2.0，实际 %v", s.vsSpeedTenth)
+	if s.vsSpeedTenth != 25 {
+		t.Fatalf("默认速度应 ×2.5，实际 %v", s.vsSpeedTenth)
 	}
 	if s.vsTimeLeft != float32(vsTimeLimit) {
 		t.Fatalf("打开 GMVS 应重置倒计时为 %v 秒，实际 %v", vsTimeLimit, s.vsTimeLeft)
@@ -38,8 +38,8 @@ func TestSelectVSFlow(t *testing.T) {
 	}
 	// ハイスピード ±0.1，夹紧 1.0..3.0。
 	a.selectVSMouseDown(vsPlusRect.X+5, vsPlusRect.Y+5)
-	if s.vsSpeedTenth != 21 {
-		t.Fatalf("+ 后应为 2.1，实际 %v", s.vsSpeedTenth)
+	if s.vsSpeedTenth != 26 {
+		t.Fatalf("+ 后应为 2.6，实际 %v", s.vsSpeedTenth)
 	}
 	for i := 0; i < 40; i++ {
 		a.selectVSMouseDown(vsPlusRect.X+5, vsPlusRect.Y+5)

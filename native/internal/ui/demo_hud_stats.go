@@ -106,11 +106,24 @@ func demoCPUJRApplyHit(h demoHitEv, jr *int, diff string) bool {
 }
 
 // demoApplyJR 统一分派自动演奏（P1）与 CPU 对手（P2）的 JR 槽结算。
+// 手动游玩时 P1 也会打出 GREAT/GOOD：按官方 chargeJr 表充能，且只有 JUST 的 JustReflec 才发射。
 func demoApplyJR(h demoHitEv, jr *int, diff string, rate int) bool {
 	if h.cpu {
 		return demoCPUJRApplyHit(h, jr, diff)
 	}
-	return demoJRApplyHit(h, jr, rate)
+	if h.judge == demoJudgeJust {
+		return demoJRApplyHit(h, jr, rate)
+	}
+	if jr == nil || h.judge == demoJudgeMiss {
+		return false
+	}
+	if !h.noCharge {
+		*jr += demoJRChargePerJudge(diff, h.judge)
+		if *jr > demoJRPointMax {
+			*jr = demoJRPointMax
+		}
+	}
+	return false
 }
 
 // demoJRReplay 重放前 hitIdx 个命中事件，返回两侧能量槽与成功发射次数（供 demoSeek 倒带/快进后

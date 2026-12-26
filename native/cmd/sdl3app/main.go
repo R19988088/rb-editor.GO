@@ -124,6 +124,14 @@ func run(argv []string) int {
 	}
 	defer sdl.DestroyRenderer(sr)
 	defer sdl.DestroyWindow(win)
+	if runtime.GOOS == "android" {
+		// 用户 2026-12-26：整个应用沉浸式全屏（隐藏状态栏/导航栏，选曲/演奏/结算全屏铺满）。
+		// SDL3 Android 后端通过 SDLActivity.setWindowStyle(true) 应用 immersive sticky 系统栏隐藏；
+		// MainActivity 同时用 WindowInsetsController 再兜底一次。
+		if !sdl.SetWindowFullscreen(win, true) {
+			fmt.Fprintln(os.Stderr, "SDL_SetWindowFullscreen 失败:", sdl.GetError())
+		}
+	}
 	if *noVSync {
 		_ = sdl.SetRenderVSync(sr, 0)
 	} else {
@@ -355,12 +363,16 @@ func run(argv []string) int {
 				}
 			case sdl.EventFingerDown:
 				e := ev.TFinger()
+				x, y := touchCSS(e)
 				if touchActive {
+					// 第二根及以后手指：仅用于演奏手动判定的多指同时按下（不影响 UI 单指主指针）。
+					if app != nil {
+						app.TouchDown(int64(e.FingerID)+1, x, y)
+					}
 					break
 				}
 				touchID = e.FingerID
 				touchActive = true
-				x, y := touchCSS(e)
 				if app != nil {
 					app.MouseMove(x, y)
 					app.MouseDown(x, y, 0, 0)
@@ -375,10 +387,13 @@ func run(argv []string) int {
 				}
 			case sdl.EventFingerMotion:
 				e := ev.TFinger()
+				x, y := touchCSS(e)
 				if !touchActive || e.FingerID != touchID {
+					if app != nil && touchActive {
+						app.TouchMove(int64(e.FingerID)+1, x, y)
+					}
 					break
 				}
-				x, y := touchCSS(e)
 				if app != nil {
 					app.MouseMove(x, y)
 				} else if screenMode == "launcher" {
@@ -387,12 +402,15 @@ func run(argv []string) int {
 				}
 			case sdl.EventFingerUp, sdl.EventFingerCanceled:
 				e := ev.TFinger()
+				x, y := touchCSS(e)
 				if !touchActive || e.FingerID != touchID {
+					if app != nil {
+						app.TouchUp(int64(e.FingerID)+1, x, y)
+					}
 					break
 				}
 				touchActive = false
 				if app != nil {
-					x, y := touchCSS(e)
 					app.MouseUp(x, y, 0, 0)
 				}
 			}
