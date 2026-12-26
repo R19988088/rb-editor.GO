@@ -452,6 +452,14 @@ type demoState struct {
 	hits   []demoHitEv
 	hitIdx int
 	hitOk  int // 已结算命中事件中的非 MISS 数（clearZoneActive：10·(3·hitOk) ≥ 21·noteCount）
+
+	// 手动游玩（默认）：P1 事件等待玩家输入判定；零值 manual=false 为自动演奏（兼容旧测试/自动开关）。
+	manual         bool
+	manualPend     []bool    // len(hits)：true=等待玩家输入（仅本地事件）
+	manualNoteHead []int8    // len(notes)：0=未判 1=头已命中 2=头 MISS
+	manualHold     []bool    // len(notes)：保留字段（长按按住状态）
+	manualHoldT    []float64 // len(notes)：最近有效按住时刻
+	touches        []demoTouch
 	fx     []demoFx
 	jrfx   []demoJrFx       // v3.11：JustReflec 命中后的横滑 + 攻击对方加速球（见 demo_jr.go）
 	bpms   []chart.BpmEvent // v2.6：按时间升序的 BPM 事件（.so 判定线 glowStrength 按拍脉冲）
@@ -488,6 +496,7 @@ type demoState struct {
 	howtoWasPlay    bool // 打开弹层前是否处于播放态（关闭时恢复）
 	hoverHowto      bool
 	hoverFrameStyle bool // v3.54：右侧「框体 N/6」按钮悬停
+	hoverAuto       bool // 自动演奏开关悬停
 	hoverHowPrev    bool
 	hoverHowNext    bool
 	hoverHowClose   bool
@@ -504,7 +513,7 @@ const (
 	demoSpeedMin     = 1.0
 	demoSpeedMax     = 3.0
 	demoSpeedStep    = 0.1
-	demoDefaultSpeed = 2.0 // 进入演示时的初始倍速（仍可 1.0–3.0 调节）
+	demoDefaultSpeed = 2.5 // 进入演示时的初始倍速（用户 2026-12-26：默认 2.5 倍；仍可 1.0–3.0 调节）
 )
 
 // Just Reflec 奖励分：ReflecBeat 官方规则为每次成功触发的 JUST REFLEC +10 分
@@ -2133,6 +2142,9 @@ func (a *App) enterDemo() {
 
 	d := a.buildDemo()
 	d.savedNow = a.State.Now
+	// 用户 2026-12-26：默认关闭自动演奏，进入即手动点击游玩（菜单内可重新开启自动）。
+	d.manual = true
+	d.armManualPending(0)
 	d.speed = demoDefaultSpeed
 	if a.pendingDemoSpeed >= demoSpeedMin && a.pendingDemoSpeed <= demoSpeedMax {
 		d.speed = demoClampSpeed(a.pendingDemoSpeed)
@@ -2307,6 +2319,10 @@ func (a *App) demoSwitchDifficulty(diff chart.Difficulty) {
 	nd.savedNow = saved
 	nd.speed = speed
 	nd.skin = d.skin // v3.28：切换难度保留当前皮肤
+	nd.manual = d.manual // 保留手动/自动模式
+	if nd.manual {
+		nd.armManualPending(0)
+	}
 	nd.applyNoteSpeed()
 	if a.engine != nil {
 		a.pushSettingsToEngine()
@@ -2385,12 +2401,13 @@ func (a *App) rebuildDemoForSkin(sk demoSkin) {
 		return
 	}
 	now, saved, speed, animT := old.now, old.savedNow, old.speed, old.animT
-	phase, finishAt := old.phase, old.finishAtMS
+	phase, finishAt, manual := old.phase, old.finishAtMS, old.manual
 	howtoPage, howtoWasPlay := old.howtoPage, old.howtoWasPlay
 	nd := a.buildDemo()
 	nd.skin = sk
 	nd.savedNow = saved
 	nd.speed = speed
+	nd.manual = manual
 	nd.applyNoteSpeed()
 	nd.animT = animT
 	nd.howtoPage = howtoPage
@@ -2413,6 +2430,11 @@ func (a *App) restartDemo() {
 	}
 	d.phase = demoPlaying
 	d.ctrlOpen = false
+	if d.manual {
+		// 手动模式重开：本地判定全部恢复为待判（此前打出的 GOOD/MISS 不残留）
+		d.resetLocalManualHits()
+		d.armManualPending(0)
+	}
 	// v3.61：重新开始同样随机换一组 YOU/RIVAL 头像。
 	a.pickDemoAvatars()
 	a.demoSE.Reset()
@@ -2545,6 +2567,11 @@ func (a *App) demoSeek(t float64) {
 	d.now = t
 	a.demoSE.Reset()
 	d.lastTick = time.Now()
+	if d.manual {
+		// 手动游玩拖进度条：本地判定恢复默认（已结算前缀按自动 JUST 回放），游标之后重新待判
+		d.resetLocalManualHits()
+		d.touches = nil
+	}
 	d.hitIdx = 0
 	d.hitOk = 0
 	d.combo = 0
@@ -2879,6 +2906,8 @@ func (a *App) demoKeyDown(vk uint32, mods uint32) bool {
 		if a.demoLayoutNow().official {
 			d.ctrlOpen = !d.ctrlOpen
 		}
+	case 'A':
+		a.setDemoAutoPlay(!d.autoPlayEnabled())
 	case platform.VKReturn:
 		if d.phase == demoFinished && d.isReflesia() {
 			nowMS := float64(time.Now().UnixMilli())
@@ -2934,6 +2963,7 @@ func (a *App) demoMouseMove(x, y float32) {
 	}
 	d.hoverHowto = L.howtoBtn.contains(x, y)
 	d.hoverFrameStyle = L.frameStyleBtn.h() > 0 && L.frameStyleBtn.contains(x, y)
+	d.hoverAuto = CL.autoBtn.contains(x, y) || (!L.official && L.autoBtn.contains(x, y))
 	if d.phase == demoPaused {
 		d.hoverPResume = L.pResumeBtn.contains(x, y)
 		d.hoverPRestart = L.pRestartBtn.contains(x, y)
@@ -2955,7 +2985,7 @@ func (a *App) demoMouseMove(x, y float32) {
 		d.hoverMenu = L.menuBtn.contains(x, y)
 		d.hoverPause, d.hoverExit = false, false
 		d.hoverSpd, d.hoverRestart = false, false
-		d.hoverHowto, d.hoverFrameStyle = false, false
+		d.hoverHowto, d.hoverFrameStyle, d.hoverAuto = false, false, false
 		d.hoverSkin = [2]bool{}
 		d.hoverDiff = [4]bool{}
 		if d.ctrlOpen {
@@ -2963,6 +2993,7 @@ func (a *App) demoMouseMove(x, y float32) {
 			d.hoverRestart = CL.restartBtn.contains(x, y)
 			d.hoverHowto = CL.howtoBtn.contains(x, y)
 			d.hoverFrameStyle = CL.frameStyleBtn.h() > 0 && CL.frameStyleBtn.contains(x, y)
+			d.hoverAuto = CL.autoBtn.contains(x, y)
 			for i := range CL.diffBtns {
 				d.hoverDiff[i] = CL.diffBtns[i].contains(x, y) && a.diffHasNotes(chart.DIFFS[i])
 			}
@@ -3004,6 +3035,7 @@ func (a *App) demoMouseLeave() {
 	d.hoverHowto, d.hoverHowPrev, d.hoverHowNext, d.hoverHowClose = false, false, false, false
 	d.hoverFrameStyle = false
 	d.hoverPResume, d.hoverPRestart, d.hoverPExit = false, false, false
+	d.hoverAuto = false
 	d.hoverMenu = false
 }
 
@@ -3087,6 +3119,8 @@ func (a *App) demoMouseDown(x, y float32) {
 				a.openDemoHowto(1)
 			case CL.frameStyleBtn.h() > 0 && CL.frameStyleBtn.contains(x, y):
 				a.cycleDemoFrameStyle()
+			case CL.autoBtn.h() > 0 && CL.autoBtn.contains(x, y):
+				a.setDemoAutoPlay(!a.demo.autoPlayEnabled())
 			default:
 				d.ctrlOpen = false
 			}
@@ -3135,6 +3169,8 @@ func (a *App) demoMouseDown(x, y float32) {
 	switch {
 	case L.frameStyleBtn.h() > 0 && L.frameStyleBtn.contains(x, y):
 		a.cycleDemoFrameStyle()
+	case L.autoBtn.h() > 0 && L.autoBtn.contains(x, y):
+		a.setDemoAutoPlay(!a.demo.autoPlayEnabled())
 	case L.howtoBtn.contains(x, y):
 		a.openDemoHowto(1)
 	case L.exitBtn.contains(x, y):
@@ -3195,6 +3231,7 @@ type demoLayout struct {
 	restartBtn    uiRect    // 右侧「重新开始」按钮
 	howtoBtn      uiRect    // 右侧「玩法说明」按钮（打开 IPA how_1..6 官方教程）
 	frameStyleBtn uiRect    // v3.54：悠久皮肤右侧「框体 1/6」切换按钮（经典皮肤为空）
+	autoBtn       uiRect    // 自动演奏 开/关 开关（默认关=手动游玩）
 	// v3.25：暂停面板三按钮（对应 how_6：つづける / 最初から / 終了）
 	pResumeBtn  uiRect
 	pRestartBtn uiRect
@@ -3294,12 +3331,13 @@ func demoLayoutAtMode(c *canvas, twoPlayer, reflesia bool) demoLayout {
 		restartH float32 = 36
 		howtoH   float32 = 32
 		frameH   float32 = 32
+		autoH    float32 = 32
 	)
 	panelL := c.w - L.padX - panelW
 	panelR := c.w - L.padX
 	const diffGridGap float32 = 6
 	diffGridH := 2*diffBH + diffGridGap
-	totalH := diffLblH + 4 + diffGridH + 16 + spdLblH + 6 + spdBH + 16 + restartH + 10 + howtoH
+	totalH := diffLblH + 4 + diffGridH + 16 + spdLblH + 6 + spdBH + 16 + restartH + 10 + howtoH + 8 + autoH
 	if reflesia {
 		totalH += 8 + frameH
 	}
@@ -3319,10 +3357,13 @@ func demoLayoutAtMode(c *canvas, twoPlayer, reflesia bool) demoLayout {
 	// v3.25：重新开始下方新增「玩法说明 H」（官方 how_1..6 教程弹层入口）
 	L.howtoBtn = uiRect{L: panelL, T: y + restartH + 10, R: panelR, B: y + restartH + 10 + howtoH}
 	// v3.54：悠久皮肤在「玩法说明」下方提供官方街机框体风格切换（gmframe_00..05）。
+	ay := L.howtoBtn.B + 8
 	if reflesia {
 		ft := y + restartH + 10 + howtoH + 8
 		L.frameStyleBtn = uiRect{L: panelL, T: ft, R: panelR, B: ft + frameH}
+		ay = L.frameStyleBtn.B + 8
 	}
+	L.autoBtn = uiRect{L: panelL, T: ay, R: panelR, B: ay + autoH}
 
 	// 暂停面板三按钮（居中横排，对应官方 how_6 的三项：继续 / 最初から / 終了）
 	pw, ph, pgap := float32(150), float32(42), float32(16)
@@ -3389,6 +3430,7 @@ func (a *App) demoCtrlLayout(c *canvas) demoLayout {
 		shift(&CL.restartBtn)
 		shift(&CL.howtoBtn)
 		shift(&CL.frameStyleBtn)
+		shift(&CL.autoBtn)
 	}
 	CL.w, CL.h = c.w, c.h
 	return CL
@@ -5143,6 +5185,10 @@ func (a *App) drawDemoPanel(c *canvas, L demoLayout) {
 	if L.frameStyleBtn.h() > 0 {
 		a.drawDemoHudBtn(c, L.frameStyleBtn, demoRFFrameStyleLabel(a.demoFrameStyle), d.hoverFrameStyle, false)
 	}
+	// 自动演奏开关（默认关=手动游玩；开启后 P1 恢复自动 JUST）
+	if L.autoBtn.h() > 0 {
+		a.drawDemoAutoBtn(c, L.autoBtn, d.hoverAuto)
+	}
 }
 
 func (a *App) drawDemoOfficialMenu(c *canvas, L demoLayout) {
@@ -5168,6 +5214,9 @@ func (a *App) drawDemoOfficialCtrl(c *canvas, L demoLayout) {
 	y1 := CL.frameStyleBtn.B + 14
 	if CL.frameStyleBtn.h() <= 0 {
 		y1 = CL.howtoBtn.B + 14
+	}
+	if CL.autoBtn.h() > 0 {
+		y1 = CL.autoBtn.B + 14
 	}
 	c.roundBoxBorder(x0, y0, x1-x0, y1-y0, 16, rgba(12, 18, 30, 0.97), render.Hex(0x35507a), c.bw)
 	a.drawDemoPanel(c, CL)
