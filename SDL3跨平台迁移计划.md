@@ -29,12 +29,32 @@ internal/ui            canvas/UI/演奏逻辑，继续跨平台复用
 - iOS：CoreAudio RemoteIO，目标缓冲 64–128 帧；开启 ProMotion 120Hz（`CADisableMinimumFrameDurationOnPhone`）、禁用边缘手势延迟。
 - Windows：WASAPI 低延迟；SDL3 走 D3D11 渲染。
 
+## 阶段进展（2026-12-26）
+
+### 阶段 1：渲染接口抽象（已完成）
+- 新增跨平台 `internal/render/types.go`：公共类型（Rect/Color/Stop/TextStyle/字体族名/线帽虚线常量）、`Path` 接口与 `render.Backend` 接口。原 Direct2D `Renderer` 完整实现 `Backend`，`d2dPath` 实现 `Path`。
+- `internal/ui` 中 `App.r`、`canvas.r`、`DrawLauncher`、`demoInstallClearBg` 全部改为依赖 `render.Backend`；`svg.go` 路径参数改为 `render.Path`。旧 `cmd/rbeditor`（D3D11/D2D）构建与 `go test ./internal/render/...` 通过。
+
+### 阶段 2：SDL3 渲染后端（已完成 MVP，可跑真实选曲界面）
+- 新增 `internal/render/sdl3` 包（`renderer.go` / `path.go` / `text.go`）：
+  - 统一顶点批处理：所有图元变换到物理像素后通过 `SDL_RenderGeometry` 提交，连续同纹理/同混合模式合并批次；实心/渐变/圆角/椭圆/路径全部网格化进同一批次，不使用 `SDL_RenderTextureRotated`。
+  - 文字：内嵌文渊宋体 / 江城圆体 TTF 用 `x/image/font/opentype` 纯 Go 光栅化，字形存入 2048² RGBA 图集并懒加载；自动回落另一款内嵌字体；支持对齐、VAlign、换行、裁剪、Measure。三端字形与度量一致，不再依赖 DirectWrite/GDI。
+  - 图片：`AddImage` 只解码存 RGBA，首次绘制/`Prewarm`+`WarmStep` 才上传纹理；`PutImage`/`PutImagePremultipliedBGRA` 走 Streaming 纹理更新。渐变、圆角矩形、椭圆、描边环、径向/椭圆径向渐变、虚线、变换矩阵、裁剪栈、加色混合开关、路径耳切填充与圆角描边均已实现。
+- 新增 `cmd/sdl3app` 过渡验证入口：SDK 窗口 + 同一份 `ui.App`/`ui.DrawLauncher`，支持 `-screen launcher|select|editor|testcard`、`-force96`、`-shot`/`-shotframe` 截图与帧时间统计。
+- 实测（Windows，SDL3 3.4.0，D3D11 renderer）：
+  - `sdl3app.exe -screen select -force96 -frames 100 -w 768 -h 1360`：真实悠久选曲界面完整渲染（封面、曲名/艺术家、难度徽章、等级条、底栏、顶部框体文字全部正确）。97 帧 avg 19.36ms / p50 16.48ms / p95 17.70ms / p99 28.41ms / max 301ms（首帧大量图片解码上传；后续需图集化/预上传消除启动与切屏尖峰）。
+  - 启动弹窗与自检卡截图验证通过（圆角、渐变、椭圆、径向光晕、路径、中英日混排文字、换行均正常）。
+- 待完成（阶段 2 剩余）：
+  - 用 SDL3 后端跑演奏模式（音符/判定/特效/音频同步）并做逐屏视觉对比与 900 帧性能验收；当前仍是 60fps vsync 绑定，p99 偶发 28ms 来自逐纹理切换与首帧上传，后续做运行时纹理图集 + 预上传/缓存路径三角化。
+  - 输入层抽象：把 `ui` 的 Win32 VK/修饰键/IME/文件拖放依赖抽到平台接口；当前 `sdl3app` 已映射鼠标/键盘/文本/拖放，但编辑器文件对话框、剪贴板、IME 组合输入仍走旧 Win32 实现。
+  - 把正式入口切到 SDL3（保留旧 D3D 后端可用），再进入阶段 3 音频与阶段 4 移动端。
+
 ## 分阶段实施
 
-1. **阶段 1：平台接口抽象**
+1. **阶段 1：平台接口抽象**（渲染部分完成；窗口/事件接口待抽）
    - 把 `render.Renderer` 的公开方法抽成接口/门面，先把输出尺寸、DPI、绘制矩形/图集/文字/裁剪/变换等能力与 D3D 解耦。
    - 把 Win32 窗口/事件循环抽成平台无关事件（鼠标/触摸/键盘/字符/滚轮/窗口尺寸/关闭）。
-2. **阶段 2：SDL3 Windows 后端**
+2. **阶段 2：SDL3 Windows 后端**（渲染 MVP 完成，演奏与正式入口切换待做）
    - 实现 SDL3 渲染后端（纹理图集、批量矩形/圆角/渐变/裁剪/变换、文字字形缓存、加色混合），与当前 D3D11 版逐屏对比截图和帧时间。
    - `main` 支持 `-tags sdl3` 切换到 SDL3 窗口，先跑游戏窗口（选曲 + 悠久演奏），再迁移编辑器。
 3. **阶段 3：低延迟音频层**

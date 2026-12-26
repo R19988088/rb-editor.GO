@@ -46,7 +46,7 @@ func LauncherHit(x, y, w, h float32) int {
 }
 
 // DrawLauncher 绘制启动模式选择弹窗；hover 为当前悬停按钮下标（-1 无）。
-func DrawLauncher(r *render.Renderer, hover int) {
+func DrawLauncher(r render.Backend, hover int) {
 	if r == nil {
 		return
 	}

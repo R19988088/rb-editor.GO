@@ -9,8 +9,8 @@ import (
 	"rbeditor/internal/win32"
 )
 
-// Path 是 Direct2D 路径几何的构造器（对应 SVG path：Move/Line/Cubic/Quad/Close）。
-type Path struct {
+// d2dPath 是 Direct2D 路径几何的构造器（对应 SVG path：Move/Line/Cubic/Quad/Close）。
+type d2dPath struct {
 	r      *Renderer
 	geo    uintptr
 	sink   uintptr
@@ -44,8 +44,8 @@ func (r *Renderer) targetFactory() (fac uintptr, addRef bool) {
 }
 
 // NewPath 创建一条空路径。
-func (r *Renderer) NewPath() *Path {
-	p := &Path{r: r}
+func (r *Renderer) NewPath() Path {
+	p := &d2dPath{r: r}
 	if r.factory == 0 {
 		return p
 	}
@@ -69,7 +69,7 @@ func (r *Renderer) NewPath() *Path {
 }
 
 // MoveTo 开始一条新子路径（若前一条未闭合则先按开放图形结束）。
-func (p *Path) MoveTo(x, y float32) {
+func (p *d2dPath) MoveTo(x, y float32) {
 	if p.sink == 0 || p.done {
 		return
 	}
@@ -83,7 +83,7 @@ func (p *Path) MoveTo(x, y float32) {
 }
 
 // LineTo 追加直线段。
-func (p *Path) LineTo(x, y float32) {
+func (p *d2dPath) LineTo(x, y float32) {
 	if p.sink == 0 || !p.open || p.done {
 		return
 	}
@@ -92,7 +92,7 @@ func (p *Path) LineTo(x, y float32) {
 }
 
 // CubicTo 追加三次贝塞尔曲线。
-func (p *Path) CubicTo(x1, y1, x2, y2, x3, y3 float32) {
+func (p *d2dPath) CubicTo(x1, y1, x2, y2, x3, y3 float32) {
 	if p.sink == 0 || !p.open || p.done {
 		return
 	}
@@ -103,7 +103,7 @@ func (p *Path) CubicTo(x1, y1, x2, y2, x3, y3 float32) {
 }
 
 // QuadTo 追加二次贝塞尔曲线（升阶为三次贝塞尔）。
-func (p *Path) QuadTo(cx, cy, x, y float32) {
+func (p *d2dPath) QuadTo(cx, cy, x, y float32) {
 	if p.sink == 0 || !p.open || p.done {
 		return
 	}
@@ -116,7 +116,7 @@ func (p *Path) QuadTo(cx, cy, x, y float32) {
 }
 
 // ClosePath 以直线闭合当前子路径。
-func (p *Path) ClosePath() {
+func (p *d2dPath) ClosePath() {
 	if p.sink == 0 || !p.open || p.done {
 		return
 	}
@@ -126,7 +126,7 @@ func (p *Path) ClosePath() {
 }
 
 // EndOpen 以开放图形结束当前子路径。
-func (p *Path) EndOpen() {
+func (p *d2dPath) EndOpen() {
 	if p.sink == 0 || !p.open || p.done {
 		return
 	}
@@ -134,7 +134,7 @@ func (p *Path) EndOpen() {
 	p.open = false
 }
 
-func (p *Path) finish() bool {
+func (p *d2dPath) finish() bool {
 	if p.done {
 		return p.geo != 0
 	}
@@ -151,13 +151,13 @@ func (p *Path) finish() bool {
 	return p.geo != 0
 }
 
-func (p *Path) release() {
+func (p *d2dPath) release() {
 	win32.ComRelease(&p.geo)
 	p.sink = 0
 }
 
 // Fill 用纯色填充该路径并释放几何对象。
-func (p *Path) Fill(c Color) {
+func (p *d2dPath) Fill(c Color) {
 	if p.r == nil || p.r.rt == 0 || !p.finish() {
 		return
 	}
@@ -170,7 +170,7 @@ func (p *Path) Fill(c Color) {
 
 // StrokeDashed 用自定义虚线数组描边该路径并释放几何对象。
 // dashes 的长度按 SVG/CSS 习惯以 CSS 像素给出（D2D 自定义虚线以线宽为倍数，这里自动换算）。
-func (p *Path) StrokeDashed(c Color, width float32, capStyle, join uint32, dashes []float32) {
+func (p *d2dPath) StrokeDashed(c Color, width float32, capStyle, join uint32, dashes []float32) {
 	if p.r == nil || p.r.rt == 0 || width <= 0 || !p.finish() {
 		return
 	}
@@ -205,7 +205,7 @@ func (p *Path) StrokeDashed(c Color, width float32, capStyle, join uint32, dashe
 }
 
 // Stroke 描边该路径并释放几何对象。
-func (p *Path) Stroke(c Color, width float32, capStyle, join, dash uint32) {
+func (p *d2dPath) Stroke(c Color, width float32, capStyle, join, dash uint32) {
 	if p.r == nil || p.r.rt == 0 || width <= 0 || !p.finish() {
 		return
 	}

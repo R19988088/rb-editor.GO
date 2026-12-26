@@ -53,7 +53,7 @@ type textKey struct {
 // App 持有界面运行时状态与渲染缓存。
 type App struct {
 	State State
-	r     *render.Renderer
+	r     render.Backend
 
 	loaded bool
 	tiBg   image.Image
@@ -205,7 +205,7 @@ type App struct {
 }
 
 // New 创建界面实例并登记内嵌素材。
-func New(r *render.Renderer) *App {
+func New(r render.Backend) *App {
 	a := &App{
 		State:        DefaultState(),
 		r:            r,
@@ -259,7 +259,7 @@ func (a *App) loadAssets() {
 // canvas 是一帧绘制的轻量上下文。
 type canvas struct {
 	*App
-	r     *render.Renderer
+	r     render.Backend
 	w, h  float32
 	scale float32
 	bw    float32 // 1 CSS px 边框在当前 DPI 下的物理对齐宽度（165% 等非整数缩放时为 1 物理像素）
@@ -268,7 +268,7 @@ type canvas struct {
 	ox, oy float32
 }
 
-func newCanvas(a *App, r *render.Renderer) *canvas {
+func newCanvas(a *App, r render.Backend) *canvas {
 	w, h := r.Size()
 	sc := r.Scale()
 	if sc <= 0 {

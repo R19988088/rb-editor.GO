@@ -103,7 +103,7 @@ func (sc *svgScanner) flag() bool {
 	return false
 }
 
-func buildSVGPath(p *render.Path, d string, tx, ty, s float32) {
+func buildSVGPath(p render.Path, d string, tx, ty, s float32) {
 	sc := &svgScanner{src: []rune(d)}
 	var cmd rune
 	var cx, cy, sx, sy float32
@@ -266,7 +266,7 @@ func buildSVGPath(p *render.Path, d string, tx, ty, s float32) {
 }
 
 // arcToCubic 把 SVG 椭圆弧（端点参数化）转换为三次贝塞尔段。
-func arcToCubic(p *render.Path, x1, y1, rx, ry, phiDeg float32, largeArc, sweep bool, x2, y2 float32, X, Y func(float32) float32) {
+func arcToCubic(p render.Path, x1, y1, rx, ry, phiDeg float32, largeArc, sweep bool, x2, y2 float32, X, Y func(float32) float32) {
 	if rx == 0 || ry == 0 || (x1 == x2 && y1 == y2) {
 		p.LineTo(X(x2), Y(y2))
 		return

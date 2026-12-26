@@ -16,10 +16,7 @@ import (
 // 字体族名直接沿用 TTF name 表的英文族名，DirectWrite 私有集合里的 GetFamilyNames 即按此匹配：
 //   - WenYuan Serif SC（文渊宋体 Bold）：标题 / 曲名 / 难度 / 面板正文等宋体风格文字；
 //   - JiangChengYuanTi（江城圆体 500W）：底栏按钮 / 提示 / 状态等圆体风格文字。
-const (
-	FontWenYuan    = "WenYuan Serif SC"
-	FontJiangCheng = "JiangChengYuanTi"
-)
+// 常量定义已移至 types.go（供跨平台字体后端共用）。
 
 type embeddedFontSpec struct {
 	asset   string

@@ -1,0 +1,374 @@
+// Command sdl3app 是 SDL3 跨平台渲染后端的验证与过渡入口：
+// 用统一的 render.Backend 接口驱动真实 ui.App（选曲/编辑器/演奏）或启动弹窗，
+// 支持多帧运行、截图和帧时间统计，用于阶段 1 的视觉/性能回归。
+package main
+
+import (
+	"flag"
+	"fmt"
+	"math"
+	"os"
+	"runtime"
+	"sort"
+	"time"
+
+	"github.com/jupiterrider/purego-sdl3/sdl"
+	"rbeditor/internal/render"
+	sdl3r "rbeditor/internal/render/sdl3"
+	"rbeditor/internal/ui"
+)
+
+const (
+	mkShift   = 0x0004
+	mkControl = 0x0008
+)
+
+func main() {
+	runtime.LockOSThread()
+	frames := flag.Int("frames", 30, "运行帧数后退出（0=直到关闭窗口）")
+	width := flag.Int("w", 560, "窗口宽（像素）")
+	height := flag.Int("h", 640, "窗口高")
+	hover := flag.Int("hover", -1, "启动弹窗悬停按钮下标（-1 无）")
+	shot := flag.String("shot", "", "截图输出 PNG 路径")
+	shotAt := flag.Int("shotframe", 0, "第几帧抓取截图（0 起）")
+	testCard := flag.Bool("testcard", false, "绘制渲染器自检卡")
+	force96 := flag.Bool("force96", false, "强制 96 DPI（用于 1:1 像素视觉回归）")
+	screen := flag.String("screen", "launcher", "launcher | select | editor | testcard")
+	flag.Parse()
+
+	_ = sdl.SetHint(sdl.HintRenderVSync, "1")
+	if !sdl.Init(sdl.InitVideo | sdl.InitEvents) {
+		fmt.Fprintln(os.Stderr, "SDL_Init 失败:", sdl.GetError())
+		os.Exit(1)
+	}
+	defer sdl.Quit()
+
+	if *testCard {
+		*screen = "testcard"
+	}
+	title := "RBEditor SDL3"
+	if *screen == "select" {
+		title = "RBEditor — 悠久演奏"
+	} else if *screen == "editor" {
+		title = "RB谱面编辑器"
+	}
+	var win *sdl.Window
+	var sr *sdl.Renderer
+	if !sdl.CreateWindowAndRenderer(title, int32(*width), int32(*height),
+		sdl.WindowResizable|sdl.WindowHighPixelDensity, &win, &sr) {
+		fmt.Fprintln(os.Stderr, "创建窗口/渲染器失败:", sdl.GetError())
+		os.Exit(1)
+	}
+	defer sdl.DestroyRenderer(sr)
+	defer sdl.DestroyWindow(win)
+	_ = sdl.SetRenderVSync(sr, 1)
+	_ = sdl.SetRenderDrawBlendMode(sr, sdl.BlendModeBlend)
+
+	r := sdl3r.New(win, sr)
+	defer r.Close()
+	if *force96 {
+		r.SetDPI(96)
+	}
+	lw, lh := r.Size()
+	pw, ph := r.PixelSize()
+	var ww, wh int32
+	sdl.GetWindowSize(win, &ww, &wh)
+	fmt.Printf("renderer=%s logical=%.1fx%.1f pixel=%dx%d window=%dx%d dpi=%.1f\n",
+		sdl.GetRendererName(sr), lw, lh, pw, ph, ww, wh, r.DPI())
+
+	var app *ui.App
+	running := true
+	if *screen == "select" || *screen == "editor" {
+		app = ui.New(r)
+		app.LoadSettings()
+		app.SetHostCallbacks(func() error { return nil }, func() { running = false })
+		if *screen == "select" {
+			app.EnableStandaloneGameWindow()
+			app.OpenSelectHome()
+		}
+	}
+
+	// SDL 窗口坐标 → 逻辑 CSS 坐标的比例
+	coordScale := func() (float32, float32) {
+		var w, h int32
+		sdl.GetWindowSize(win, &w, &h)
+		sc := r.Scale()
+		cw := float32(w) / sc
+		ch := float32(h) / sc
+		if cw <= 0 || ch <= 0 {
+			return 1, 1
+		}
+		lw, lh := r.Size()
+		return lw / cw, lh / ch
+	}
+	getMods := func(m sdl.Keymod) uint32 {
+		var out uint32
+		if m&sdl.KeymodShift != 0 {
+			out |= mkShift
+		}
+		if m&sdl.KeymodCtrl != 0 {
+			out |= mkControl
+		}
+		return out
+	}
+
+	var frameMs []float64
+	loops := 0
+	for running {
+		var ev sdl.Event
+		for sdl.PollEvent(&ev) {
+			switch ev.Type() {
+			case sdl.EventQuit:
+				running = false
+			case sdl.EventWindowPixelSizeChanged, sdl.EventWindowResized:
+				var pw2, ph2 int32
+				if sdl.GetWindowSizeInPixels(win, &pw2, &ph2) && pw2 > 0 && ph2 > 0 {
+					r.Resize(int(pw2), int(ph2))
+				}
+				if *force96 {
+					r.SetDPI(96)
+				}
+			case sdl.EventMouseMotion:
+				if app != nil {
+					e := ev.Motion()
+					sx, sy := coordScale()
+					app.MouseMove(e.X*sx, e.Y*sy)
+				}
+			case sdl.EventMouseButtonDown:
+				if app != nil {
+					e := ev.Button()
+					sx, sy := coordScale()
+					mods := getMods(sdl.GetModState())
+					btn := int(e.Button) - 1
+					if btn < 0 {
+						btn = 0
+					}
+					app.MouseDown(e.X*sx, e.Y*sy, btn, mods)
+				}
+			case sdl.EventMouseButtonUp:
+				if app != nil {
+					e := ev.Button()
+					sx, sy := coordScale()
+					mods := getMods(sdl.GetModState())
+					btn := int(e.Button) - 1
+					if btn < 0 {
+						btn = 0
+					}
+					app.MouseUp(e.X*sx, e.Y*sy, btn, mods)
+				}
+			case sdl.EventMouseWheel:
+				if app != nil {
+					e := ev.Wheel()
+					sx, sy := coordScale()
+					delta := int(-e.Y * 120)
+					app.Wheel(delta, e.MouseX*sx, e.MouseY*sy, getMods(sdl.GetModState()))
+				}
+			case sdl.EventKeyDown:
+				e := ev.Key()
+				if app == nil {
+					if e.Scancode == sdl.ScancodeEscape {
+						running = false
+					}
+					continue
+				}
+				if vk := vkFromScancode(e.Scancode); vk != 0 {
+					app.KeyDown(vk, getMods(e.Mod))
+				}
+			case sdl.EventTextInput:
+				if app != nil {
+					ti := ev.Text()
+					for _, ch := range ti.Text() {
+						app.Char(ch)
+					}
+				}
+			case sdl.EventDropFile:
+				if app != nil {
+					drop := ev.Drop()
+					app.DropFiles([]string{drop.Data()})
+				}
+			}
+		}
+		if !running {
+			break
+		}
+		t0 := time.Now()
+		if app != nil && app.Tick() {
+			// 保持与 Win32 定时器一致的 60fps 重绘
+		}
+		r.Begin(render.Hex(0x070a0f))
+		switch *screen {
+		case "testcard":
+			drawTestCard(r)
+		case "select", "editor":
+			app.Render()
+		default:
+			ui.DrawLauncher(r, *hover)
+		}
+		if *shot != "" && loops == *shotAt {
+			if err := r.CapturePNG(*shot); err != nil {
+				fmt.Fprintln(os.Stderr, "截图失败:", err)
+			} else {
+				fmt.Println("截图已保存:", *shot)
+			}
+		}
+		r.End()
+		dt := float64(time.Since(t0).Microseconds()) / 1000
+		if loops > 2 {
+			frameMs = append(frameMs, dt)
+		}
+		loops++
+		if *frames > 0 && loops >= *frames {
+			break
+		}
+	}
+	if len(frameMs) > 0 {
+		sorted := append([]float64(nil), frameMs...)
+		sort.Float64s(sorted)
+		pick := func(q float64) float64 { return sorted[int(float64(len(sorted)-1)*q)] }
+		sum := 0.0
+		for _, v := range frameMs {
+			sum += v
+		}
+		fmt.Printf("frames=%d avg=%.3fms p50=%.3fms p95=%.3fms p99=%.3fms max=%.3fms\n",
+			len(frameMs), sum/float64(len(frameMs)), pick(0.5), pick(0.95), pick(0.99), pick(1))
+	}
+}
+
+// vkFromScancode 把 SDL 物理键位映射为 Win32 VK 码（ui.App 输入层沿用 VK 码）。
+func vkFromScancode(sc sdl.Scancode) uint32 {
+	switch {
+	case sc >= sdl.ScancodeA && sc <= sdl.ScancodeZ:
+		return uint32('A' + (sc - sdl.ScancodeA))
+	case sc >= sdl.Scancode1 && sc <= sdl.Scancode9:
+		return uint32('1' + (sc - sdl.Scancode1))
+	case sc == sdl.Scancode0:
+		return '0'
+	}
+	switch sc {
+	case sdl.ScancodeReturn, sdl.ScancodeKpEnter:
+		return 0x0D
+	case sdl.ScancodeEscape:
+		return 0x1B
+	case sdl.ScancodeBackspace:
+		return 0x08
+	case sdl.ScancodeTab:
+		return 0x09
+	case sdl.ScancodeSpace:
+		return 0x20
+	case sdl.ScancodeDelete:
+		return 0x2E
+	case sdl.ScancodeHome:
+		return 0x24
+	case sdl.ScancodeEnd:
+		return 0x23
+	case sdl.ScancodePageUp:
+		return 0x21
+	case sdl.ScancodePageDown:
+		return 0x22
+	case sdl.ScancodeLeft:
+		return 0x25
+	case sdl.ScancodeUp:
+		return 0x26
+	case sdl.ScancodeRight:
+		return 0x27
+	case sdl.ScancodeDown:
+		return 0x28
+	case sdl.ScancodeMinus:
+		return 0xBD
+	case sdl.ScancodeEquals:
+		return 0xBB
+	case sdl.ScancodeComma:
+		return 0xBC
+	case sdl.ScancodePeriod:
+		return 0xBE
+	case sdl.ScancodeSlash:
+		return 0xBF
+	case sdl.ScancodeLeftBracket:
+		return 0xDB
+	case sdl.ScancodeRightBracket:
+		return 0xDD
+	}
+	return 0
+}
+
+func drawTestCard(r render.Backend) {
+	w, h := r.Size()
+	r.FillLinearGradient(render.Rect{L: 0, T: 0, R: w, B: h}, 0, 0, 0, h,
+		render.Stop{Pos: 0, Color: render.Hex(0x121c42)},
+		render.Stop{Pos: 1, Color: render.Hex(0x080d1e)},
+	)
+	if h < 740 {
+		sc := float32(h) / 1360
+		lw := w / sc
+		r.PushClip(render.Rect{L: 0, T: 0, R: w, B: h})
+		r.SetTransform(sc, 0, 0, sc, 0, 0)
+		drawTestCardAt(r, lw, 1360)
+		r.ResetTransform()
+		r.PopClip()
+		return
+	}
+	drawTestCardAt(r, w, h)
+}
+
+func drawTestCardAt(r render.Backend, w, h float32) {
+	r.FillRoundedRect(render.Rect{L: 24, T: 24, R: w - 24, B: 300}, 24, 24, render.Hex(0x1a2540))
+	r.FillRoundedGradient(render.Rect{L: 24, T: 320, R: w - 24, B: 520}, 22, 22, 24, 320, w-24, 520,
+		render.Stop{Pos: 0, Color: render.Hex(0x5a2fb8)},
+		render.Stop{Pos: 0.55, Color: render.Hex(0x9b3cdf)},
+		render.Stop{Pos: 1, Color: render.Hex(0xd85ad4)},
+	)
+	r.FillRoundedRing(render.Rect{L: 24, T: 320, R: w - 24, B: 520}, 22, 22, 2, render.Hex(0xffd27a))
+	r.FillEllipse(w/2, 620, 100, 70, render.Hex(0x2fa4ff))
+	r.StrokeEllipse(w/2, 620, 100, 70, render.Hex(0xffffff), 3, render.DashSolid)
+	r.FillEllipseRadialGradient(w/2, 620, 80, 56, w/2, 620, 80,
+		render.Stop{Pos: 0, Color: render.Color{R: 1, G: 0.9, B: 0.5, A: 0.9}},
+		render.Stop{Pos: 1, Color: render.Color{R: 1, G: 0.5, B: 0.2, A: 0}},
+	)
+	r.FillRadialGradient(render.Rect{L: 24, T: 720, R: w - 24, B: 920}, w/2, 820, w/2, 820, w/2-24, 100,
+		render.Stop{Pos: 0, Color: render.Color{R: 0.7, G: 0.5, B: 1, A: 0.8}},
+		render.Stop{Pos: 1, Color: render.Color{R: 0.2, G: 0.2, B: 0.5, A: 0}},
+	)
+	p := r.NewPath()
+	cx := w / 2
+	cy := float32(1010)
+	for i := 0; i < 10; i++ {
+		ang := -1.5707963 + float64(i)*3.14159265/5
+		rad := float32(70)
+		if i%2 == 1 {
+			rad = 28
+		}
+		x := cx + rad*float32(math.Cos(ang))
+		y := cy + rad*float32(math.Sin(ang))
+		if i == 0 {
+			p.MoveTo(x, y)
+		} else {
+			p.LineTo(x, y)
+		}
+	}
+	p.ClosePath()
+	p.Fill(render.Hex(0xffc451))
+	q := r.NewPath()
+	q.MoveTo(60, 1120)
+	q.CubicTo(220, 1040, 360, 1220, 520, 1120)
+	q.QuadTo(620, 1060, w-60, 1140)
+	q.Stroke(render.Hex(0x2fa4ff), 3, render.CapRound, render.JoinRound, render.DashSolid)
+
+	r.Text("RBEditor SDL3 渲染后端", render.Rect{L: 40, T: 50, R: w - 40, B: 110}, render.TextStyle{
+		Family: render.FontWenYuan, Size: 34, Weight: 700, Color: render.Hex(0xfff2cf), Align: 1, VAlign: 1,
+	})
+	r.Text("文渊宋体 · 悠久のリフレシア · テスト 123 ABC", render.Rect{L: 40, T: 120, R: w - 40, B: 170}, render.TextStyle{
+		Family: render.FontWenYuan, Size: 24, Color: render.Hex(0xffffff), Align: 1, VAlign: 1,
+	})
+	r.Text("江城圆体 圆角按钮 文字对齐测试", render.Rect{L: 40, T: 180, R: w - 40, B: 230}, render.TextStyle{
+		Family: render.FontJiangCheng, Size: 24, Color: render.Hex(0x9fdcff), Align: 1, VAlign: 1,
+	})
+	r.Text("这是一段自动换行的测试文本：当文字超过给定矩形宽度时会自动折行，中文逐字折行，English words wrap at spaces.", render.Rect{L: 50, T: 330, R: w - 50, B: 505}, render.TextStyle{
+		Family: render.FontJiangCheng, Size: 20, Color: render.Hex(0xffffff), Wrap: true, VAlign: 1,
+	})
+	r.Text("JUST GREAT GOOD MISS", render.Rect{L: 0, T: 1210, R: w, B: 1260}, render.TextStyle{
+		Family: render.FontWenYuan, Size: 28, Weight: 700, Color: render.Hex(0xffc451), Align: 1, VAlign: 1,
+	})
+	r.Text(fmt.Sprintf("%.0f×%.0f · 中英混排 0123456789", w, h), render.Rect{L: 0, T: 1270, R: w, B: 1310}, render.TextStyle{
+		Family: render.FontWenYuan, Size: 20, Color: render.Hex(0xcfd8f5), Align: 1, VAlign: 1,
+	})
+}

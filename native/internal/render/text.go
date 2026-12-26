@@ -10,20 +10,6 @@ import (
 	"rbeditor/internal/win32"
 )
 
-// TextStyle 描述一次文本绘制的样式（数值对应 CSS）。
-type TextStyle struct {
-	Family     string  // 字体族；空 = "Segoe UI"（中文由系统回退到微软雅黑 UI）
-	Size       float32 // CSS font-size（px = DIP）
-	Weight     int     // 400 / 500 / 600 / 700 ...
-	Color      Color
-	Align      int     // 0 左 1 中 2 右
-	VAlign     int     // 0 上 1 中 2 下
-	LineHeight float32 // CSS line-height（px）；0 = 默认字体行高
-	Wrap       bool    // 是否自动换行（默认不换行）
-	NoClip     bool    // 是否允许文字溢出绘制矩形（默认裁剪）
-	Tabular    bool    // font-variant-numeric: tabular-nums（启用 OpenType tnum）
-}
-
 type textMetrics struct {
 	Left                             float32
 	Top                              float32
@@ -34,19 +20,6 @@ type textMetrics struct {
 	LayoutHeight                     float32
 	MaxBidiReorderingDepth           uint32
 	LineCount                        uint32
-}
-
-func (st TextStyle) normalized() TextStyle {
-	if st.Family == "" {
-		st.Family = "Segoe UI"
-	}
-	if st.Size <= 0 {
-		st.Size = 12
-	}
-	if st.Weight <= 0 {
-		st.Weight = 400
-	}
-	return st
 }
 
 type textFormatKey struct {

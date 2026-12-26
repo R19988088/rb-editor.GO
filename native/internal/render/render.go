@@ -1,3 +1,5 @@
+//go:build windows
+
 // Package render 是基于 Direct2D 1.0 + DirectWrite 的原生 2D 渲染器（纯 Go，直接调用 COM vtable）。
 //
 // 坐标系：全部绘制 API 使用 CSS 逻辑像素（DIP），与网页版 styles.css 的 px 数值 1:1 对应。
@@ -139,52 +141,6 @@ var (
 	errNoFactory = errors.New("Direct2D 工厂尚未初始化")
 )
 
-// Rect 是 CSS 逻辑像素矩形，内存布局与 D2D1_RECT_F 相同。
-type Rect struct {
-	L, T, R, B float32
-}
-
-func (r Rect) W() float32  { return r.R - r.L }
-func (r Rect) H() float32  { return r.B - r.T }
-func (r Rect) Empty() bool { return r.R <= r.L || r.B <= r.T }
-
-// Point 是 CSS 逻辑像素坐标点。
-type Point struct {
-	X, Y float32
-}
-
-// Color 是直通（非预乘）RGBA 颜色，分量范围 0..1，与 CSS 颜色一致。
-type Color struct {
-	R, G, B, A float32
-}
-
-// Hex 由 0xRRGGBB 生成不透明颜色。
-func Hex(v uint32) Color {
-	return Color{
-		R: float32((v>>16)&0xFF) / 255,
-		G: float32((v>>8)&0xFF) / 255,
-		B: float32(v&0xFF) / 255,
-		A: 1,
-	}
-}
-
-// RGBA 由 0..255 整数分量生成颜色。
-func RGBA(r, g, b, a uint8) Color {
-	return Color{float32(r) / 255, float32(g) / 255, float32(b) / 255, float32(a) / 255}
-}
-
-// WithAlpha 返回替换透明度后的颜色。
-func (c Color) WithAlpha(a float32) Color {
-	c.A = a
-	return c
-}
-
-// Stop 是渐变停靠点。
-type Stop struct {
-	Pos   float32
-	Color Color
-}
-
 type d2dGradientStop struct {
 	Pos        float32
 	R, G, B, A float32
@@ -225,21 +181,6 @@ type strokeStyleProps struct {
 	DashStyle                           uint32
 	DashOffset                          float32
 }
-
-// 线帽 / 连接 / 虚线样式常量
-const (
-	CapFlat   = 0
-	CapSquare = 1
-	CapRound  = 2
-
-	JoinMiter = 0
-	JoinBevel = 1
-	JoinRound = 2
-
-	DashSolid = 0
-	DashDash  = 1
-	DashDot   = 2
-)
 
 type strokeKey struct {
 	cap   uint32
@@ -1049,7 +990,7 @@ func (r *Renderer) FillRoundedRing(rect Rect, rx, ry, width float32, col Color) 
 	win32.ComMethod(r.rt, rtDrawRoundedRectangle, uintptr(unsafe.Pointer(&rr)), b, f32(width), 0)
 }
 
-func roundedRectPath(p *Path, rc Rect, rx, ry float32) {
+func roundedRectPath(p Path, rc Rect, rx, ry float32) {
 	l, t, rr, b := rc.L, rc.T, rc.R, rc.B
 	kx, ky := rx*0.5522847, ry*0.5522847
 	p.MoveTo(l+rx, t)
@@ -1091,7 +1032,7 @@ func (r *Renderer) FillEllipseRadialGradient(cx, cy, rx, ry, ox, oy, gradR float
 	win32.ComMethod(r.rt, rtFillEllipse, uintptr(unsafe.Pointer(&e)), brush)
 }
 
-func ellipsePath(p *Path, cx, cy, rx, ry float32) {
+func ellipsePath(p Path, cx, cy, rx, ry float32) {
 	kx, ky := rx*0.5522847, ry*0.5522847
 	p.MoveTo(cx, cy-ry)
 	p.CubicTo(cx+kx, cy-ry, cx+rx, cy-ky, cx+rx, cy)
@@ -1148,3 +1089,5 @@ func (r *Renderer) SetTransform(m11, m12, m21, m22, dx, dy float32) {
 func (r *Renderer) ResetTransform() {
 	r.SetTransform(1, 0, 0, 1, 0, 0)
 }
+
+var _ Backend = (*Renderer)(nil)

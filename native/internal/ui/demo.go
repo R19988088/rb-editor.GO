@@ -3813,7 +3813,7 @@ func (a *App) drawDemoFrame(c *canvas, L demoLayout) {
 // 原始 PNG 为直通 alpha，D2D 标准混合不能直接做「加色 + 反向 alpha 遮罩」，
 // 所以启动时按 720×1024 像素算一次并注册为 gm/gm_bg_classic_clear_comp；
 // 运行时用 DrawImageOpacity(comp, clearMix) 与 default 交叉淡入（shader_4 clearMix）。
-func demoInstallClearBg(r *render.Renderer) {
+func demoInstallClearBg(r render.Backend) {
 	if r == nil {
 		return
 	}
